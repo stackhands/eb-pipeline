@@ -30,7 +30,7 @@ base64 = "0.23.1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive", "env"] }
 clap_complete = "4"
-clap_mangen = "0.2"
+clap_mangen = "0.3"
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 libc = "0.2"
 rfc9162 = "0.11.0"
@@ -38,7 +38,7 @@ ryu = "1.0.23"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
-sha2 = "0.10.9"
+sha2 = "0.11.1"
 shell-words = "1.1.1"
 toml = "1.2"
 
