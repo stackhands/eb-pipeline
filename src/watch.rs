@@ -399,7 +399,7 @@ pub fn input(path: &Path) -> Result<Input, Fail> {
             return Ok(Input {
                 path: path.display().to_string(),
                 size,
-                sha256: format!("{:x}", hash.finalize()),
+                sha256: crate::util::hex_lower(&hash.finalize()),
             });
         }
     }

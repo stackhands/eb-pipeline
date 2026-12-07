@@ -78,7 +78,7 @@ fn ci_installs_a_pinned_release_and_exports_it() {
     let job = job(&workflow);
     let job = job.as_str();
     assert!(
-        job.contains("https://github.com/stackhands/eb-stack/releases/download/v0.8.0/"),
+        job.contains("https://github.com/stackhands/eb-stack/releases/download/v0.10.0/"),
         "the job does not download a tagged eb-stack release"
     );
     let sum = job
@@ -97,7 +97,7 @@ fn ci_installs_a_pinned_release_and_exports_it() {
     let tests = job.find("cargo test").expect("the job runs no tests");
     assert!(export < tests, "EB_STACK_REAL is set after the tests ran");
     assert!(
-        job.contains("grep -Fx \"eb-stack 0.8.0\""),
+        job.contains("grep -Fx \"eb-stack 0.10.0\""),
         "the job does not check the version it installed"
     );
 }

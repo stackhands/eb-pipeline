@@ -82,7 +82,7 @@ fn module_table_sha256(env: &BTreeMap<String, String>) -> Option<String> {
     let bytes = base64::engine::general_purpose::URL_SAFE
         .decode(encoded)
         .ok()?;
-    Some(format!("{:x}", Sha256::digest(bytes)))
+    Some(crate::util::hex_lower(&Sha256::digest(bytes)))
 }
 
 /// The variables `env -0` printed.
@@ -403,7 +403,7 @@ mod tests {
         assert_eq!(recorded["loaded_modules"], "EESSI/2023.06:EasyBuild");
         assert_eq!(
             recorded["module_table_sha256"],
-            format!("{:x}", Sha256::digest(b"abc\xfb\xff\xbf"))
+            crate::util::hex_lower(&Sha256::digest(b"abc\xfb\xff\xbf"))
         );
         let fixture = Probe::from_env(&env, Some("/f"), &["/f/all".into()]).unwrap();
         assert_eq!(fixture.modules_dirs, ["/f/all"]);

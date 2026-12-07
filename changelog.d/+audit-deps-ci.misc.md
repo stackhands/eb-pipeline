@@ -1,0 +1,1 @@
+Update `sha2` to `0.11.1`, `clap_mangen` to `0.3`, and lockfile advisories (`serde_json` 1.0.157, `pin-project-lite` 0.2.19); isolate `PATH` in missing-`eb-stack` watch tests; bump the CI `real-eb-stack` pin to `0.10.0`; and add `timeout-minutes` to docs CI jobs.
