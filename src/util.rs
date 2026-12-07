@@ -56,6 +56,16 @@ pub fn env_value(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
 }
 
+/// Format bytes as lowercase hexadecimal.
+pub fn hex_lower(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
 /// Why a duration in seconds is invalid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DurationError {

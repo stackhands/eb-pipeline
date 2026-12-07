@@ -1208,7 +1208,9 @@ fn a_stack_shard_that_its_job_directory_stops_quotes_why() {
 fn adopt_records_the_installs_no_run_recorded() {
     let t = setup(WATCH);
     stack(&t);
-    let vars = eessi_vars(&t, "2023.06");
+    let mut vars = eessi_vars(&t, "2023.06");
+    // An eb-stack on the caller's PATH would answer in place of the moved stub.
+    vars.push(("PATH", format!("{}:/usr/bin:/bin", t.stubs.display())));
     std::fs::rename(t.stubs.join("eb-stack"), t.root().join("eb-stack")).unwrap();
     let o = run(&t, "cpu", STAMP, LIST, &with(&vars));
     assert_eq!(code(&o), 0, "{}", stderr(&o));

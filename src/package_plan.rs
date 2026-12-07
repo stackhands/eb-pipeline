@@ -283,7 +283,7 @@ pub fn load(path: &Path) -> Result<Input, Fail> {
     let manifest = bundle.join("package.plan.json");
     let (bytes, value) = exit::read_json_output(&manifest, "eb-stack package plan", exit::USAGE)?;
     schema_one(&manifest, &value)?;
-    let digest = format!("{:x}", Sha256::digest(&bytes));
+    let digest = crate::util::hex_lower(&Sha256::digest(&bytes));
     let recipes = declared_recipes(&bundle)?;
     if recipes.is_empty() {
         return Err(Fail::usage(format!(
