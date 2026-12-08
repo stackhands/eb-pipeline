@@ -7,8 +7,8 @@ use eb_pipeline::plan::{build_plan, read_units, Planner};
 use eb_pipeline::resolve::{explain, Scope};
 use eb_pipeline::run::{apply_pending_signal, install_handlers, log, run, Options, RunResult};
 use eb_pipeline::{
-    audit, easystack, eessi, from_commit, metrics, notify, sbom, schema, site, stack_checks,
-    summary, templates, tools, util, watch,
+    audit, closure, easystack, eessi, from_commit, metrics, notify, sbom, schema, site,
+    stack_checks, summary, templates, tools, util, watch,
 };
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -25,6 +25,8 @@ Examples:
   eb-pipeline run --site site.toml --list list.txt --target cpu --build-type production --result result.json
   eb-pipeline watch --site site.toml --target cpu --build-type production --dry-run
   eb-pipeline audit --site site.toml --target cpu --findings findings.csv --out-dir audit
+  eb-pipeline closure publish --site site.toml --out demo.tar.zst demo/1.0
+  eb-pipeline closure verify --site site.toml demo.tar.zst
   eb-pipeline metrics --result result.json
 
 Companion commands from this package:
@@ -321,6 +323,11 @@ enum Cmd {
         #[arg(long)]
         out_dir: PathBuf,
     },
+    /// Publish or verify signed relocatable software closures via eb-local and eb-stack ledger.
+    Closure {
+        #[command(subcommand)]
+        command: ClosureCmd,
+    },
     /// Generate shell completion scripts from the clap command definition.
     #[command(hide = true)]
     Completions {
@@ -337,6 +344,75 @@ enum Cmd {
         /// Output directory.
         #[arg(long)]
         out_dir: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum ClosureCmd {
+    /// Export, optionally sign, and record a software closure in the stack ledger.
+    Publish {
+        /// Site file.
+        #[arg(long, env = "EB_PIPELINE_SITE")]
+        site: PathBuf,
+        /// Optional target name from [[targets]].
+        #[arg(long, env = "EB_PIPELINE_TARGET")]
+        target: Option<String>,
+        /// Output archive path (.tar.zst, .tar.gz, or .tar).
+        #[arg(long, short = 'o')]
+        out: PathBuf,
+        /// Override EB_LOCAL_PREFIX for the export.
+        #[arg(long)]
+        prefix: Option<PathBuf>,
+        /// CPU microarchitecture target passed to `eb-local closure export --target`.
+        #[arg(long)]
+        cpu_target: Option<String>,
+        /// Recipient inventory JSON passed to `eb-local closure export --have`.
+        #[arg(long)]
+        have: Option<PathBuf>,
+        /// Archive format override: tar.zst, tar.gz, or tar.
+        #[arg(long)]
+        format: Option<String>,
+        /// OpenSSH Ed25519 private key override passed to `eb-local closure export --sign`.
+        #[arg(long)]
+        sign_key: Option<PathBuf>,
+        /// Signed restricted-export grant passed to `eb-local closure export --grant`.
+        #[arg(long)]
+        grant: Option<PathBuf>,
+        /// Include cached EasyBuild sources in the archive.
+        #[arg(long)]
+        include_sources: bool,
+        /// Include secret-scrubbed EasyBuild build logs in the archive.
+        #[arg(long)]
+        include_logs: bool,
+        /// Print the publish receipt as JSON on stdout.
+        #[arg(long)]
+        json: bool,
+        /// Root modules (NAME/VERSION) to export into the closure.
+        #[arg(required = true)]
+        modules: Vec<String>,
+    },
+    /// Verify a closure archive against configured OpenSSH signers and ledger public key.
+    Verify {
+        /// Site file.
+        #[arg(long, env = "EB_PIPELINE_SITE")]
+        site: PathBuf,
+        /// Detached OpenSSH SSHSIG file (defaults to <archive>.sig when present).
+        #[arg(long)]
+        sig: Option<PathBuf>,
+        /// OpenSSH allowed_signers file (overrides [closure].allowed_signers).
+        #[arg(long)]
+        allowed_signers: Option<PathBuf>,
+        /// Detached eb-stack ledger proof JSON (defaults to <archive>.ledger-proof.json when present).
+        #[arg(long)]
+        ledger_proof: Option<PathBuf>,
+        /// Ed25519 ledger public key file (overrides [closure].ledger_pubkey).
+        #[arg(long)]
+        ledger_pubkey: Option<PathBuf>,
+        /// Emit `eb-local closure verify --json` output on stdout.
+        #[arg(long)]
+        json: bool,
+        /// Closure archive path to verify.
+        archive: PathBuf,
     },
 }
 
@@ -759,6 +835,81 @@ fn cmd_init(
         }
     }
     Ok(exit::OK)
+}
+
+fn cmd_closure(command: &ClosureCmd) -> Result<i32, Fail> {
+    match command {
+        ClosureCmd::Publish {
+            site,
+            target,
+            out,
+            prefix,
+            cpu_target,
+            have,
+            format,
+            sign_key,
+            grant,
+            include_sources,
+            include_logs,
+            json,
+            modules,
+        } => {
+            let s = load_valid(site, None)?;
+            let report = closure::publish(&closure::PublishArgs {
+                site: &s,
+                target: target.as_deref(),
+                modules,
+                out,
+                prefix: prefix.as_deref(),
+                cpu_target: cpu_target.as_deref(),
+                have: have.as_deref(),
+                format: format.as_deref(),
+                sign_key: sign_key.as_deref(),
+                grant: grant.as_deref(),
+                include_sources: *include_sources,
+                include_logs: *include_logs,
+            })?;
+            if *json {
+                write_json(&to_sorted(&report), None)?;
+            } else {
+                let mut line = format!(
+                    "published {} closure_id={} sha256={}",
+                    report.archive, report.closure_id, report.archive_sha256
+                );
+                if let Some(sig) = &report.sig_path {
+                    line.push_str(&format!(" sig={sig}"));
+                }
+                if let Some(proof) = &report.ledger_proof_path {
+                    line.push_str(&format!(" ledger_proof={proof}"));
+                }
+                line.push('\n');
+                write_stdout_text(&line)?;
+            }
+            Ok(exit::OK)
+        }
+        ClosureCmd::Verify {
+            site,
+            sig,
+            allowed_signers,
+            ledger_proof,
+            ledger_pubkey,
+            json,
+            archive,
+        } => {
+            let s = load_valid(site, None)?;
+            let out = closure::verify(&closure::VerifyArgs {
+                site: &s,
+                archive,
+                sig: sig.as_deref(),
+                allowed_signers: allowed_signers.as_deref(),
+                ledger_proof: ledger_proof.as_deref(),
+                ledger_pubkey: ledger_pubkey.as_deref(),
+                json: *json,
+            })?;
+            write_stdout_text(&out)?;
+            Ok(exit::OK)
+        }
+    }
 }
 
 fn cmd_completions(shell: CompletionShell, out_dir: &Path) -> Result<i32, Fail> {
@@ -1973,6 +2124,7 @@ fn main() {
             strict,
             out_dir,
         } => cmd_audit(site, target, findings.as_deref(), cve, *strict, out_dir),
+        Cmd::Closure { command } => cmd_closure(command),
         Cmd::Completions { shell, out_dir } => cmd_completions(*shell, out_dir),
         Cmd::Man { out_dir } => cmd_man(out_dir),
     };

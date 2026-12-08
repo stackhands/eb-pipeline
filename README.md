@@ -20,8 +20,10 @@ planning (`stack shard`, `stack admit`, `stack order`, `stack sbom`,
 `package inspect`),
 [eb-keep-logs](https://github.com/stackhands/eb-keep-logs) for `failed` and
 `rotate`, and
-[eb-staged-rebuild](https://github.com/stackhands/eb-staged-rebuild) for `run`.
-It never links those three in. It does link the
+[eb-staged-rebuild](https://github.com/stackhands/eb-staged-rebuild) for `run`,
+and [eb-local](https://github.com/stackhands/eb-local) for `closure publish` and
+`closure verify`.
+It never links those four in. It does link the
 [rfc9162](https://github.com/stackhands/rfc9162) library, which `verify` uses
 to check an inclusion proof, and attestation starts `rfc9162-sidecar`. Nothing
 about a site lives in this repository: the templates carry placeholders only,
@@ -55,6 +57,7 @@ Each of those is a phase the site file turns on, and `plan` prints every command
 - Offline bundles: build from one reviewed set of source, test and runtime files ([offline bundle](docs/orgmode/howto/build-an-offline-bundle.org)).
 - `watch`: rebuild the recorded installs an EESSI change reaches ([watch](docs/orgmode/reference/watch.org)).
 - `audit`: stage vulnerability rebuild lists from eb-stack ([audit](docs/orgmode/howto/audit-with-eb-stack.org)).
+- `closure`: publish and verify signed relocatable module closures through `eb-local` and `eb-stack ledger` ([publish a closure](docs/orgmode/howto/publish-a-closure.org)).
 - Resume, memory preflight and from-commit checks ([resume](docs/orgmode/howto/resume-a-run.org), [memory](docs/orgmode/howto/check-oom-before-building.org), [from-commit](docs/orgmode/howto/check-from-commit-pins.org)).
 - `completions` and `man`: shell completions and a manual page.
 - Companion commands: `eb-retry-list`, `eb-shard-weights`, `eb-test-map`, `eb-junit`, `eb-cvmfs` and `eb-admin-report` ([reference](docs/orgmode/reference/cli.org)).

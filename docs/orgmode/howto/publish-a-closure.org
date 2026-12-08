@@ -1,0 +1,75 @@
+#+TITLE: Publish and verify a relocatable closure
+#+OPTIONS: toc:nil todo:nil num:nil author:nil title:nil
+#+STARTUP: content
+
+* Publish and verify a relocatable closure
+
+Export one or more installed EasyBuild modules into a signed, relocatable archive, record the export in an =eb-stack= RFC 9162 transparency ledger, and hand recipients a single archive plus its detached signature and inclusion proof packet.
+
+** Configure =[closure]= in the site file
+
+Add =[site.tools.eb_local]= (and =[site.tools.eb_stack]= when recording exports in a ledger) plus a =[closure]= table in =site.toml=:
+
+#+begin_src toml
+[site.tools.eb_local]
+bin = "eb-local"
+
+[site.tools.eb_stack]
+bin = "eb-stack"
+
+[closure]
+enabled = true
+format = "tar.zst"
+sign_key = "/etc/site/keys/closure_ed25519"
+allowed_signers = "/etc/site/keys/allowed_signers"
+ledger_log = "/srv/ledger/2026.06.jsonl"
+ledger_head = "/srv/ledger/2026.06.head.json"
+ledger_key = "/etc/site/keys/ledger_ed25519.pem"
+ledger_pubkey = "/etc/site/keys/ledger_ed25519.pub.pem"
+#+end_src
+
+Check the configuration with =eb-pipeline check --site site.toml=.
+All key and ledger paths must be absolute, and =ledger_log=, =ledger_head=, and =ledger_key= must be set together when ledger attestation is enabled.
+
+** Publish a closure archive
+
+#+begin_src bash
+eb-pipeline closure publish \
+  --site site.toml \
+  --cpu-target x86_64/amd/zen4 \
+  --out /srv/closures/OpenMPI-5.0.tar.zst \
+  --json \
+  OpenMPI/5.0.7-GCC-13.3.0
+#+end_src
+
+=closure publish= runs three steps in order:
+
+1. Invokes =eb-local closure export= to pack the resolved module closure into a deterministic archive (=tar.zst=, =tar.gz=, or =tar=) and sign it with OpenSSH =SSHSIG= (=<out>.sig=) when =sign_key= is configured.
+2. Appends a structured =action = "closure"= record carrying the =closure_id=, =archive_sha256=, and module list to =[closure].ledger_log= through =eb-stack ledger append=.
+3. Generates a detached RFC 9162 inclusion proof packet at =<out>.ledger-proof.json= through =eb-stack ledger prove=.
+
+For incremental transfers when a recipient already has part of the closure, pass =--have inventory.json= to export only the missing modules.
+
+** Verify before import
+
+#+begin_src bash
+eb-pipeline closure verify --site site.toml --json /srv/closures/OpenMPI-5.0.tar.zst
+#+end_src
+
+=closure verify= delegates to =eb-local closure verify= and automatically supplies =<archive>.sig=, =<archive>.ledger-proof.json=, =[closure].allowed_signers=, and =[closure].ledger_pubkey= when present.
+The verifier checks archive integrity, every file SHA-256 against the manifest, the OpenSSH =SSHSIG= signature, and the Ed25519 signed tree head plus RFC 9162 Merkle inclusion proof against the archive digest.
+
+** Import on the destination machine
+
+On the receiving workstation or cluster:
+
+#+begin_src bash
+eb-local closure import OpenMPI-5.0.tar.zst \
+  --dest /opt/local-eb \
+  --sig OpenMPI-5.0.tar.zst.sig \
+  --allowed-signers /etc/site/keys/allowed_signers \
+  --ledger-proof OpenMPI-5.0.tar.zst.ledger-proof.json \
+  --ledger-pubkey /etc/site/keys/ledger_ed25519.pub.pem
+#+end_src
+
+See [[file:../reference/cli.org][the eb-pipeline CLI reference]] and [[file:../reference/site-file.org][the site file reference]] for every flag and key.

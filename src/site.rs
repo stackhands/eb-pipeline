@@ -652,6 +652,7 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
             ("eb_stack", &t.eb_stack),
             ("eb_keep_logs", &t.eb_keep_logs),
             ("eb_staged_rebuild", &t.eb_staged_rebuild),
+            ("eb_local", &t.eb_local),
         ] {
             if let Some(v) = s.as_ref().and_then(|s| s.min_version.as_ref()) {
                 if parse_version(v).is_none() {
@@ -1156,6 +1157,41 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
             }
         }
     }
+    if let Some(c) = &site.closure {
+        if !matches!(
+            c.format.as_str(),
+            "tar.zst" | "tar.gz" | "tar" | "zst" | "gz"
+        ) {
+            e.push(format!(
+                "closure.format: expected tar.zst, tar.gz or tar, found `{}`",
+                c.format
+            ));
+        }
+        for (key, path) in [
+            ("sign_key", &c.sign_key),
+            ("allowed_signers", &c.allowed_signers),
+            ("ledger_log", &c.ledger_log),
+            ("ledger_key", &c.ledger_key),
+            ("ledger_head", &c.ledger_head),
+            ("ledger_pubkey", &c.ledger_pubkey),
+        ] {
+            if let Some(p) = path {
+                if !p.starts_with('/') {
+                    e.push(format!("closure.{key}: `{p}` is not an absolute path"));
+                }
+            }
+        }
+        let ledger_set = [
+            c.ledger_log.is_some(),
+            c.ledger_key.is_some(),
+            c.ledger_head.is_some(),
+        ];
+        if ledger_set.iter().any(|&v| v) && !ledger_set.iter().all(|&v| v) {
+            e.push(
+                "closure: ledger_log, ledger_key and ledger_head must all be set together".into(),
+            );
+        }
+    }
     e
 }
 
@@ -1213,6 +1249,10 @@ impl Site {
     /// `[sbom]` when active.
     pub fn sbom_on(&self) -> Option<&Sbom> {
         self.sbom.as_ref().filter(|s| s.enabled)
+    }
+    /// `[closure]` when active.
+    pub fn closure_on(&self) -> Option<&Closure> {
+        self.closure.as_ref().filter(|c| c.enabled)
     }
     /// `[watch]` when active.
     pub fn watch_on(&self) -> Option<&Watch> {
