@@ -51,6 +51,8 @@ jobs:
         run: curl --proto '=https' --tlsv1.2 -LsSf "https://github.com/axodotdev/cargo-dist/releases/download/v${DIST_VERSION}/cargo-dist-installer.sh" | sh
       - name: dist plan accepts the tag
         run: dist plan --tag="${GITHUB_REF_NAME}" --output-format=json > /dev/null
+      - name: test suite passes before release
+        run: cargo test --locked
       - name: generate completion and manpage assets
         run: |
           cargo run --quiet --locked --bin eb-pipeline -- completions --shell bash --out-dir cli-assets/completions

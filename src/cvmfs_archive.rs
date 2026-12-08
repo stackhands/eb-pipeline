@@ -1,7 +1,7 @@
 //! Optional check of one ingest archive before a CVMFS transaction.
 
 use eb_pipeline::util;
-use flate2::bufread::GzDecoder;
+use flate2::bufread::MultiGzDecoder;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -93,7 +93,8 @@ enum Compression {
 enum Kind {
     File,
     Directory,
-    Link,
+    Hardlink,
+    Symlink,
 }
 
 #[derive(Default)]
@@ -286,7 +287,7 @@ fn parse_archive(
         Compression::Plain if gzip_magic => Err(fail("unrecognized archive")),
         Compression::Plain => parse_tar(file, uid_type, gid_type),
         Compression::Gzip => {
-            let mut decoder = GzDecoder::new(BufReader::new(file));
+            let mut decoder = MultiGzDecoder::new(BufReader::new(file));
             parse_tar(&mut decoder, uid_type, gid_type)?;
             let mut inner = decoder.into_inner();
             let leftover = inner.fill_buf().map_err(|_| fail("unrecognized archive"))?;
@@ -380,7 +381,8 @@ fn accept_member<R: Read>(
     let size = u64::try_from(size).map_err(|_| fail("unrecognized archive"))?;
     let kind = match block[156] {
         b'5' => Kind::Directory,
-        b'1' | b'2' => Kind::Link,
+        b'1' => Kind::Hardlink,
+        b'2' => Kind::Symlink,
         _ => Kind::File,
     };
     let raw_path = member_path(block, pending.path.as_deref())?;
@@ -390,12 +392,17 @@ fn accept_member<R: Read>(
             display_path(&raw_path)
         ))
     })?;
-    if kind == Kind::Link {
+    if matches!(kind, Kind::Hardlink | Kind::Symlink) {
         let raw_link = pending
             .link
             .clone()
             .map_or_else(|| field_text(&block[157..257]), Ok)?;
-        if normalize(&raw_link, false).is_none() {
+        let valid = match kind {
+            Kind::Hardlink => normalize(&raw_link, false).is_some(),
+            Kind::Symlink => symlink_target_stays_within(&path, &raw_link),
+            _ => unreachable!(),
+        };
+        if !valid {
             return Err(fail(&format!("path `{path}` target is not normalized")));
         }
     }
@@ -488,6 +495,36 @@ fn normalize(raw: &str, directory: bool) -> Option<String> {
         return None;
     }
     Some(path.to_string())
+}
+
+/// True when a relative symlink target at `member_path` stays inside the
+/// archive root (rejecting absolute paths, NUL/backslash, empty targets, and
+/// `..` escapes above root).
+fn symlink_target_stays_within(member_path: &str, target: &str) -> bool {
+    if target.is_empty()
+        || target.len() > MAX_MEMBER_PATH
+        || target.starts_with('/')
+        || target.contains('\0')
+        || target.contains('\\')
+    {
+        return false;
+    }
+    let mut depth = member_path.rsplit_once('/').map_or(0usize, |(parent, _)| {
+        parent.split('/').filter(|p| !p.is_empty()).count()
+    });
+    for part in target.split('/') {
+        match part {
+            "" | "." => continue,
+            ".." => {
+                if depth == 0 {
+                    return false;
+                }
+                depth -= 1;
+            }
+            _ => depth += 1,
+        }
+    }
+    true
 }
 
 fn display_path(raw: &str) -> String {
