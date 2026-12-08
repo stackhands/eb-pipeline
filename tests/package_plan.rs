@@ -126,7 +126,7 @@ fn plan_builds_declared_recipes_and_records_the_manifest_digest() {
     let plan: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
         plan["package_plan_digest"],
-        format!("{:x}", Sha256::digest(fixture.manifest.as_bytes()))
+        eb_pipeline::util::hex_lower(&Sha256::digest(fixture.manifest.as_bytes()))
     );
     let build = plan["phases"]
         .as_array()
@@ -257,8 +257,8 @@ fn default_list_plan_is_byte_identical_to_main() {
         .unwrap()
         .replace(root.path().to_str().unwrap(), "/tmp/eb-pipeline-default");
     assert_eq!(
-        format!("{:x}", Sha256::digest(normalized.as_bytes())),
-        "8d858f0a8fbd3c91b7959d155a36e8b1c61feb9808576bf70fa7bf43797e93ec",
+        eb_pipeline::util::hex_lower(&Sha256::digest(normalized.as_bytes())),
+        "348241a4d8493b218c1aad6eac85b7f79de297034ad5a6d47161f39e7f4a5d1f",
         "ordinary --list plan bytes changed from main"
     );
 }

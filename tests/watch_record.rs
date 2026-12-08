@@ -258,7 +258,9 @@ fn a_line_that_left_its_install_as_it_was_is_not_recorded_again() {
 fn without_eb_stack_or_eessi_the_run_succeeds_and_warns_that_nothing_was_recorded() {
     let t = setup(WATCH);
     eessi(&t);
-    let vars = eessi_vars(&t, "2023.06");
+    let mut vars = eessi_vars(&t, "2023.06");
+    // An eb-stack on the caller's PATH would answer in place of the removed stub.
+    vars.push(("PATH", format!("{}:/usr/bin:/bin", t.stubs.display())));
     std::fs::remove_file(t.stubs.join("eb-stack")).unwrap();
     let o = run(
         &t,
