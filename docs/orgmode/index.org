@@ -61,7 +61,7 @@ Read [[file:explanation/vs-stock-easybuild.org][Why eb-pipeline over stock EasyB
 | Build and load a real EasyBuild module on a workstation (no Slurm) | [[file:tutorials/workstation-build.org][Workstation build]] |
 | Author a site TOML file and wire it into Jenkins or GitLab CI | [[file:howto/write-a-site-file.org][Write a site file]], [[file:howto/build-from-ci.org][Build from CI]] |
 | Enable OOM checks, staged rebuilds, EESSI update rebuilds, or log rotation | [[file:howto/check-oom-before-building.org][Check OOM]], [[file:howto/staged-rebuilds.org][Staged rebuilds]], [[file:howto/rebuild-when-eessi-changes.org][Rebuild on EESSI change]], [[file:howto/rotate-logs.org][Rotate logs]] |
-| Publish JUnit XML, Prometheus metrics, or RFC 9162 build attestations | [[file:howto/publish-a-junit-report.org][JUnit report]], [[file:howto/publish-prometheus-metrics.org][Prometheus metrics]], [[file:howto/attest-build-inputs.org][Attest build inputs]] |
+| Publish JUnit XML, Prometheus metrics, signed closures, or RFC 9162 build attestations | [[file:howto/publish-a-junit-report.org][JUnit report]], [[file:howto/publish-prometheus-metrics.org][Prometheus metrics]], [[file:howto/publish-a-closure.org][Publish a closure]], [[file:howto/attest-build-inputs.org][Attest build inputs]] |
 | Look up CLI commands, site-file schema, exit codes, or Rust APIs | [[file:reference/cli.org][CLI]], [[file:reference/site-file.org][Site file]], [[file:reference/exit-status.org][Exit status]], [[file:reference/api.org][API]] |
 
 ** Documentation map
@@ -107,6 +107,7 @@ These pages follow Diátaxis: tutorials for learning, how-to guides for specific
 
 - [[https://eb-stack.rgoswami.me/][eb-stack]] plans shards, checks scratch inode admission, estimates OOM risk, and computes EESSI rebuild sets.
 - [[site:eb-staged-rebuild:index][eb-staged-rebuild]] performs zero-downtime live swaps on shared filesystems.
+- [[site:eb-local:index][eb-local]] exports and verifies relocatable software closures invoked by =eb-pipeline closure publish= and =eb-pipeline closure verify=.
 - [[site:eb-keep-logs:index][eb-keep-logs]] preserves failed build logs and rotates the log tree.
 - [[https://stackhands.github.io/rfc9162/][rfc9162]] verifies inclusion proofs inside =eb-pipeline verify= and backs =rfc9162-sidecar= attestations.
 - [[https://supersurf.rgoswami.me/][supersurf.rgoswami.me]] walks through the complete ~stackhands~ stack alongside EasyBuild and EESSI.
