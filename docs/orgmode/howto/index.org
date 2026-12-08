@@ -37,4 +37,5 @@ The title names the task.
    rebuild-when-eessi-changes
    integration-smoke
    build-an-offline-bundle
+   publish-a-closure
 #+end_export

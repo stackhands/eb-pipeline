@@ -104,6 +104,7 @@ So every job that a run or =watch= starts needs the directory, whatever its phas
 | =notify=         | table          | none     | Sending the summary of each run to a webhook.                                   |
 | =sbom=           | table          | none     | After a clean build, storing the CycloneDX document of a lock beside the summary. |
 | =watch=          | table          | none     | Recording what each install was built against in EESSI.                         |
+| =closure=        | table          | none     | Signed relocatable closure publication and verification, for =closure publish= and =closure verify=. |
 
 ** =[site]=
 
@@ -123,10 +124,11 @@ So every job that a run or =watch= starts needs the directory, whatever its phas
 | =eb_stack=          | table | =bin= =eb-stack=          | eb-stack, which plans shards, admission and offline bundles. With =[resume]= enabled, =run= also calls =stack order --hashes-out=. With =[attest]= enabled, =plan= and =run= call =stack order= and may call =recipe easyblock=. |
 | =eb_keep_logs=      | table | =bin= =eb-keep-logs=      | eb-keep-logs, which runs =failed= and =rotate=.                              |
 | =eb_staged_rebuild= | table | =bin= =eb-staged-rebuild= | eb-staged-rebuild, which runs =run= for a line that rebuilds a live install. |
+| =eb_local=          | table | =bin= =eb-local=          | eb-local, which runs =closure export= and =closure verify= for =closure publish= and =closure verify=. |
 
 *** =[site.tools.TOOL]=
 
-=TOOL= is =eb_stack=, =eb_keep_logs= or =eb_staged_rebuild=.
+=TOOL= is =eb_stack=, =eb_keep_logs=, =eb_staged_rebuild= or =eb_local=.
 
 | Key           | Type   | Default                                  | Meaning                                                                                                                                                                                                                                                      |
 |---------------+--------+------------------------------------------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -621,6 +623,24 @@ For each field whose value changed, =watch= reads =providers.FIELD= and passes t
 | =enabled=   | boolean                  | =false= | =true= enables ABI drift checks; =false= leaves =watch= byte-identical to earlier behavior.                                                       |
 | =probe=     | table of string          | ={}=    | One shell command per field; each command's trimmed standard output is the field value. Required when enabled.                                    |
 | =providers= | table of array of string | ={}=    | One provider easyconfig file-name list per field. A changed field with no providers is refused, as =watch= cannot compute a selective rebuild set. |
+
+** =[closure]=
+
+With the table and =enabled = true=, =eb-pipeline closure publish= exports a relocatable closure archive through =eb-local closure export=, optionally signs it with OpenSSH =SSHSIG= (=sign_key=), records an =action = "closure"= entry in the configured =eb-stack= ledger (=ledger_log=, =ledger_key=, =ledger_head=), and writes a detached RFC 9162 inclusion proof packet (=<archive>.ledger-proof.json=) via =eb-stack ledger prove=.
+=eb-pipeline closure verify= delegates verification to =eb-local closure verify= using =allowed_signers= and =ledger_pubkey= from this table when not overridden on the command line.
+
+| Key               | Type    | Default   | Meaning                                                                                                                                      |
+|-------------------+---------+-----------+----------------------------------------------------------------------------------------------------------------------------------------------|
+| =enabled=         | boolean | =false=   | =true= enables =eb-pipeline closure publish=.                                                                                                |
+| =format=          | string  | =tar.zst= | Default archive format passed to =eb-local closure export=: =tar.zst=, =tar.gz=, or =tar=.                                                   |
+| =sign_key=        | string  | none      | Absolute path to an OpenSSH Ed25519 private key passed to =eb-local closure export --sign=.                                                  |
+| =allowed_signers= | string  | none      | Absolute path to an OpenSSH =allowed_signers= file passed to =eb-local closure verify --allowed-signers=.                                    |
+| =ledger_log=      | string  | none      | Absolute path to the per-stack =eb-stack= JSON Lines ledger where =closure publish= records each closure.                                    |
+| =ledger_key=      | string  | none      | Absolute path to the Ed25519 PKCS#8 PEM key passed to =eb-stack ledger append --key=.                                                        |
+| =ledger_head=     | string  | none      | Absolute path to the signed head JSON file updated by =eb-stack ledger append --head-out= and read by =eb-stack ledger prove --head=.        |
+| =ledger_pubkey=   | string  | none      | Absolute path to the Ed25519 public key (PEM or 64 hex) passed to =eb-stack ledger prove --public-key= and =eb-local closure verify --ledger-pubkey=. |
+| =stack=           | string  | none      | Stack label recorded in the =eb-stack= ledger entry; defaults to =site.stack_generation= or =site.name=.                                     |
+| =actor=           | string  | none      | Actor label recorded in the =eb-stack= ledger entry; defaults to =site.name=.                                                                |
 
 ** See also
 

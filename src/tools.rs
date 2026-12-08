@@ -20,19 +20,27 @@ pub enum Tool {
     EbKeepLogs,
     /// eb-staged-rebuild, for `run` on a line that rebuilds a live install.
     EbStagedRebuild,
+    /// eb-local, for `closure publish` and `closure verify`.
+    EbLocal,
 }
 
 impl Tool {
     /// Every tool, in the order `[site.tools]` documents them.
-    pub const ALL: [Tool; 3] = [Tool::EbStack, Tool::EbKeepLogs, Tool::EbStagedRebuild];
+    pub const ALL: [Tool; 4] = [
+        Tool::EbStack,
+        Tool::EbKeepLogs,
+        Tool::EbStagedRebuild,
+        Tool::EbLocal,
+    ];
 
-    /// The tool's key under `[site.tools]`: `eb_stack`, `eb_keep_logs` or
-    /// `eb_staged_rebuild`.
+    /// The tool's key under `[site.tools]`: `eb_stack`, `eb_keep_logs`,
+    /// `eb_staged_rebuild` or `eb_local`.
     pub fn key(self) -> &'static str {
         match self {
             Tool::EbStack => "eb_stack",
             Tool::EbKeepLogs => "eb_keep_logs",
             Tool::EbStagedRebuild => "eb_staged_rebuild",
+            Tool::EbLocal => "eb_local",
         }
     }
 
@@ -42,6 +50,7 @@ impl Tool {
             Tool::EbStack => "eb-stack",
             Tool::EbKeepLogs => "eb-keep-logs",
             Tool::EbStagedRebuild => "eb-staged-rebuild",
+            Tool::EbLocal => "eb-local",
         }
     }
 
@@ -52,6 +61,7 @@ impl Tool {
             Tool::EbStack => t.eb_stack.as_ref(),
             Tool::EbKeepLogs => t.eb_keep_logs.as_ref(),
             Tool::EbStagedRebuild => t.eb_staged_rebuild.as_ref(),
+            Tool::EbLocal => t.eb_local.as_ref(),
         }
     }
 
@@ -77,6 +87,7 @@ pub fn needed(site: &Site) -> Vec<Tool> {
         || site.admission_on().is_some()
         || site.sbom_on().is_some()
         || site.attest_on().is_some()
+        || site.closure_on().is_some_and(|c| c.ledger_log.is_some())
     {
         v.push(Tool::EbStack);
     }
@@ -85,6 +96,9 @@ pub fn needed(site: &Site) -> Vec<Tool> {
     }
     if site.rebuild_on().is_some() {
         v.push(Tool::EbStagedRebuild);
+    }
+    if site.closure_on().is_some() {
+        v.push(Tool::EbLocal);
     }
     v
 }

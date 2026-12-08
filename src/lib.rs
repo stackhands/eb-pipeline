@@ -3,6 +3,7 @@
 pub mod attest;
 pub mod audit;
 pub mod classify;
+pub mod closure;
 pub mod easystack;
 pub mod eessi;
 pub mod exit;

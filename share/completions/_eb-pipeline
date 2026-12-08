@@ -187,6 +187,85 @@ _arguments "${_arguments_options[@]}" : \
 '--help[Print help]' \
 && ret=0
 ;;
+(closure)
+_arguments "${_arguments_options[@]}" : \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_eb-pipeline__subcmd__closure_commands" \
+"*::: :->closure" \
+&& ret=0
+
+    case $state in
+    (closure)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:eb-pipeline-closure-command-$line[1]:"
+        case $line[1] in
+            (publish)
+_arguments "${_arguments_options[@]}" : \
+'--site=[Site file]:SITE:_files' \
+'--target=[Optional target name from \[\[targets\]\]]:TARGET:_default' \
+'-o+[Output archive path (.tar.zst, .tar.gz, or .tar)]:OUT:_files' \
+'--out=[Output archive path (.tar.zst, .tar.gz, or .tar)]:OUT:_files' \
+'--prefix=[Override EB_LOCAL_PREFIX for the export]:PREFIX:_files' \
+'--cpu-target=[CPU microarchitecture target passed to \`eb-local closure export --target\`]:CPU_TARGET:_default' \
+'--have=[Recipient inventory JSON passed to \`eb-local closure export --have\`]:HAVE:_files' \
+'--format=[Archive format override\: tar.zst, tar.gz, or tar]:FORMAT:_default' \
+'--sign-key=[OpenSSH Ed25519 private key override passed to \`eb-local closure export --sign\`]:SIGN_KEY:_files' \
+'--grant=[Signed restricted-export grant passed to \`eb-local closure export --grant\`]:GRANT:_files' \
+'--include-sources[Include cached EasyBuild sources in the archive]' \
+'--include-logs[Include secret-scrubbed EasyBuild build logs in the archive]' \
+'--json[Print the publish receipt as JSON on stdout]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::modules -- Root modules (NAME/VERSION) to export into the closure:_default' \
+&& ret=0
+;;
+(verify)
+_arguments "${_arguments_options[@]}" : \
+'--site=[Site file]:SITE:_files' \
+'--sig=[Detached OpenSSH SSHSIG file (defaults to <archive>.sig when present)]:SIG:_files' \
+'--allowed-signers=[OpenSSH allowed_signers file (overrides \[closure\].allowed_signers)]:ALLOWED_SIGNERS:_files' \
+'--ledger-proof=[Detached eb-stack ledger proof JSON (defaults to <archive>.ledger-proof.json when present)]:LEDGER_PROOF:_files' \
+'--ledger-pubkey=[Ed25519 ledger public key file (overrides \[closure\].ledger_pubkey)]:LEDGER_PUBKEY:_files' \
+'--json[Emit \`eb-local closure verify --json\` output on stdout]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':archive -- Closure archive path to verify:_files' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_eb-pipeline__subcmd__closure__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:eb-pipeline-closure-help-command-$line[1]:"
+        case $line[1] in
+            (publish)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(verify)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
 (completions)
 _arguments "${_arguments_options[@]}" : \
 '--shell=[Target shell]:SHELL:(bash zsh fish)' \
@@ -262,6 +341,30 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(closure)
+_arguments "${_arguments_options[@]}" : \
+":: :_eb-pipeline__subcmd__help__subcmd__closure_commands" \
+"*::: :->closure" \
+&& ret=0
+
+    case $state in
+    (closure)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:eb-pipeline-help-closure-command-$line[1]:"
+        case $line[1] in
+            (publish)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(verify)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
 (completions)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -298,6 +401,7 @@ _eb-pipeline_commands() {
 'verify:Recompute the input record and check its inclusion proof' \
 'watch:Rebuild the recorded installs an EESSI change reaches, in dependency order' \
 'audit:Run eb-stack vulnerability checks and collect rebuild lists' \
+'closure:Publish or verify signed relocatable software closures via eb-local and eb-stack ledger' \
 'completions:Generate shell completion scripts from the clap command definition' \
 'man:Generate a section 1 man page from the clap command definition' \
 'help:Print this message or the help of the given subcommand(s)' \
@@ -313,6 +417,49 @@ _eb-pipeline__subcmd__audit_commands() {
 _eb-pipeline__subcmd__check_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline check commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__closure_commands] )) ||
+_eb-pipeline__subcmd__closure_commands() {
+    local commands; commands=(
+'publish:Export, optionally sign, and record a software closure in the stack ledger' \
+'verify:Verify a closure archive against configured OpenSSH signers and ledger public key' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'eb-pipeline closure commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__closure__subcmd__help_commands] )) ||
+_eb-pipeline__subcmd__closure__subcmd__help_commands() {
+    local commands; commands=(
+'publish:Export, optionally sign, and record a software closure in the stack ledger' \
+'verify:Verify a closure archive against configured OpenSSH signers and ledger public key' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'eb-pipeline closure help commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__closure__subcmd__help__subcmd__help_commands] )) ||
+_eb-pipeline__subcmd__closure__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline closure help help commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__closure__subcmd__help__subcmd__publish_commands] )) ||
+_eb-pipeline__subcmd__closure__subcmd__help__subcmd__publish_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline closure help publish commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__closure__subcmd__help__subcmd__verify_commands] )) ||
+_eb-pipeline__subcmd__closure__subcmd__help__subcmd__verify_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline closure help verify commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__closure__subcmd__publish_commands] )) ||
+_eb-pipeline__subcmd__closure__subcmd__publish_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline closure publish commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__closure__subcmd__verify_commands] )) ||
+_eb-pipeline__subcmd__closure__subcmd__verify_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline closure verify commands' commands "$@"
 }
 (( $+functions[_eb-pipeline__subcmd__completions_commands] )) ||
 _eb-pipeline__subcmd__completions_commands() {
@@ -339,6 +486,7 @@ _eb-pipeline__subcmd__help_commands() {
 'verify:Recompute the input record and check its inclusion proof' \
 'watch:Rebuild the recorded installs an EESSI change reaches, in dependency order' \
 'audit:Run eb-stack vulnerability checks and collect rebuild lists' \
+'closure:Publish or verify signed relocatable software closures via eb-local and eb-stack ledger' \
 'completions:Generate shell completion scripts from the clap command definition' \
 'man:Generate a section 1 man page from the clap command definition' \
 'help:Print this message or the help of the given subcommand(s)' \
@@ -354,6 +502,24 @@ _eb-pipeline__subcmd__help__subcmd__audit_commands() {
 _eb-pipeline__subcmd__help__subcmd__check_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline help check commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__help__subcmd__closure_commands] )) ||
+_eb-pipeline__subcmd__help__subcmd__closure_commands() {
+    local commands; commands=(
+'publish:Export, optionally sign, and record a software closure in the stack ledger' \
+'verify:Verify a closure archive against configured OpenSSH signers and ledger public key' \
+    )
+    _describe -t commands 'eb-pipeline help closure commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__help__subcmd__closure__subcmd__publish_commands] )) ||
+_eb-pipeline__subcmd__help__subcmd__closure__subcmd__publish_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline help closure publish commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__help__subcmd__closure__subcmd__verify_commands] )) ||
+_eb-pipeline__subcmd__help__subcmd__closure__subcmd__verify_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline help closure verify commands' commands "$@"
 }
 (( $+functions[_eb-pipeline__subcmd__help__subcmd__completions_commands] )) ||
 _eb-pipeline__subcmd__help__subcmd__completions_commands() {

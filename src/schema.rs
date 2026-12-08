@@ -112,6 +112,9 @@ fn d_accel_var() -> String {
 fn d_sidecar() -> String {
     "rfc9162-sidecar".into()
 }
+fn d_closure_format() -> String {
+    "tar.zst".into()
+}
 
 doc_struct! {
     /// A sibling tool: binary and minimum version.
@@ -132,6 +135,8 @@ doc_struct! {
             "eb-keep-logs, called for `failed` and `rotate`."),
         eb_staged_rebuild: Option<ToolSpec> => ("table", "bin eb-staged-rebuild", false,
             "eb-staged-rebuild, called for lines that rebuild a live install."),
+        eb_local: Option<ToolSpec> => ("table", "bin eb-local", false,
+            "eb-local, called by `closure publish` and `closure verify`."),
     }
 }
 
@@ -757,6 +762,34 @@ doc_struct! {
 }
 
 doc_struct! {
+    /// Publish and verify signed relocatable software closures via `eb-local` and `eb-stack ledger`.
+    Closure {
+        #[serde(default)]
+        enabled: bool => ("boolean", "false", false,
+            "Set true to enable `eb-pipeline closure publish`."),
+        #[serde(default = "d_closure_format")]
+        format: String => ("string", "tar.zst", false,
+            "Default archive format passed to `eb-local closure export`: `tar.zst`, `tar.gz`, or `tar`."),
+        sign_key: Option<String> => ("string", "none", false,
+            "Absolute path to an OpenSSH Ed25519 private key passed to `eb-local closure export --sign`."),
+        allowed_signers: Option<String> => ("string", "none", false,
+            "Absolute path to an OpenSSH allowed_signers file passed to `eb-local closure verify --allowed-signers`."),
+        ledger_log: Option<String> => ("string", "none", false,
+            "Absolute path to the per-stack `eb-stack` JSON Lines ledger where `closure publish` records each closure."),
+        ledger_key: Option<String> => ("string", "none", false,
+            "Absolute path to the Ed25519 PKCS#8 PEM key passed to `eb-stack ledger append --key`."),
+        ledger_head: Option<String> => ("string", "none", false,
+            "Absolute path to the signed head JSON file updated by `eb-stack ledger append --head-out` and read by `eb-stack ledger prove --head`."),
+        ledger_pubkey: Option<String> => ("string", "none", false,
+            "Absolute path to the Ed25519 public key (PEM or 64 hex) passed to `eb-stack ledger prove --public-key` and `eb-local closure verify --ledger-pubkey`."),
+        stack: Option<String> => ("string", "none", false,
+            "Stack label recorded in the `eb-stack` ledger entry; defaults to `site.stack_generation` or `site.name`."),
+        actor: Option<String> => ("string", "none", false,
+            "Actor label recorded in the `eb-stack` ledger entry; defaults to `site.name`."),
+    }
+}
+
+doc_struct! {
     /// A site file.
     Site {
         schema_version: u32 => ("integer", "", true, "Schema version; 1."),
@@ -786,6 +819,7 @@ doc_struct! {
         sbom: Option<Sbom> => ("table", "none", false,
             "After a clean build, `eb-stack stack sbom --lock` writes `sbom.cdx.json` beside `summary.json`."),
         watch: Option<Watch> => ("table", "none", false, "Records what each install was built against in EESSI, for `watch`; none without the table."),
+        closure: Option<Closure> => ("table", "none", false, "Signed relocatable closure publication and verification, for `closure publish` and `closure verify`; none without the table."),
     }
 }
 
@@ -826,6 +860,7 @@ pub const SECTIONS: &[(&str, &[FieldDoc])] = &[
     ("sbom", Sbom::FIELDS),
     ("watch", Watch::FIELDS),
     ("watch.abi_drift", AbiDrift::FIELDS),
+    ("closure", Closure::FIELDS),
 ];
 
 /// Render the key reference as plain text.
@@ -940,6 +975,7 @@ mod tests {
             Sbom,
             AbiDrift,
             Watch,
+            Closure,
         );
         // Every documented table appears in the printed reference.
         for (_, fields) in SECTIONS {
