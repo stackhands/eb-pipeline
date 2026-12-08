@@ -1,0 +1,42 @@
+#+TITLE: Why eb-pipeline over stock EasyBuild, EESSI-bot, and CI shell scripts
+#+OPTIONS: toc:nil todo:nil num:nil author:nil title:nil
+#+STARTUP: content
+
+* Why eb-pipeline over stock EasyBuild, EESSI-bot, and CI shell scripts
+
+Driving EasyBuild across multiple CPU/GPU targets, shared filesystems, scratch quotas, and CI reporters quickly turns a simple =eb --easystack= command into hundreds of lines of site-specific Jenkins or bash glue.
+~eb-pipeline~ replaces that glue with one declarative, site-neutral TOML file and an explicit plan-then-execute phase model.
+
+** When stock EasyBuild or the EESSI bot is enough
+
+You do not need ~eb-pipeline~ in two common situations:
+
+- *Single-host or single-target easystack builds with no quotas or live-swap needs.* Plain =eb --easystack LIST --robot --keep-going= already orders dependencies, skips installed modules, and continues past failures. On a uniform cluster, =--job --job-backend=Slurm= already submits one job per easyconfig.
+- *Upstream EESSI pull requests.* The [[https://github.com/EESSI/eessi-bot-software-layer][EESSI build-and-deploy bot]] is purpose-built for building pull requests against ~EESSI/software-layer~ inside EESSI containers and staging tarballs for CernVM-FS publish transactions.
+
+** Where stock EasyBuild, EESSI-bot, and ad-hoc CI scripts stop
+
+Sites maintaining their own software layer on NFS, Lustre, GPFS, or CVMFS overlays -- or teams building reproducible stacks on workstations and GitLab/Jenkins runners -- hit seven operational requirements that neither plain =eb= nor the PR-only EESSI bot covers.
+
+| Requirement | Stock =eb --easystack= / EESSI-bot / site bash glue | ~eb-pipeline~ |
+|-------------+-----------------------------------------------------+---------------|
+| Separating site config from pipeline code | Hostnames, paths, quotas, and Slurm flags get hardcoded into Jenkinsfiles and shell scripts | One TOML site file describes targets, scheduler allocations, paths, modules, caches, and licences; zero site data lives in the binary |
+| Dry-run visibility before spending cluster hours | Shell scripts run commands piecemeal; failures surface mid-run | =eb-pipeline plan= prints every command of every phase before a single job starts |
+| Multi-arch sharding, inode quotas, and OOM guards | =eb --easystack --job= submits without checking scratch inode quotas or estimated build memory | Calls =eb-stack stack shard=, =stack admit= (exit 78 on low inodes), and =stack oom= before dispatch |
+| Rebuilding live modules on shared filesystems | =eb --rebuild= empties live directories during builds; EESSI-bot relies on CVMFS transactions | Routes rebuild lines through [[site:eb-staged-rebuild:index][eb-staged-rebuild]] for atomic =renameat2= live swaps |
+| Preserving failed build diagnostics and bounding disk | Ephemeral job scratch drops Meson testlogs; ad-hoc cron scripts race active runs | Calls [[site:eb-keep-logs:index][eb-keep-logs]] =failed= and =rotate= per run automatically |
+| CI reports, resume, metrics, and SBOMs | Hand-rolled log scraping in Jenkins/GitLab | Emits structured =summary.json=, JUnit XML, Prometheus metrics, CycloneDX SBOMs, webhooks, and =resume= from prior runs |
+| Tamper-evident build input attestation | Unsigned flat logs or mutable git branches | Attests plan inputs through [[https://stackhands.github.io/rfc9162/][rfc9162]] (=rfc9162-sidecar=) and verifies inclusion proofs offline via =eb-pipeline verify= |
+
+** Subprocess composition instead of a monolith
+
+~eb-pipeline~ invokes [[https://eb-stack.rgoswami.me/][eb-stack]], [[site:eb-staged-rebuild:index][eb-staged-rebuild]], and [[site:eb-keep-logs:index][eb-keep-logs]] as external subprocesses rather than linking them in.
+Every phase remains inspectable with =plan=, testable with stand-in binaries, and independently upgradeable.
+Only [[https://stackhands.github.io/rfc9162/][rfc9162]] is linked as a library so =verify= checks inclusion proofs directly in-process.
+
+** See also
+
+- [[file:../tutorials/first-build-list.org][Run your first build list]] and [[file:../tutorials/workstation-build.org][Build with EasyBuild on your own machine]] to run a complete pipeline locally.
+- [[file:phases.org][Pipeline phases]] and [[file:design.org][Design]] for the exact phase boundaries.
+- [[file:why-attest-inputs.org][Why attest build inputs]] for how RFC 9162 attestation closes the provenance loop.
+- [[https://supersurf.rgoswami.me/][supersurf.rgoswami.me]] for the end-to-end comparison across every ~stackhands~ tool.
