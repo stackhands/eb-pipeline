@@ -5,7 +5,6 @@ use crate::exit::{self, Fail};
 use crate::run::log;
 use crate::schema::Site;
 use crate::tools::Tool;
-use crate::util;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -110,15 +109,19 @@ pub fn publish(args: &PublishArgs<'_>) -> Result<PublishReport, Fail> {
     if args.modules.is_empty() {
         return Err(Fail::usage("closure publish requires at least one module"));
     }
-    if let Some(t) = args.target {
-        args.site.target(t)?;
-    }
+    let selected_target = match args.target {
+        Some(t) => Some(args.site.target(t)?),
+        None => None,
+    };
 
     let fmt = normalize_format(args.format.unwrap_or(&conf.format))?;
     let sign_key: Option<PathBuf> = args
         .sign_key
         .map(Path::to_path_buf)
         .or_else(|| conf.sign_key.as_ref().map(PathBuf::from));
+    let effective_cpu_target = args
+        .cpu_target
+        .or_else(|| selected_target.and_then(|t| t.cpu_target.as_deref()));
 
     let eb_local = Tool::EbLocal.bin(args.site);
     let mut cmd = Command::new(&eb_local);
@@ -128,7 +131,7 @@ pub fn publish(args: &PublishArgs<'_>) -> Result<PublishReport, Fail> {
         .arg(args.out)
         .args(["--format", fmt, "--json"])
         .stdin(Stdio::null());
-    if let Some(cpu) = args.cpu_target {
+    if let Some(cpu) = effective_cpu_target {
         cmd.args(["--target", cpu]);
     }
     if let Some(have) = args.have {
@@ -191,8 +194,14 @@ pub fn publish(args: &PublishArgs<'_>) -> Result<PublishReport, Fail> {
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
-        .or_else(|| args.cpu_target.map(str::to_string))
+        .or_else(|| effective_cpu_target.map(str::to_string))
         .or_else(|| args.target.map(str::to_string))
+        .or_else(|| {
+            args.site
+                .targets
+                .first()
+                .and_then(|t| t.cpu_target.clone().or_else(|| Some(t.name.clone())))
+        })
         .unwrap_or_else(|| "unknown".to_string());
     let bundled_modules: Vec<String> = export_doc
         .get("modules")
@@ -204,9 +213,21 @@ pub fn publish(args: &PublishArgs<'_>) -> Result<PublishReport, Fail> {
                 .collect()
         })
         .unwrap_or_else(|| args.modules.to_vec());
-    let sig_path = sign_key
-        .as_ref()
-        .map(|_| format!("{}.sig", args.out.display()));
+    let sig_path = if sign_key.is_some() {
+        let candidate = PathBuf::from(format!("{}.sig", args.out.display()));
+        if !candidate.is_file() {
+            return Err(Fail::new(
+                exit::FAILED,
+                format!(
+                    "`{eb_local} closure export` succeeded with --sign but did not write {}",
+                    candidate.display()
+                ),
+            ));
+        }
+        Some(candidate.display().to_string())
+    } else {
+        None
+    };
 
     let mut ledger_index = None;
     let mut ledger_proof_path = None;
@@ -235,6 +256,9 @@ pub fn publish(args: &PublishArgs<'_>) -> Result<PublishReport, Fail> {
             "module": args.modules[0],
             "location": location,
             "action": "closure",
+            "build": {
+                "event_id": format!("closure:{closure_id}:{archive_sha256}"),
+            },
             "closure": {
                 "closure_id": closure_id,
                 "archive_sha256": archive_sha256,
@@ -372,6 +396,27 @@ pub fn verify(args: &VerifyArgs<'_>) -> Result<String, Fail> {
             .map(PathBuf::from)
     });
 
+    // Fail closed when a trust root is configured or requested but its
+    // detached artifact is absent — never silently skip verification.
+    if allowed_signers.is_some() && sig.is_none() {
+        return Err(Fail::new(
+            exit::REFUSED,
+            format!(
+                "closure signature {}.sig is missing while allowed_signers is configured",
+                args.archive.display()
+            ),
+        ));
+    }
+    if ledger_pubkey.is_some() && ledger_proof.is_none() {
+        return Err(Fail::new(
+            exit::REFUSED,
+            format!(
+                "closure ledger proof {}.ledger-proof.json is missing while ledger_pubkey is configured",
+                args.archive.display()
+            ),
+        ));
+    }
+
     let mut cmd = Command::new(&eb_local);
     cmd.args(["closure", "verify"])
         .arg(args.archive)
@@ -382,9 +427,7 @@ pub fn verify(args: &VerifyArgs<'_>) -> Result<String, Fail> {
         }
     }
     if let Some(p) = &allowed_signers {
-        if sig.is_some() || args.allowed_signers.is_some() {
-            cmd.arg("--allowed-signers").arg(p);
-        }
+        cmd.arg("--allowed-signers").arg(p);
     }
     if let Some(p) = &ledger_proof {
         if ledger_pubkey.is_some() || args.ledger_proof.is_some() {
@@ -392,9 +435,7 @@ pub fn verify(args: &VerifyArgs<'_>) -> Result<String, Fail> {
         }
     }
     if let Some(p) = &ledger_pubkey {
-        if ledger_proof.is_some() || args.ledger_pubkey.is_some() {
-            cmd.arg("--ledger-pubkey").arg(p);
-        }
+        cmd.arg("--ledger-pubkey").arg(p);
     }
     if args.json {
         cmd.arg("--json");
@@ -455,24 +496,56 @@ fn parse_ledger_record_index(stdout: &str) -> Option<u64> {
 }
 
 fn write_temp_record(record: &Value) -> Result<PathBuf, Fail> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let path = std::env::temp_dir().join(format!(
-        "eb-pipeline-closure-record-{}-{}.json",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
     let bytes = serde_json::to_vec(record)
         .map_err(|e| Fail::new(exit::FAILED, format!("cannot encode ledger record: {e}")))?;
-    util::write_atomic(&path, &bytes).map_err(|e| {
-        Fail::new(
-            exit::FAILED,
-            format!(
-                "cannot write temporary ledger record {}: {e}",
-                path.display()
-            ),
-        )
-    })?;
-    Ok(path)
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    for _ in 0..32 {
+        let path = std::env::temp_dir().join(format!(
+            "eb-pipeline-closure-record-{}-{now}-{}.json",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                file.write_all(&bytes).map_err(|e| {
+                    let _ = std::fs::remove_file(&path);
+                    Fail::new(
+                        exit::FAILED,
+                        format!(
+                            "cannot write temporary ledger record {}: {e}",
+                            path.display()
+                        ),
+                    )
+                })?;
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(Fail::new(
+                    exit::FAILED,
+                    format!(
+                        "cannot create temporary ledger record {}: {e}",
+                        path.display()
+                    ),
+                ));
+            }
+        }
+    }
+    Err(Fail::new(
+        exit::FAILED,
+        "cannot allocate unique temporary ledger record path",
+    ))
 }
 
 #[cfg(test)]

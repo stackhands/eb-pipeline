@@ -21,6 +21,26 @@ path = "src/main.rs"
 name = "eb-test-map"
 path = "src/bin/eb-test-map.rs"
 
+[[bin]]
+name = "eb-junit"
+path = "src/bin/eb-junit.rs"
+
+[[bin]]
+name = "eb-retry-list"
+path = "src/bin/eb-retry-list.rs"
+
+[[bin]]
+name = "eb-shard-weights"
+path = "src/bin/eb-shard-weights.rs"
+
+[[bin]]
+name = "eb-cvmfs"
+path = "src/bin/eb-cvmfs.rs"
+
+[[bin]]
+name = "eb-admin-report"
+path = "src/bin/eb-admin-report.rs"
+
 [lib]
 name = "eb_pipeline"
 path = "src/lib.rs"

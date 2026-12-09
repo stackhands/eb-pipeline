@@ -614,7 +614,51 @@ fn parse_oom_count(stdout: &str) -> Result<usize, Fail> {
     })
 }
 
+fn resolve_oom_node(raw: &str, cpu_target: Option<&str>) -> Result<String, Fail> {
+    if raw != "auto" {
+        return Ok(raw.to_string());
+    }
+    let cores: u32 = std::env::var("SLURM_CPUS_PER_TASK")
+        .ok()
+        .or_else(|| std::env::var("SLURM_CPUS_ON_NODE").ok())
+        .and_then(|s| s.split('(').next().and_then(|n| n.parse::<u32>().ok()))
+        .or_else(|| {
+            std::thread::available_parallelism()
+                .ok()
+                .and_then(|n| u32::try_from(n.get()).ok())
+        })
+        .filter(|&c| c > 0)
+        .ok_or_else(|| Fail::new(exit::FAILED, "cannot detect CPU core count for --node auto"))?;
+    let mem_mib: u64 = std::env::var("SLURM_MEM_PER_NODE")
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .filter(|&m| m > 0)
+        .or_else(|| {
+            std::env::var("SLURM_MEM_PER_CPU")
+                .ok()
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .and_then(|per_cpu| per_cpu.checked_mul(u64::from(cores)))
+                .filter(|&m| m > 0)
+        })
+        .or_else(|| {
+            let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+            for line in text.lines() {
+                if let Some(rest) = line.strip_prefix("MemTotal:") {
+                    let kb = rest.split_whitespace().next()?.parse::<u64>().ok()?;
+                    return Some((kb / 1024).max(1));
+                }
+            }
+            None
+        })
+        .ok_or_else(|| Fail::new(exit::FAILED, "cannot detect memory MiB for --node auto"))?;
+    Ok(match cpu_target {
+        Some(target) if !target.is_empty() => format!("{cores}:{mem_mib}:{target}"),
+        _ => format!("{cores}:{mem_mib}"),
+    })
+}
+
 fn oom_preflight(p: &Planner, units: &[Unit], node: &str, log_dir: &Path) -> Result<usize, Fail> {
+    let resolved_node = resolve_oom_node(node, p.scope.target.cpu_target.as_deref())?;
     let easyconfigs = units
         .iter()
         .flat_map(|unit| unit.lines.iter())
@@ -636,11 +680,17 @@ fn oom_preflight(p: &Planner, units: &[Unit], node: &str, log_dir: &Path) -> Res
         )
     })?;
     let bin = Tool::EbStack.bin(p.scope.site);
-    let out = Command::new(&bin)
-        .args(["stack", "oom", "--easystack"])
+    let mut cmd = Command::new(&bin);
+    cmd.args(["stack", "oom", "--easystack"])
         .arg(&plan)
-        .args(["--node", node])
-        .stdin(Stdio::null())
+        .args(["--node", &resolved_node])
+        .stdin(Stdio::null());
+    if let Some(shards) = &p.scope.site.shards {
+        for dir in &shards.easyconfigs {
+            cmd.args(["--easyconfigs", dir]);
+        }
+    }
+    let out = cmd
         .output()
         .map_err(|e| Fail::new(exit::FAILED, format!("cannot run `{bin} stack oom`: {e}")))?;
     let stdout = String::from_utf8_lossy(&out.stdout);
