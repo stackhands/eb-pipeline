@@ -6,8 +6,8 @@
 
 Install the =eb-pipeline= command for the account that runs the builds, from a release or from source.
 
-These pages describe the development branch. The latest release is 0.6.0.
-Release 0.3.1 is older: it has no =audit=, =verify=, =completions= or =man= command, no =check --stack-checks= or =check --check-from-commit=, no =aliases= or =exclude_option= in =[targets.select]=, and no offline source bundle.
+These pages describe the development branch. The latest release is 0.7.0.
+Release 0.6.0 is older: it lacks =closure publish= and =closure verify=, and the closure verification, OOM preflight, audit, and CVMFS archive hardening in 0.7.0.
 The [[https://github.com/stackhands/eb-pipeline/blob/main/CHANGELOG.md][changelog]] lists the rest.
 
 ** Before you start
@@ -27,11 +27,11 @@ The [[https://github.com/stackhands/eb-pipeline/blob/main/CHANGELOG.md][changelo
 
 ** Install a release
 
-1. Download the archive of release 0.6.0 and its checksum, and check the archive:
+1. Download the archive of release 0.7.0 and its checksum, and check the archive:
 
    #+begin_src bash
-   curl -fsSLO https://github.com/stackhands/eb-pipeline/releases/download/v0.6.0/eb-pipeline-x86_64-unknown-linux-musl.tar.xz
-   curl -fsSLO https://github.com/stackhands/eb-pipeline/releases/download/v0.6.0/eb-pipeline-x86_64-unknown-linux-musl.tar.xz.sha256
+   curl -fsSLO https://github.com/stackhands/eb-pipeline/releases/download/v0.7.0/eb-pipeline-x86_64-unknown-linux-musl.tar.xz
+   curl -fsSLO https://github.com/stackhands/eb-pipeline/releases/download/v0.7.0/eb-pipeline-x86_64-unknown-linux-musl.tar.xz.sha256
    sha256sum -c eb-pipeline-x86_64-unknown-linux-musl.tar.xz.sha256
    #+end_src
 
@@ -60,7 +60,7 @@ The [[https://github.com/stackhands/eb-pipeline/blob/main/CHANGELOG.md][changelo
    eb-test-map
    #+end_example
 
-   Release 0.3.0 ships =eb-pipeline= alone; releases 0.3.1 to 0.5.0 ship the six commands without =eb-admin-report=, which comes from a source install there; release 0.6.0 ships all seven.
+   Release 0.3.0 ships =eb-pipeline= alone; releases 0.3.1 to 0.5.0 ship the six commands without =eb-admin-report=, which comes from a source install there; release 0.6.0 and later ship all seven.
 
 3. Install the seven commands of the release:
 
@@ -143,7 +143,7 @@ eb-pipeline --version
 
 #+begin_example
 $HOME/.local/bin/eb-pipeline
-eb-pipeline 0.6.0
+eb-pipeline 0.7.0
 #+end_example
 
 A build from source prints the version in its =Cargo.toml= instead.
