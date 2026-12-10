@@ -1854,7 +1854,7 @@ fn cmd_verify(
     let Some(conf) = s.attest_on() else {
         return Err(Fail::usage("verify needs [attest] enabled = true"));
     };
-    let (_, doc) = exit::read_json_output(from, "eb-pipeline plan", exit::USAGE)?;
+    let (_, doc) = exit::read_json_output(from, "eb-pipeline plan or run", exit::USAGE)?;
     let stored = match doc.get("input_attestation") {
         Some(v) => serde_json::from_value(v.clone()).map_err(|e| {
             Fail::usage(format!(
