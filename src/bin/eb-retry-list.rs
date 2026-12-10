@@ -748,7 +748,8 @@ fn filter_oom(
     let path = env::temp_dir().join(format!("eb-retry-list-{}-{nanos}.yml", std::process::id()));
     let temp = TempFile(path);
     write_easystack(&temp.0, &lines)?;
-    let mut command = Command::new("eb-stack");
+    let eb_stack_bin = env::var("EB_STACK_BIN").unwrap_or_else(|_| "eb-stack".to_string());
+    let mut command = Command::new(&eb_stack_bin);
     command
         .args(["stack", "oom", "--node", node, "--easystack"])
         .arg(&temp.0);

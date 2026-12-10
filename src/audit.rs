@@ -55,7 +55,23 @@ pub fn run(args: Args<'_>) -> Result<i32, Fail> {
     })?;
     watch::need_eb_stack(args.site)?;
     let work = args.out_dir.join("work");
-    let _ = std::fs::remove_dir_all(&work);
+    if let Ok(meta) = std::fs::symlink_metadata(&work) {
+        if meta.file_type().is_symlink() {
+            return Err(Fail::new(
+                exit::FAILED,
+                format!(
+                    "refusing to replace symlink work directory {}",
+                    work.display()
+                ),
+            ));
+        }
+        std::fs::remove_dir_all(&work).map_err(|e| {
+            Fail::new(
+                exit::FAILED,
+                format!("cannot clear {}: {e}", work.display()),
+            )
+        })?;
+    }
     std::fs::create_dir_all(&work).map_err(|e| {
         Fail::new(
             exit::FAILED,
@@ -128,6 +144,13 @@ pub fn run(args: Args<'_>) -> Result<i32, Fail> {
         let _ = exit::read_json_output(&sbom, "eb-stack stack sbom", exit::FAILED)?;
         strict_backports += parse_metric(&summary, "backport").unwrap_or(0);
 
+        let reach_generation = args
+            .site
+            .site
+            .stack_generation
+            .as_deref()
+            .filter(|g| !g.is_empty())
+            .unwrap_or(&probe.version);
         for cve in args.cves {
             let tag = cve.replace(['/', '\\', ' '], "_");
             let out = work.join(format!("component-reach-{tag}"));
@@ -136,7 +159,7 @@ pub fn run(args: Args<'_>) -> Result<i32, Fail> {
                 "--cve".into(),
                 cve.clone(),
                 "--generation".into(),
-                probe.version.clone(),
+                reach_generation.to_string(),
             ];
             push_easyconfigs(&mut argv, &easyconfigs);
             argv.extend([

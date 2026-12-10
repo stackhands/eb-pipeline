@@ -4,6 +4,56 @@ All notable changes to this project are documented here.
 
 <!-- towncrier release notes start -->
 
+## 0.7.1 (2026-12-08)
+
+### Fixes
+
+- Cast `unsafe_libyaml` `*const i8` error/context pointers via `.cast()` before passing to `CStr::from_ptr` so `aarch64-unknown-linux-musl` (where `c_char` is `u8`) compiles cleanly.
+
+
+## 0.7.0 (2026-12-08)
+
+### Fixes
+
+- A negative node size is an integer. A size that does not fit is an integer too. The retry list now asks for a positive size, or names the largest value that fits.
+- An environment override failed to load a site file whose integer was past the signed 64-bit range.
+  The same file loaded with no override set.
+  The loader now keeps that integer.
+- Attestation fills `name`, `version`, `versionsuffix` and `namelower` in a patch template. A template such as `bzip2-%(version)s-pkgconfig.patch` matches `bzip2-1.0.8-pkgconfig.patch` on disk.
+- EasyBuild downloads a data file into `EASYBUILD_SOURCEPATH_DATA` and reuses the first copy it finds.
+  EasyBuild fills sourcepath-data from sourcepath only while nothing else sets it.
+  A configuration file or the inherited environment could still give every target one shared data directory.
+  The run now exports `EASYBUILD_SOURCEPATH_DATA` from the same `filesystems.source_paths` entries, and that value overrides both.
+- Harden closure verification/publishing, OOM preflight, CVE auditing, archive checks, and release gates:
+
+  - Fail closed in `closure verify` (`exit 75`) when `allowed_signers` or `ledger_pubkey` is configured and the detached `.sig` or `.ledger-proof.json` is absent.
+  - Forward target `cpu_target` in `closure publish`, verify detached `.sig` presence after signing, attach a deterministic `build.event_id` for idempotent ledger appends, and allocate temporary ledger records with `O_CREAT | O_EXCL` (`0600`).
+  - Support `--node auto` (Slurm / `/proc/meminfo` detection) and forward configured `--easyconfigs` in `--oom-preflight`, and honor `EB_STACK_BIN` in `eb-retry-list`.
+  - Pass `site.stack_generation` (rather than `EESSI_VERSION`) to `eb-stack component-reach --generation` in `audit --cve`, and refuse symlinked `work` directories.
+  - Decode multi-member gzip streams (`MultiGzDecoder`) and permit safe archive-internal relative symlinks in `eb-cvmfs` archive inspection, and parse Lua long-bracket strings (`[[...]]`, `[=[...]=]`) in `eessi::scan`.
+  - Declare all 7 workspace binaries explicitly in `Cargo.toml` and run `cargo test --locked` in `release.yml` before packaging release artifacts.
+- Keep a plain easystack scalar as text when EasyBuild keeps it as text.
+  A spelling such as `1e0` was read as the number one and became a bare option.
+  Spellings such as `1.5e1`, `+.5` and `0o20` changed into other numbers.
+  A spelling inside a longer plain scalar, such as `see 1e0 later`, `foo,1e0` or `1e0:80`, stays as written.
+  A repeated key written as `1e0`, `0o20`, `+.5` or `1.5e1` on its own line keeps that spelling, and the error points at the repeated key.
+  A duplicate inside a flow map uses the column in the original text.
+- Refuse a pax record length that does not fit in the payload, so `eb-cvmfs --archive-manifest` exits 2 instead of panicking.
+- Refuse an `--existing` shard weight that cannot fit in a whole-second weight.
+- The archive check counted a directory slash toward the 4096-byte path limit.
+  Tar stores that slash on a directory member.
+  The check now measures the path after removing that one slash.
+- `eb-junit` now gives every case a unique name. A case whose name lost
+  a character during escaping could share a name with another case,
+  and GitLab then showed only one of them.
+- `offline::write` percent-encodes the raw bytes of each relative
+  path, so a non-UTF-8 directory stays a distinct locator.
+
+### Miscellaneous
+
+- Update `sha2` to `0.11.1`, `clap_mangen` to `0.3`, and lockfile advisories (`serde_json` 1.0.157, `pin-project-lite` 0.2.19); isolate `PATH` in missing-`eb-stack` watch tests; bump the CI `real-eb-stack` pin to `0.10.0`; and add `timeout-minutes` to docs CI jobs.
+
+
 ## 0.6.0 (2026-11-27)
 
 ### Features

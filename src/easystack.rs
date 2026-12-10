@@ -1338,11 +1338,15 @@ fn tok_kind(type_: unsafe_libyaml::yaml_token_type_t) -> TokKind {
     }
 }
 
-fn c_str_owned(ptr: *const libc::c_char) -> Option<String> {
+fn c_str_owned(ptr: *const i8) -> Option<String> {
     if ptr.is_null() {
         None
     } else {
-        Some(unsafe { std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned() })
+        Some(unsafe {
+            std::ffi::CStr::from_ptr(ptr.cast())
+                .to_string_lossy()
+                .into_owned()
+        })
     }
 }
 
@@ -1446,7 +1450,8 @@ impl YamlParser {
             let parser = &*self.parser;
             let context = parser.context;
             if context.is_null()
-                || std::ffi::CStr::from_ptr(context).to_bytes() != b"while scanning a plain scalar"
+                || std::ffi::CStr::from_ptr(context.cast()).to_bytes()
+                    != b"while scanning a plain scalar"
             {
                 return None;
             }

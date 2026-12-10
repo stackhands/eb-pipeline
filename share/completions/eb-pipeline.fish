@@ -56,11 +56,11 @@ buildenv\t'`stack buildenv` on a plain build list, failing while a toolchain of 
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand check" -l easyconfigs-repo -d 'easybuild-easyconfigs checkout for `from-commit` pins' -r -F
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand check" -l easyblocks-repo -d 'easybuild-easyblocks checkout for `include-easyblocks-from-commit`' -r -F
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand check" -l easybuild-version -d 'EasyBuild release `X.Y.Z`. Overrides `eb-X.Y.Z` in the list file name' -r
-complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand check" -l gap-out -d 'Write eb-stack\'s gap report files into this directory' -r -F
-complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand check" -l generation -d 'Toolchain generation passed to `eb-stack stack gap`' -r
-complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand check" -l probe-tools -d 'Run each needed tool\'s `--version` and enforce min_version. On a `local` site, also warn when this host lacks `eb` or the module tool EasyBuild uses'
+complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand check" -l gap-out -d 'Write eb-stack\'s gap report files into this directory. Needs `--site`; with only `--check-from-commit` it has no effect' -r -F
+complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand check" -l generation -d 'Toolchain generation passed to `eb-stack stack gap`. Needs `--site`' -r
+complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand check" -l probe-tools -d 'Run each needed tool\'s `--version` and enforce min_version. On a `local` site, also warn when this host lacks `eb` or the module tool EasyBuild uses. Needs `--site`'
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand check" -l check-from-commit -d 'Ask `eb-stack stack from-commit` whether pins are already in the EasyBuild release tag'
-complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand check" -l shadow -d 'Also write `stack shadow` JavaScript Object Notation (JSON) output to `DIR/shadow.json`'
+complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand check" -l shadow -d 'Also write `stack shadow` JavaScript Object Notation (JSON) output to `DIR/shadow.json`. Needs `--site`'
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand check" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand schema" -s h -l help -d 'Print help'
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand init" -l template -d 'Template name; `--list` prints the names' -r
@@ -124,7 +124,7 @@ complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand run" -s h -l hel
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand verify" -l site -d 'Site file' -r -F
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand verify" -l list -d 'Build list file, or an EasyBuild easystack' -r -F
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand verify" -l target -d 'Target name' -r
-complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand verify" -l build-type -d 'Build type name' -r
+complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand verify" -l build-type -d 'Build type name. Required for symmetry with `plan`; `verify` does not use it' -r
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand verify" -l from -d 'Plan or result JSON that holds `input_attestation`' -r -F
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand verify" -l recorded-list -d 'Read the list path recorded in the plan or result'
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand verify" -s h -l help -d 'Print help'

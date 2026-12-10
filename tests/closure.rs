@@ -262,4 +262,43 @@ ledger_pubkey = "{}"
     let stack_calls = std::fs::read_to_string(&eb_stack_log).unwrap();
     assert!(stack_calls.contains("ledger append"), "{stack_calls}");
     assert!(stack_calls.contains("ledger prove"), "{stack_calls}");
+
+    // Fail-closed: stripping detached .sig or .ledger-proof.json while trust
+    // roots are configured must be refused without calling eb-local verify.
+    let stripped_sig = root.join("no-sig.tar.zst");
+    std::fs::write(&stripped_sig, b"dummy").unwrap();
+    let res_no_sig = bin()
+        .args([
+            "closure",
+            "verify",
+            "--site",
+            site_path.to_str().unwrap(),
+            stripped_sig.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(res_no_sig.status.code(), Some(eb_pipeline::exit::REFUSED));
+    assert!(
+        String::from_utf8_lossy(&res_no_sig.stderr).contains("missing while allowed_signers"),
+        "stderr: {}",
+        String::from_utf8_lossy(&res_no_sig.stderr)
+    );
+
+    std::fs::write(format!("{}.sig", stripped_sig.display()), b"dummy-sig").unwrap();
+    let res_no_proof = bin()
+        .args([
+            "closure",
+            "verify",
+            "--site",
+            site_path.to_str().unwrap(),
+            stripped_sig.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(res_no_proof.status.code(), Some(eb_pipeline::exit::REFUSED));
+    assert!(
+        String::from_utf8_lossy(&res_no_proof.stderr).contains("missing while ledger_pubkey"),
+        "stderr: {}",
+        String::from_utf8_lossy(&res_no_proof.stderr)
+    );
 }

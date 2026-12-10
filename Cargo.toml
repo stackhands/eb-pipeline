@@ -1,6 +1,6 @@
 [package]
 name = "eb-pipeline"
-version = "0.6.0"
+version = "0.7.1"
 edition = "2021"
 rust-version = "1.90"
 description = "Site-neutral EasyBuild pipeline driver configured by a per-site TOML file"
@@ -20,6 +20,26 @@ path = "src/main.rs"
 [[bin]]
 name = "eb-test-map"
 path = "src/bin/eb-test-map.rs"
+
+[[bin]]
+name = "eb-junit"
+path = "src/bin/eb-junit.rs"
+
+[[bin]]
+name = "eb-retry-list"
+path = "src/bin/eb-retry-list.rs"
+
+[[bin]]
+name = "eb-shard-weights"
+path = "src/bin/eb-shard-weights.rs"
+
+[[bin]]
+name = "eb-cvmfs"
+path = "src/bin/eb-cvmfs.rs"
+
+[[bin]]
+name = "eb-admin-report"
+path = "src/bin/eb-admin-report.rs"
 
 [lib]
 name = "eb_pipeline"

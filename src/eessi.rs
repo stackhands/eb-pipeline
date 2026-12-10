@@ -322,6 +322,19 @@ fn path_value(text: &str) -> Option<&str> {
             return rest.split_once(quote).map(|(value, _)| value);
         }
     }
+    // Lua long-bracket strings: [[...]], [=[...]=], [==[...]==], ...
+    if let Some(after_open) = text.strip_prefix('[') {
+        let eq_count = after_open.bytes().take_while(|&b| b == b'=').count();
+        if let Some(body) = after_open[eq_count..].strip_prefix('[') {
+            let mut close = String::with_capacity(eq_count + 2);
+            close.push(']');
+            for _ in 0..eq_count {
+                close.push('=');
+            }
+            close.push(']');
+            return body.split_once(&close).map(|(value, _)| value);
+        }
+    }
     text.split_whitespace().next()
 }
 
