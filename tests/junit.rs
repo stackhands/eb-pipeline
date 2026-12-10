@@ -214,7 +214,7 @@ easyconfigs = [\"{root_path}/easyconfigs\"]
         .arg(&from)
         .output()
         .unwrap();
-    assert_invalid_json(&output, "eb-pipeline plan", &from, false);
+    assert_invalid_json(&output, "eb-pipeline plan or run", &from, false);
 }
 
 #[test]

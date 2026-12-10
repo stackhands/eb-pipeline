@@ -130,6 +130,12 @@ and what to do when the build fails.
 
 MIT. See [LICENSE](LICENSE).
 
+## Lesson
+
+The [stackhands lesson](https://supersurf.rgoswami.me/stackhands/) runs `eb-pipeline` on a production cluster. Each step shows the command, the output it printed, and the EasyBuild, EESSI and Slurm commands that do the same job by hand. Its [reference page](https://supersurf.rgoswami.me/stackhands/reference.html) maps every command to an episode.
+
+- [Planning and pipelining a stack](https://supersurf.rgoswami.me/stackhands/04-planning-and-pipelining-a-stack.html)
+
 <!-- stackhands:begin -->
 ## Part of stackhands
 

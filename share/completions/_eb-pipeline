@@ -44,11 +44,11 @@ buildenv\:"\`stack buildenv\` on a plain build list, failing while a toolchain o
 '--easyconfigs-repo=[easybuild-easyconfigs checkout for \`from-commit\` pins]:EASYCONFIGS_REPO:_files' \
 '--easyblocks-repo=[easybuild-easyblocks checkout for \`include-easyblocks-from-commit\`]:EASYBLOCKS_REPO:_files' \
 '--easybuild-version=[EasyBuild release \`X.Y.Z\`. Overrides \`eb-X.Y.Z\` in the list file name]:EASYBUILD_VERSION:_default' \
-'--gap-out=[Write eb-stack'\''s gap report files into this directory]:GAP_OUT:_files' \
-'--generation=[Toolchain generation passed to \`eb-stack stack gap\`]:GENERATION:_default' \
-'--probe-tools[Run each needed tool'\''s \`--version\` and enforce min_version. On a \`local\` site, also warn when this host lacks \`eb\` or the module tool EasyBuild uses]' \
+'--gap-out=[Write eb-stack'\''s gap report files into this directory. Needs \`--site\`; with only \`--check-from-commit\` it has no effect]:GAP_OUT:_files' \
+'--generation=[Toolchain generation passed to \`eb-stack stack gap\`. Needs \`--site\`]:GENERATION:_default' \
+'--probe-tools[Run each needed tool'\''s \`--version\` and enforce min_version. On a \`local\` site, also warn when this host lacks \`eb\` or the module tool EasyBuild uses. Needs \`--site\`]' \
 '--check-from-commit[Ask \`eb-stack stack from-commit\` whether pins are already in the EasyBuild release tag]' \
-'--shadow[Also write \`stack shadow\` JavaScript Object Notation (JSON) output to \`DIR/shadow.json\`]' \
+'--shadow[Also write \`stack shadow\` JavaScript Object Notation (JSON) output to \`DIR/shadow.json\`. Needs \`--site\`]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -153,7 +153,7 @@ _arguments "${_arguments_options[@]}" : \
 '--site=[Site file]:SITE:_files' \
 '--list=[Build list file, or an EasyBuild easystack]:LIST:_files' \
 '--target=[Target name]:TARGET:_default' \
-'--build-type=[Build type name]:BUILD_TYPE:_default' \
+'--build-type=[Build type name. Required for symmetry with \`plan\`; \`verify\` does not use it]:BUILD_TYPE:_default' \
 '--from=[Plan or result JSON that holds \`input_attestation\`]:FROM:_files' \
 '--recorded-list[Read the list path recorded in the plan or result]' \
 '-h[Print help]' \

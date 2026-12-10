@@ -118,10 +118,8 @@ fn init_hints_print_next_steps_on_stderr() {
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(err.contains("hint: check the site file"), "{err}");
     assert!(err.contains("hint: list target names"), "{err}");
-    assert!(
-        err.contains("release 0.3.0 has no targets command"),
-        "{err}"
-    );
+    assert!(err.contains("`eb-pipeline targets --site "), "{err}");
+    assert!(!err.contains("release 0.3.0"), "{err}");
 }
 
 #[test]
