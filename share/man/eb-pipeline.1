@@ -80,11 +80,12 @@ Companion commands from this package:
   eb\-cvmfs
   eb\-admin\-report
 
-Configuration: every flag above falls back to an EB_PIPELINE_<FLAG> variable
+Configuration: most flags fall back to an EB_PIPELINE_<FLAG> variable
 (EB_PIPELINE_SITE, EB_PIPELINE_LIST, EB_PIPELINE_PACKAGE_PLAN,
 EB_PIPELINE_TARGET, EB_PIPELINE_BUILD_TYPE, EB_PIPELINE_RUN_ID,
 EB_PIPELINE_LOG_STAMP, EB_PIPELINE_LISTS_DIR, EB_PIPELINE_RESULT); a flag on
-the command line wins.
+the command line wins. Flags such as \-\-out, \-\-dry\-run and \-\-shard\-plan have no
+variable; the environment reference lists which do.
 EB_PIPELINE__SECTION__KEY=value sets one site file value, for example
 EB_PIPELINE__FILESYSTEMS__SCRATCH=/scratch/eb; the result is validated like the
 file.
