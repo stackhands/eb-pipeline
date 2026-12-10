@@ -37,11 +37,12 @@ Companion commands from this package:
   eb-cvmfs
   eb-admin-report
 
-Configuration: every flag above falls back to an EB_PIPELINE_<FLAG> variable
+Configuration: most flags fall back to an EB_PIPELINE_<FLAG> variable
 (EB_PIPELINE_SITE, EB_PIPELINE_LIST, EB_PIPELINE_PACKAGE_PLAN,
 EB_PIPELINE_TARGET, EB_PIPELINE_BUILD_TYPE, EB_PIPELINE_RUN_ID,
 EB_PIPELINE_LOG_STAMP, EB_PIPELINE_LISTS_DIR, EB_PIPELINE_RESULT); a flag on
-the command line wins.
+the command line wins. Flags such as --out, --dry-run and --shard-plan have no
+variable; the environment reference lists which do.
 EB_PIPELINE__SECTION__KEY=value sets one site file value, for example
 EB_PIPELINE__FILESYSTEMS__SCRATCH=/scratch/eb; the result is validated like the
 file.
@@ -66,7 +67,9 @@ Exit codes of watch:
        file, plan or rebuild list could not be read or written
   2    invalid arguments or site file, or eb-stack below its min_version
   75   another watch of the target holds its lock, the module environment did
-       not load, or the EESSI repository or a module tree cannot be read
+       not load, the EESSI repository or a module tree cannot be read, or the
+       repository holds a newer generation directory than the loaded EESSI
+       version (watch only detects that; --adopt skips the check)
   78   [watch] is off, the module environment loads no EESSI, recorded installs
        were built against another EESSI version or CPU subdirectory, eb-stack is
        missing, or no easyconfig tree has the easyconfig of a vanished module
@@ -104,7 +107,7 @@ enum Cmd {
         lists_dir: Option<PathBuf>,
         /// Run each needed tool's `--version` and enforce min_version. On a
         /// `local` site, also warn when this host lacks `eb` or the module
-        /// tool EasyBuild uses.
+        /// tool EasyBuild uses. Needs `--site`.
         #[arg(long)]
         probe_tools: bool,
         /// Build list or easystack to pass to requested eb-stack checks.
@@ -262,7 +265,8 @@ enum Cmd {
         /// Target name.
         #[arg(long, env = "EB_PIPELINE_TARGET")]
         target: String,
-        /// Build type name.
+        /// Build type name. Required for symmetry with `plan`; `verify` does
+        /// not use it.
         #[arg(long, env = "EB_PIPELINE_BUILD_TYPE")]
         build_type: String,
         /// Plan or result JSON that holds `input_attestation`.

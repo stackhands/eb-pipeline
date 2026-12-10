@@ -14,13 +14,15 @@ use std::process::{Command, Output, Stdio};
 /// Options that enable `eb-stack stack gap` from `eb-pipeline check`.
 #[derive(Args, Debug)]
 pub struct GapArgs {
-    /// Write eb-stack's gap report files into this directory.
+    /// Write eb-stack's gap report files into this directory. Needs `--site`;
+    /// with only `--check-from-commit` it has no effect.
     #[arg(long, requires = "generation")]
     pub gap_out: Option<PathBuf>,
-    /// Toolchain generation passed to `eb-stack stack gap`.
+    /// Toolchain generation passed to `eb-stack stack gap`. Needs `--site`.
     #[arg(long, requires = "gap_out")]
     pub generation: Option<String>,
-    /// Also write `stack shadow` JavaScript Object Notation (JSON) output to `DIR/shadow.json`.
+    /// Also write `stack shadow` JavaScript Object Notation (JSON) output to
+    /// `DIR/shadow.json`. Needs `--site`.
     #[arg(long, requires = "gap_out")]
     pub shadow: bool,
 }
