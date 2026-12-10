@@ -821,7 +821,7 @@ fn cmd_init(
             ))?;
             if t.name == "eessi-site" || t.name == "small-cluster" {
                 write_stderr_text(&format!(
-                    "INFO [init] hint: list target names with `eb-pipeline targets --site {}` (needs a build from the main branch; release 0.3.0 has no targets command)\n",
+                    "INFO [init] hint: list target names with `eb-pipeline targets --site {}`\n",
                     p.display()
                 ))?;
                 write_stderr_text(
