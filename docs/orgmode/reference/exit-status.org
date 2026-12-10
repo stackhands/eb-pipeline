@@ -46,6 +46,7 @@ An error that ends a command is written to stderr as =ERROR [main] -: MESSAGE=.
 - =run=: a log file, a log directory, the list of selected lines or the result file could not be written.
 - =run= or =watch=: the run summary could not be written.
 - =plan=: the shard plan given to =--shard-plan= could not be read, or the plan could not be written to =--out=.
+- =init=: the =--out= file cannot be created for a reason other than that it exists, or cannot be written.
 - =plan= or =run=: =[attest]= is enabled and =rfc9162-sidecar= could not be started or exited with a status other than 0.
 - =verify=: the inclusion proof does not meet its checkpoint, or the blob file does not match the proof.
 - =status=: the log root could not be read.
@@ -64,7 +65,7 @@ So does a summary that cannot be sent to the webhook of =[notify]=, as [[file:ru
 - The list is an easystack that is not YAML, has no =easyconfigs= list, or has an entry that is not an easyconfig name with its =options=, or an option value that a line cannot carry as EasyBuild would write it.
 - =run=, and =check --probe-tools=: a tool that needs a =min_version= cannot be started, prints no version, or prints one below the minimum.
   =check --probe-tools= also checks the tools without a =min_version=.
-- =init=: the template is unknown, or the =--out= file cannot be created, as when it exists.
+- =init=: the template is unknown, or the =--out= file already exists.
 - =run=: =eb-stack stack order=, =eb-stack stack shard= or =eb-stack stack admit= exited 2.
 - =plan=, =run= or =verify=: =[attest]= is enabled and =eb-stack stack order= or =eb-stack recipe easyblock= exited 2.
 - =verify=: =[attest]= is absent or =enabled= is false.

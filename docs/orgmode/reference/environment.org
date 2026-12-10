@@ -13,10 +13,10 @@ An option on the command line wins.
 
 | Variable                   | Option             | Commands                                                                                                  |
 |----------------------------+--------------------+-----------------------------------------------------------------------------------------------------------|
-| =EB_PIPELINE_SITE=         | =--site=           | =check=, =explain=, =targets=, =status=, =plan=, =run=, =verify=, =watch=, =audit=                         |
+| =EB_PIPELINE_SITE=         | =--site=           | =check=, =closure=, =explain=, =targets=, =status=, =plan=, =run=, =verify=, =watch=, =audit=              |
 | =EB_PIPELINE_LIST=         | =--list=           | =check=, =plan=, =run=, =verify=, =eb-retry-list=, =eb-test-map=                                          |
 | =EB_PIPELINE_PACKAGE_PLAN= | =--package-plan=   | =plan=, =run=                                                                                             |
-| =EB_PIPELINE_TARGET=       | =--target=         | =check=, =explain=, =status=, =plan=, =run=, =verify=, =watch=, =audit=, =eb-retry-list=, =eb-shard-weights= |
+| =EB_PIPELINE_TARGET=       | =--target=         | =check=, =closure publish=, =explain=, =status=, =plan=, =run=, =verify=, =watch=, =audit=, =eb-retry-list=, =eb-shard-weights= |
 | =EB_PIPELINE_BUILD_TYPE=   | =--build-type=     | =explain=, =plan=, =run=, =verify=, =watch=                                                               |
 | =EB_PIPELINE_RUN_ID=       | =--run-id=         | =plan=, =run=, =watch=                                                                                    |
 | =EB_PIPELINE_LOG_STAMP=    | =--log-stamp=      | =plan=, =run=, =watch=                                                                                    |

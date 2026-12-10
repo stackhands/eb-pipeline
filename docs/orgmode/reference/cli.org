@@ -134,7 +134,8 @@ eb-pipeline 0.7.1
 ** Arguments
 
 The first argument names the command.
-No command takes an argument other than its options.
+Only =closure publish= and =closure verify= take positional arguments: =closure publish= takes the root modules to export as =NAME/VERSION=, and =closure verify= takes the archive.
+Every other command takes only its options.
 
 | Command   | What it does                                                                                                                                                                                                        |
 |-----------+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -453,13 +454,17 @@ Another standard-output write error exits 1.
 |--------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 |      0 | All requested work completed. =watch=: also nothing to rebuild.                                                                                                                                                                                              |
 |      1 | =run=: a line or a phase failed. =watch=: the rebuild failed, an eb-stack call failed, or the record, state file, plan or rebuild list could not be read or written. =plan=: the shard plan could not be read. =status=: the log root could not be read. Any command: an output file could not be written. |
-|      2 | A usage error, an invalid site file, an unknown target, a list that cannot be read, is empty or has a quote that is not closed, an easystack that gives no lines as written, a tool below its =min_version=, or an =init --out= file that cannot be created. |
+|      2 | A usage error, an invalid site file, an unknown target, a list that cannot be read, is empty or has a quote that is not closed, an easystack that gives no lines as written, a tool below its =min_version=, or an =init --out= file that already exists. |
 |     75 | =run=: a resource was busy or a step is pending; run it again. =watch=: another watch of the target runs, its module environment did not load, EESSI cannot be read, or the EESSI repository holds a newer generation directory than the loaded version. =audit=: the module environment did not load, or EESSI cannot be read. |
 |     78 | =run=: a precondition, admission or =eb-staged-rebuild= refused. =watch=: no =[watch]=, no EESSI, another EESSI version, no eb-stack, or no easyconfig tree for a vanished module. =audit=: no eb-stack, or no EESSI in the module environment. |
 |    130 | =run= and =watch=: interrupted by =SIGINT=.                                                                                                                                                                                                                  |
 |    143 | =run= and =watch=: interrupted by =SIGTERM=.                                                                                                                                                                                                                 |
 
-The commands other than =run=, =watch= and =audit= exit 0, 1 or 2.
+The other commands exit 0, 1 or 2, with these exceptions.
+=verify= and =closure publish= exit 78 when they refuse: =verify= when the plan or result has no =input_attestation= or the recomputed record does not match it, and =closure publish= when =[closure]= is not enabled.
+=closure verify= exits 78 when =allowed_signers= is configured and the =.sig= file is missing, or =ledger_pubkey= is configured and the =.ledger-proof.json= file is missing.
+=check --stack-checks= and =check --check-from-commit= exit with the status of the =eb-stack= call they run, which can be 75 or 78.
+=init --out= exits 1 when the file cannot be created or written for a reason other than that it exists.
 The rebuild of =watch= exits as a run would, and =watch= exits with its status.
 [[file:exit-status.org][Exit status]] has the cases behind each status, how =run= picks one when several apply, and how it reads the exit statuses of the tools it starts.
 
