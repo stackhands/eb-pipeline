@@ -1,1 +1,0 @@
-The help and reference now match the code: `verify --build-type` is accepted and unused, the `check` options `--gap-out`, `--generation`, `--shadow` and `--probe-tools` need `--site`, only some flags read an `EB_PIPELINE_*` variable, and `watch` exit 75 also covers a newer EESSI generation directory.

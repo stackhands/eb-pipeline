@@ -1,1 +1,0 @@
-`[licences] apply` names a command run after the build of every line of a licensed package, whatever its result, with the line's group, status, exit status, easyconfig and options. A site sets the permissions of what the line installed there; a command that fails fails the line.
