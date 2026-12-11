@@ -1,0 +1,1 @@
+`[modules.eessi] hooks_chain` gives every prefetch and build command one `--hooks=` file in place of a line's own, and exports the line's file as `EB_SITE_HOOKS`, so a line's hooks no longer replace the EESSI hooks.

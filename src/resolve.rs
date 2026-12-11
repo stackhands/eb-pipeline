@@ -498,7 +498,7 @@ impl<'a> Scope<'a> {
             }
             if let Some(a) = &self.target.accel_target {
                 put(&es.accel_override_var, a.clone());
-                if !a.is_empty() {
+                if !a.is_empty() && es.accel_match.is_none() {
                     put("EESSI_ACCELERATOR_INSTALL", "1".into());
                 }
             }
@@ -531,6 +531,25 @@ impl<'a> Scope<'a> {
         .collect()
     }
 
+    /// Whether `easyconfig` installs into the accelerator tree because it
+    /// contains `modules.eessi.accel_match`, on a target with an
+    /// `accel_target`. Without `accel_match` the whole target does, through
+    /// [`Scope::env`], and no line is singled out here.
+    pub fn accel_line(&self, easyconfig: &str) -> bool {
+        let Some(es) = self.site.eessi_on() else {
+            return false;
+        };
+        let Some(m) = &es.accel_match else {
+            return false;
+        };
+        let name = easyconfig.rsplit('/').next().unwrap_or(easyconfig);
+        self.target
+            .accel_target
+            .as_deref()
+            .is_some_and(|a| !a.is_empty())
+            && name.contains(m.as_str())
+    }
+
     /// Environment added for one build list line.
     pub fn line_env(&self, easyconfig: &str) -> BTreeMap<String, String> {
         let (name, version) = package_of(easyconfig);
@@ -540,6 +559,9 @@ impl<'a> Scope<'a> {
         }
         if let Some(p) = self.target.package_env.get(&name) {
             e.extend(p.clone());
+        }
+        if self.accel_line(easyconfig) {
+            e.insert("EESSI_ACCELERATOR_INSTALL".into(), "1".into());
         }
         if let Some(l) = self.site.licences_on() {
             if let Some(p) = l.env.get(&name) {
@@ -845,6 +867,36 @@ Foo = "2"
             scope.env().get("EESSI_ACCELERATOR_INSTALL"),
             Some(&"1".to_string())
         );
+    }
+
+    #[test]
+    fn accel_match_puts_only_matching_lines_in_the_accelerator_tree() {
+        let text = include_str!("../templates/eessi-site.toml").replace(
+            "[modules.eessi]\nsite_install = true\n",
+            "[modules.eessi]\nsite_install = true\naccel_match = \"-CUDA-\"\n",
+        );
+        let site = crate::site::parse(&text).unwrap();
+        let scope = |t: &str| Scope {
+            site: &site,
+            site_file: None,
+            target: site.target(t).unwrap(),
+            build_type: None,
+            run_id: "run".into(),
+            log_stamp: "20261211_170000".into(),
+        };
+        let gpu = scope("gpu-a");
+        assert!(!gpu.env().contains_key("EESSI_ACCELERATOR_INSTALL"));
+        assert_eq!(
+            gpu.line_env("NCCL-2.30.4-GCCcore-15.2.0-CUDA-13.3.0.eb")
+                .get("EESSI_ACCELERATOR_INSTALL"),
+            Some(&"1".to_string())
+        );
+        assert!(!gpu
+            .line_env("hwloc-2.13.0-GCCcore-15.2.0.eb")
+            .contains_key("EESSI_ACCELERATOR_INSTALL"));
+        assert!(!scope("cpu-a")
+            .line_env("NCCL-2.30.4-GCCcore-15.2.0-CUDA-13.3.0.eb")
+            .contains_key("EESSI_ACCELERATOR_INSTALL"));
     }
 
     #[test]

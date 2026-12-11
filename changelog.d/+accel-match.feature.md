@@ -1,0 +1,1 @@
+`[modules.eessi] accel_match` (such as `-CUDA-`) exports `EESSI_ACCELERATOR_INSTALL=1` only for the lines of an accelerator target whose easyconfig name contains it, so the target's other lines install into the CPU tree.

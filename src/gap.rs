@@ -93,6 +93,14 @@ fn easyconfigs(site: &Site) -> Result<Vec<String>, Fail> {
         for path in &shards.easyconfigs {
             push_unique(&mut paths, &mut seen, path);
         }
+        for name in &shards.easyconfigs_from_env {
+            let value = std::env::var_os(name).ok_or_else(|| {
+                Fail::usage(format!("shards.easyconfigs_from_env: {name} is unset"))
+            })?;
+            for path in std::env::split_paths(&value) {
+                push_unique(&mut paths, &mut seen, &path.as_os_str().to_string_lossy());
+            }
+        }
     }
     if let Some(watch) = &site.watch {
         for path in &watch.easyconfigs {

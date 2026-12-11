@@ -1,0 +1,1 @@
+`[shards] easyconfigs_from_env`, `easyconfigs_repo` and `build_robot_paths_from_env` give `stack shard` the robot paths a site reads in the planning environment, and the repository and build robot paths that `--materialize` needs to plan `--from-commit` lines.
