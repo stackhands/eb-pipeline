@@ -2775,3 +2775,59 @@ fn checks_when_staged_plans_only_an_installed_rebuild() {
         .iter()
         .any(|a| a == "/opt/reframe"));
 }
+
+#[test]
+fn licence_apply_is_planned_after_each_licensed_line_with_its_group() {
+    let site = format!(
+        "{MINIMAL}\n[licences]\napply = \"/opt/site/licence-apply --strict\"\n[licences.groups]\nVASP6 = \"vasp6\"\n[licences.below_version]\nVASP6 = \"6.6.0\"\n"
+    );
+    let v = plan_of(
+        &site,
+        "VASP6-6.5.1-foss-2025a.eb\nVASP6-6.6.1-foss-2025a.eb\nFoo-1.0-foss-2025a.eb\n",
+        "other",
+    );
+    let names: Vec<String> = phase(&v, "build")["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "build:VASP6-6.5.1-foss-2025a",
+            "licence-apply:VASP6-6.5.1-foss-2025a",
+            "build:VASP6-6.6.1-foss-2025a",
+            "licence-apply:VASP6-6.6.1-foss-2025a",
+            "build:Foo-1.0-foss-2025a",
+        ]
+    );
+    let c = &phase(&v, "build")["commands"];
+    let below = &c[1];
+    assert!(argv_of(below).ends_with(&[
+        "/opt/site/licence-apply".to_string(),
+        "--strict".to_string()
+    ]));
+    assert_eq!(below["env"]["EB_PIPELINE_LICENCE_GROUP"], "vasp6");
+    assert_eq!(below["env"]["EB_PIPELINE_LINE_STATUS"], "<line-status>");
+    assert_eq!(
+        below["env"]["EB_PIPELINE_EASYCONFIG"],
+        "VASP6-6.5.1-foss-2025a.eb"
+    );
+    assert!(
+        c[3]["env"].get("EB_PIPELINE_LICENCE_GROUP").is_none(),
+        "6.6.1 is at the threshold"
+    );
+}
+
+#[test]
+fn an_empty_licence_apply_is_refused() {
+    let text =
+        format!("{MINIMAL}\n[licences]\napply = \"  \"\n[licences.groups]\nVASP6 = \"vasp6\"\n");
+    let s = site::parse(&text).unwrap();
+    let errs = site::validate(&s, None);
+    assert!(
+        errs.iter().any(|e| e.starts_with("licences.apply")),
+        "{errs:?}"
+    );
+}

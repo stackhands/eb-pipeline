@@ -382,7 +382,10 @@ impl<'a> Planner<'a> {
 
     fn offline_inner(&self, phase: &str, inner: Vec<String>) -> Vec<String> {
         if self.offline_wrapper.is_empty()
-            || !matches!(phase, "admission" | "build" | "checks" | "caches" | "logs")
+            || !matches!(
+                phase,
+                "admission" | "build" | "checks" | "caches" | "logs" | "licences"
+            )
         {
             return inner;
         }
@@ -944,6 +947,50 @@ impl<'a> Planner<'a> {
         })
     }
 
+    /// Whether `line`'s package is licensed: in `licences.groups` or in
+    /// `[licences.required]`, with the licence gate on.
+    pub fn is_licensed(&self, line: &ListLine) -> bool {
+        let Some(l) = self.site().licences_on() else {
+            return false;
+        };
+        let (name, _) = crate::util::package_of(&line.easyconfig);
+        l.groups.contains_key(&name)
+            || l.required
+                .as_ref()
+                .is_some_and(|r| r.software.iter().any(|n| *n == name))
+    }
+
+    /// The `licences.apply` command for `line`, logged as `stem`, after its
+    /// build ended as `status` with exit `code`; `None` without the command
+    /// or for a line whose package is not licensed. It runs in the line's
+    /// environment, so EB_PIPELINE_LICENCE_GROUP is there when the package
+    /// has a group at the line's version.
+    pub fn licence_apply_cmd(
+        &self,
+        line: &ListLine,
+        stem: &str,
+        status: &str,
+        code: &str,
+    ) -> Result<Option<Cmd>, Fail> {
+        let Some(cmd) = self.site().licences_on().and_then(|l| l.apply.as_ref()) else {
+            return Ok(None);
+        };
+        if !self.is_licensed(line) {
+            return Ok(None);
+        }
+        let mut env = self.scope.line_env(&line.easyconfig);
+        env.insert("EB_PIPELINE_LINE_STATUS".into(), status.to_string());
+        env.insert("EB_PIPELINE_LINE_EXIT".into(), code.to_string());
+        env.insert("EB_PIPELINE_EASYCONFIG".into(), line.easyconfig.clone());
+        env.insert("EB_PIPELINE_LINE_OPTIONS".into(), line.args.join(" "));
+        Ok(Some(Cmd {
+            name: format!("licence-apply:{stem}"),
+            argv: self.wrapped(Role::Short, "licences", crate::util::split_args(cmd)?, true)?,
+            env,
+            note: Some("runs after every build of a licensed line".into()),
+        }))
+    }
+
     /// `eb-keep-logs rotate` of the log root; with `lock_timeout`, it gives
     /// up at once on the lock another rotate holds. `run` leaves the option
     /// out for an eb-keep-logs whose `--help` does not list it.
@@ -1390,6 +1437,9 @@ pub fn build_plan(
             cmds.push(p.build_cmd(u.role, l, s)?);
             if site.logs_on().is_some_and(|l| l.keep_failed) {
                 cmds.push(p.keep_failed_cmd(s, "<exit-status>")?);
+            }
+            if let Some(c) = p.licence_apply_cmd(l, s, "<line-status>", "<exit-status>")? {
+                cmds.push(c);
             }
         }
     }

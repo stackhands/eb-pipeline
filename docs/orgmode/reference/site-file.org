@@ -554,9 +554,16 @@ It does not check file permissions or group membership on the host.
 | =required=      | table           | none    | A second list of the packages that need a licence, kept apart from =groups=.                                                                                       |
 | =exempt=        | array of string | =[]=    | Names of =[licences.required]= that have no group on purpose.                                                                                                      |
 | =env=           | table of tables | ={}=    | Variables per package name, =[licences.env.NAME]=, for the prefetch and build commands of the lines of that package.                                               |
+| =apply=         | string          | none    | The command run after the build of each line whose package is in =groups= or =[licences.required]=, whatever the line's result.                                    |
 
 The gate is on when =enabled= and =enforce= are both =true=, and only then do the lines get =EB_PIPELINE_LICENCE_GROUP= and the variables of =[licences.env]=.
 When the gate's problems are the only ones of the file, =run= exits 78; =check= and =plan= exit 2.
+
+=apply= is where a site sets the permissions of what a licensed line installed: the Unix group, the modes of the installation and of its module file, and the build log EasyBuild copies into it.
+It runs for a failed line too, since EasyBuild leaves a failed build's installation directory in place.
+The command, split on whitespace with quotes honoured, gets the line's environment, so =EB_PIPELINE_LICENCE_GROUP= is set when the package has a group at the line's version and absent when it has none, and four more variables: =EB_PIPELINE_LINE_STATUS= (=success=, =failed=, =refused= or =pending=), =EB_PIPELINE_LINE_EXIT= (the build's exit status), =EB_PIPELINE_EASYCONFIG= and =EB_PIPELINE_LINE_OPTIONS= (the line's EasyBuild options, joined with spaces).
+Its output goes to =LOG_DIR/STEM.licence-apply.log=.
+A command that cannot start or exits non-zero makes the line =failed=, with the reason in the line's note, and the run exits 1.
 
 *** =[licences.required]=
 

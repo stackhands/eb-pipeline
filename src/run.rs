@@ -1845,6 +1845,11 @@ pub fn run(planner: &Planner, lines: &[ListLine], opts: &Options<'_>) -> RunResu
                 }
                 log("INFO", "build", &target, &format!("{s}: ok"));
             }
+            if interrupted().is_none() {
+                apply_licence(
+                    &mut st, p, l, s, &mut lr, &env, &unset_env, &log_dir, &target,
+                );
+            }
             st.res.lines.push(lr);
             if interrupted().is_some() {
                 note_skipped(&mut st, &units, &unit_stems, &fetch_failed, ui, li + 1, p);
@@ -2108,6 +2113,63 @@ pub fn run(planner: &Planner, lines: &[ListLine], opts: &Options<'_>) -> RunResu
     }
 
     finish(st, None)
+}
+
+/// Run `licences.apply` after the build of a licensed line, whatever its
+/// result: a failed build can leave an installation behind, and the command
+/// decides who may read it. A command that cannot start or exits non-zero
+/// fails the line, since the permissions it was to set are not in place.
+#[allow(clippy::too_many_arguments)]
+fn apply_licence(
+    st: &mut State,
+    p: &Planner,
+    l: &ListLine,
+    s: &str,
+    lr: &mut LineResult,
+    env: &BTreeMap<String, String>,
+    unset_env: &BTreeSet<String>,
+    log_dir: &Path,
+    target: &str,
+) {
+    let code = lr.exit_code.map_or_else(String::new, |c| c.to_string());
+    let cmd = match p.licence_apply_cmd(l, s, &lr.status, &code) {
+        Ok(Some(c)) => c,
+        Ok(None) => return,
+        Err(f) => {
+            fail_licence(st, lr, target, s, &f.msg);
+            return;
+        }
+    };
+    let ex = st.exec(
+        "licences",
+        &cmd,
+        env,
+        unset_env,
+        &log_dir.join(format!("{s}.licence-apply.log")),
+    );
+    match ex {
+        Ok(x) if x.code == 0 => log("INFO", "licences", target, &format!("{s}: applied")),
+        Ok(x) => fail_licence(
+            st,
+            lr,
+            target,
+            s,
+            &format!("licences.apply exited {}", x.code),
+        ),
+        Err(f) => fail_licence(st, lr, target, s, &f.msg),
+    }
+}
+
+fn fail_licence(st: &mut State, lr: &mut LineResult, target: &str, s: &str, why: &str) {
+    log("ERROR", "licences", target, &format!("{s}: {why}"));
+    if lr.status == "success" {
+        lr.status = "failed".into();
+        st.failed = true;
+    }
+    lr.note = Some(match lr.note.take() {
+        Some(n) => format!("{n}; {why}"),
+        None => why.to_string(),
+    });
 }
 
 /// Lines from `(from_unit, from_line)` onward that have not started, recorded

@@ -160,10 +160,12 @@ Some commands get more variables, set over those above.
 | =EB_PIPELINE_CHECK_RUN_ID=                                                                  | the run id                                                                                                                | =[checks].command=                                                              |
 | =EB_PIPELINE_CHECK_LOG_DIR=                                                                 | the run's log directory                                                                                                   | =[checks].command=                                                              |
 | =EB_PIPELINE_CHECK_STAGED=                                                                  | =1= when at least one line was a staged rebuild, =0= otherwise                                                            | =[checks].command=                                                              |
+| =EB_PIPELINE_LINE_STATUS=, =EB_PIPELINE_LINE_EXIT=                                          | the line's result (=success=, =failed=, =refused= or =pending=) and the build's exit status                               | =[licences].apply=, with the line's own variables above                         |
+| =EB_PIPELINE_EASYCONFIG=, =EB_PIPELINE_LINE_OPTIONS=                                        | the line's easyconfig and its EasyBuild options, joined with spaces                                                       | =[licences].apply=                                                              |
 
 *** The module wrapper
 
-When =modules.init= is not empty, =modules.unuse_path= is =true= or =modules.shell_init= is set, the shard, prefetch, build, keep-failed and cache commands, and the commands of a record of =[watch]= and of =watch=, start through =modules.shell=, which reads three of the variables above:
+When =modules.init= is not empty, =modules.unuse_path= is =true= or =modules.shell_init= is set, the shard, prefetch, build, keep-failed, licence-apply and cache commands, and the commands of a record of =[watch]= and of =watch=, start through =modules.shell=, which reads three of the variables above:
 
 1. =EB_PIPELINE_SHELL_INIT=: the file it sources first, when set.
 2. =EB_PIPELINE_UNUSE_PATH=: when set, it empties =MODULEPATH=.

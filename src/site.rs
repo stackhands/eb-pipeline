@@ -1077,6 +1077,15 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
         for (package, values) in &l.env {
             validate_env_map(&format!("licences.env.{package}"), values, &mut e);
         }
+        if let Some(cmd) = &l.apply {
+            match split_args(cmd) {
+                Err(err) => e.push(format!("licences.apply: {}", err.msg)),
+                Ok(v) if v.is_empty() => {
+                    e.push("licences.apply: must not be empty when set".into());
+                }
+                Ok(_) => {}
+            }
+        }
     }
     if let Some(n) = &site.notify {
         match (&n.webhook, &n.webhook_env) {
