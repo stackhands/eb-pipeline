@@ -1929,6 +1929,23 @@ fn a_job_dir_is_resolved_inside_each_job_before_the_command() {
 }
 
 #[test]
+fn configs_repo_reaches_commands_without_an_easybuild_prefix() {
+    // EasyBuild refuses an EASYBUILD_ variable that names none of its options.
+    let site = MINIMAL.replace(
+        "log_root = \"/opt/eb/logs\"",
+        "log_root = \"/opt/eb/logs\"\nconfigs_repo = \"/opt/easyconfigs-site\"",
+    );
+    let v = plan_of(&site, "Foo-1.0-foss-2025a.eb\n", "other");
+    let build = phase(&v, "build");
+    let env = build["env"].as_object().unwrap();
+    assert_eq!(env["EB_PIPELINE_CONFIGS_REPO"], "/opt/easyconfigs-site");
+    assert!(
+        !env.keys().any(|k| k == "EASYBUILD_CONFIGS_REPOPATH"),
+        "{env:?}"
+    );
+}
+
+#[test]
 fn check_refuses_a_job_dir_that_is_not_the_jobs_own() {
     let errs = |text: String| site::validate(&site::parse(&text).unwrap(), None);
     assert!(errs(with_job_dir("/scratch/x/tmp")).is_empty());

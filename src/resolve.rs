@@ -460,7 +460,7 @@ impl<'a> Scope<'a> {
             );
         }
         if let Some(c) = &fs.configs_repo {
-            put("EASYBUILD_CONFIGS_REPOPATH", c.clone());
+            put("EB_PIPELINE_CONFIGS_REPO", c.clone());
         }
         if let Some(f) = &self.site_file {
             put("EB_PIPELINE_SITE", f.clone());

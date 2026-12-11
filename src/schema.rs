@@ -335,7 +335,7 @@ doc_struct! {
         #[serde(default = "d_ro_value")]
         read_only_installdir_value: String => ("string", "1", false,
             "Value exported as EASYBUILD_READ_ONLY_INSTALLDIR when `read_only_installdir` is set."),
-        configs_repo: Option<String> => ("string", "none", false, "EASYBUILD_CONFIGS_REPOPATH."),
+        configs_repo: Option<String> => ("string", "none", false, "Exported as EB_PIPELINE_CONFIGS_REPO; EasyBuild refuses an EASYBUILD_ variable that is not one of its options."),
     }
 }
 

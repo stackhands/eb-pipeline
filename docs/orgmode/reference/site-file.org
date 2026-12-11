@@ -281,7 +281,7 @@ With =exclude_option=, a line is planned for a target when =option= names it (or
 | =shard_dir=                  | string          | =<scratch>/shards= | Where =stack shard= writes, in a directory per run id.                                                                                                                                       |
 | =read_only_installdir=       | boolean         | =false=            | =true= exports =EASYBUILD_READ_ONLY_INSTALLDIR=.                                                                                                                                             |
 | =read_only_installdir_value= | string          | =1=                | The value of =EASYBUILD_READ_ONLY_INSTALLDIR=.                                                                                                                                               |
-| =configs_repo=               | string          | none               | =EASYBUILD_CONFIGS_REPOPATH=.                                                                                                                                                                |
+| =configs_repo=               | string          | none               | Exported as =EB_PIPELINE_CONFIGS_REPO=; EasyBuild refuses an =EASYBUILD_= variable that is not one of its options.                                                                                                                                                                |
 
 ** =[admission]=
 
