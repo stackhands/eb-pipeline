@@ -86,7 +86,7 @@ So does a summary that cannot be sent to the webhook of =[notify]=, as [[file:ru
 - =run=: every problem the site file has is in =[licences]=.
 - =run=: =admission.required= is =true= but =admission.quota_cmd= or =admission.reservations= is missing.
 - =run=: =admission.quota_cmd= and =admission.reservations= are set, and the variable that =admission.job_id_env= names is unset or not a positive integer without a leading zero.
-- =run=: a variable that =shards.installed_modules_dirs_from_env= names is unset.
+- =run=: a variable that =shards.installed_modules_dirs_from_env=, =shards.easyconfigs_from_env= or =shards.build_robot_paths_from_env= names is unset.
 - =run=: a unit has CPU-role commands that the target's route wraps, and the variable =targets.route.receipt_digest_env= names is unset or empty.
 - =run=: =eb-stack stack admit= still refused after =admission.attempts= attempts.
   The lines of that unit are =skipped=, with the note =admission refused=, and those of every later unit with =an earlier unit was refused=.

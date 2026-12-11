@@ -403,6 +403,14 @@ doc_struct! {
         #[serde(default)]
         installed_modules_dirs_from_env: Vec<String> => ("array of string", "[]", false,
             "Unique environment variables whose colon-separated values are appended to `installed_modules_dirs` at run time; `run` refuses with exit 78 when one is unset, an empty value adds nothing, and `plan` shows `${NAME}`."),
+        #[serde(default)]
+        easyconfigs_from_env: Vec<String> => ("array of string", "[]", false,
+            "Unique environment variables whose colon-separated values are appended to `easyconfigs` at run time, as `installed_modules_dirs_from_env` is to its key."),
+        easyconfigs_repo: Option<String> => ("string", "none", false,
+            "An easybuild-easyconfigs repository holding the commits of `--from-commit` lines: `stack shard --easyconfigs-repo` with `--materialize`. Needs `build_robot_paths_from_env`."),
+        #[serde(default)]
+        build_robot_paths_from_env: Vec<String> => ("array of string", "[]", false,
+            "Unique environment variables whose colon-separated values are EasyBuild's robot paths on the build host, in EasyBuild's order: `stack shard --build-robot-path`, once each, with `easyconfigs_repo`."),
     }
 }
 
@@ -475,6 +483,10 @@ doc_struct! {
         #[serde(default = "d_accel_var")]
         accel_override_var: String => ("string", "EESSI_ACCELERATOR_TARGET_OVERRIDE", false,
             "Variable that carries the target's `accel_target`."),
+        hooks_chain: Option<String> => ("string", "none", false,
+            "EasyBuild hooks file that every prefetch and build command gets as `--hooks=`, in place of a line's own `--hooks`, whose file is exported as EB_SITE_HOOKS. A line's `--hooks` would otherwise replace the EESSI hooks that EESSI-extend sets; the chain file runs both."),
+        accel_match: Option<String> => ("string", "none", false,
+            "Text in an easyconfig's name, such as `-CUDA-`, that puts the line in the accelerator tree: with it, a target with an `accel_target` exports EESSI_ACCELERATOR_INSTALL=1 only for the lines whose easyconfig contains it, and the other lines install into the CPU tree. Without it, every line of such a target gets EESSI_ACCELERATOR_INSTALL=1."),
     }
 }
 
@@ -625,6 +637,8 @@ doc_struct! {
         #[serde(default)]
         env: BTreeMap<String, BTreeMap<String, String>> => ("table of tables", "{}", false,
             "Environment per package name, `[licences.env.<Name>]`."),
+        apply: Option<String> => ("string", "none", false,
+            "Command run after the build of every line whose package is in `groups` or `[licences.required]`, whatever the line's result, with EB_PIPELINE_LICENCE_GROUP (absent when the package has no group at that version), EB_PIPELINE_LINE_STATUS, EB_PIPELINE_LINE_EXIT, EB_PIPELINE_EASYCONFIG and EB_PIPELINE_LINE_OPTIONS. It applies the site's permissions to what the line installed. A non-zero status fails the line."),
     }
 }
 

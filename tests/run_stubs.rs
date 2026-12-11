@@ -3258,6 +3258,39 @@ fn installed_modules_dirs_come_from_the_environment_at_run_time() {
     assert!(calls(&env, "eb.calls").is_empty());
 }
 
+#[test]
+fn shard_robot_paths_come_from_the_environment_at_run_time() {
+    let site = "[shards]\ncount = 2\neasyconfigs_from_env = [\"STUB_ROBOT_REVERSED\"]\neasyconfigs_repo = \"/opt/easyconfigs.git\"\nbuild_robot_paths_from_env = [\"STUB_ROBOT\"]\n";
+    let env = setup(site);
+    rooted(&env);
+    let o = go(
+        &env,
+        LIST,
+        &[
+            ("STUB_ROBOT_REVERSED", "/opt/site:/opt/upstream"),
+            ("STUB_ROBOT", "/opt/upstream:/opt/site"),
+        ],
+    );
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    let c = calls(&env, "eb-stack.calls");
+    assert!(
+        c[0].contains("--easyconfigs /opt/site --easyconfigs /opt/upstream --easyconfigs-repo /opt/easyconfigs.git --materialize --build-robot-path /opt/upstream --build-robot-path /opt/site"),
+        "{c:?}"
+    );
+    // an unset variable refuses before any work
+    let env = setup(site);
+    rooted(&env);
+    let o = go(&env, LIST, &[("STUB_ROBOT_REVERSED", "/opt/site")]);
+    assert_eq!(o.code, 78, "{}", o.stderr);
+    assert!(
+        o.stderr
+            .contains("shards.build_robot_paths_from_env: STUB_ROBOT is unset"),
+        "{}",
+        o.stderr
+    );
+    assert!(calls(&env, "eb-stack.calls").is_empty());
+}
+
 const CHECK: &str = r#"#!/bin/sh
 D="${STUB_DIR:?}"
 echo "$*" >> "$D/check.calls"
@@ -3420,4 +3453,75 @@ fn staged_checks_run_only_after_a_staged_rebuild() {
         recorded.contains("EB_PIPELINE_CHECK_STAGED=1\n"),
         "{recorded}"
     );
+}
+
+/// Add a `[licences]` table whose `apply` is a stub that records what it was
+/// told, one line per call, and exits STUB_APPLY_CODE.
+fn with_licences(env: &Env) {
+    let apply = env.stubs.join("licence-apply");
+    write_exec(
+        &apply,
+        r#"#!/bin/sh
+echo "${EB_PIPELINE_EASYCONFIG} status=${EB_PIPELINE_LINE_STATUS} exit=${EB_PIPELINE_LINE_EXIT} group=${EB_PIPELINE_LICENCE_GROUP:-none} options=${EB_PIPELINE_LINE_OPTIONS}" >> "$STUB_DIR/apply.calls"
+exit "${STUB_APPLY_CODE:-0}"
+"#,
+    );
+    let text = std::fs::read_to_string(&env.site).unwrap();
+    let licences = format!(
+        "[licences]\napply = \"{}\"\nexempt = [\"Exempt\"]\n[licences.groups]\nVASP6 = \"vasp6\"\n[licences.below_version]\nVASP6 = \"6.6.0\"\n[licences.required]\nsoftware = [\"VASP6\", \"Exempt\"]\n",
+        apply.display()
+    );
+    std::fs::write(&env.site, format!("{text}\n{licences}")).unwrap();
+}
+
+#[test]
+fn licence_apply_runs_after_every_licensed_line_whatever_its_result() {
+    let env = setup("");
+    with_licences(&env);
+    let o = go(
+        &env,
+        "VASP6-6.5.1-foss-2025a.eb --try-amend=x\nVASP6-6.6.1-foss-2025a.eb\nExempt-1.0.eb\nFoo-1.0-foss-2025a.eb\n",
+        &[("STUB_EB_FAIL", "VASP6-6.6.1-foss-2025a")],
+    );
+    assert_eq!(o.code, 1, "{}", o.stderr);
+    assert_eq!(
+        calls(&env, "apply.calls"),
+        [
+            "VASP6-6.5.1-foss-2025a.eb status=success exit=0 group=vasp6 options=--try-amend=x",
+            "VASP6-6.6.1-foss-2025a.eb status=failed exit=1 group=none options=",
+            "Exempt-1.0.eb status=success exit=0 group=none options=",
+        ],
+        "the unlicensed Foo gets no call; the failed line still does"
+    );
+    let r = o.result.unwrap();
+    let lines = r["lines"].as_array().unwrap();
+    assert_eq!(lines[0]["status"], "success");
+    assert_eq!(lines[1]["status"], "failed");
+    assert_eq!(lines[3]["status"], "success");
+}
+
+#[test]
+fn a_licence_apply_that_fails_fails_its_line() {
+    let env = setup("");
+    with_licences(&env);
+    let o = go(
+        &env,
+        "VASP6-6.5.1-foss-2025a.eb\nFoo-1.0-foss-2025a.eb\n",
+        &[("STUB_APPLY_CODE", "3")],
+    );
+    assert_eq!(o.code, 1, "{}", o.stderr);
+    let r = o.result.unwrap();
+    let lines = r["lines"].as_array().unwrap();
+    assert_eq!(lines[0]["status"], "failed");
+    assert_eq!(lines[0]["exit_code"], 0, "the build itself succeeded");
+    assert!(
+        lines[0]["note"]
+            .as_str()
+            .unwrap()
+            .contains("licences.apply exited 3"),
+        "{:?}",
+        lines[0]["note"]
+    );
+    assert_eq!(lines[1]["status"], "success");
+    assert!(o.stderr.contains("licences.apply exited 3"), "{}", o.stderr);
 }

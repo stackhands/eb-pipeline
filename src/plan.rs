@@ -136,7 +136,7 @@ pub struct Planner<'a> {
     pub job_id: Option<String>,
     /// Value of the route's receipt digest variable read at run time.
     pub route_digest: Option<String>,
-    /// Values of the `installed_modules_dirs_from_env` variables read at run
+    /// Values of the `[shards]` `*_from_env` variables read at run
     /// time; `None` plans the `${NAME}` placeholders and keeps every
     /// installed-modules directory.
     pub runtime_env: Option<BTreeMap<String, String>>,
@@ -168,6 +168,27 @@ pub fn wants_rebuild(line: &ListLine) -> bool {
 
 /// Append EasyBuild's options and one easyconfig operand. A leading-dash
 /// operand follows `--`; ordinary lines retain their historical order.
+/// `options` with every `--hooks=F` and `--hooks F` replaced by one
+/// `--hooks=CHAIN`, and the last `F` (if any) returned.
+fn chain_hooks(options: Vec<String>, chain: &str) -> (Vec<String>, Option<String>) {
+    let mut out = Vec::with_capacity(options.len() + 1);
+    let mut site = None;
+    let mut it = options.into_iter();
+    while let Some(o) = it.next() {
+        if let Some(f) = o.strip_prefix("--hooks=") {
+            site = Some(f.to_string());
+        } else if o == "--hooks" {
+            if let Some(f) = it.next() {
+                site = Some(f);
+            }
+        } else {
+            out.push(o);
+        }
+    }
+    out.push(format!("--hooks={chain}"));
+    (out, site)
+}
+
 fn push_eb_line(argv: &mut Vec<String>, easyconfig: &str, options: Vec<String>) {
     if easyconfig.starts_with('-') {
         argv.extend(options);
@@ -382,7 +403,10 @@ impl<'a> Planner<'a> {
 
     fn offline_inner(&self, phase: &str, inner: Vec<String>) -> Vec<String> {
         if self.offline_wrapper.is_empty()
-            || !matches!(phase, "admission" | "build" | "checks" | "caches" | "logs")
+            || !matches!(
+                phase,
+                "admission" | "build" | "checks" | "caches" | "logs" | "licences"
+            )
         {
             return inner;
         }
@@ -407,8 +431,16 @@ impl<'a> Planner<'a> {
     /// ones, then those of `installed_modules_dirs_from_env`.
     fn installed_modules_dirs(&self) -> Vec<String> {
         let s = self.site().shards_on().expect("shards active");
-        let mut v = s.installed_modules_dirs.clone();
-        for n in &s.installed_modules_dirs_from_env {
+        self.with_env_values(
+            s.installed_modules_dirs.clone(),
+            &s.installed_modules_dirs_from_env,
+        )
+    }
+
+    /// `base`, then the colon-separated values of the variables `names`, read
+    /// at run time; `${NAME}` in their place when planning.
+    fn with_env_values(&self, mut v: Vec<String>, names: &[String]) -> Vec<String> {
+        for n in names {
             match &self.runtime_env {
                 None => v.push(format!("${{{n}}}")),
                 Some(vars) => v.extend(
@@ -454,9 +486,18 @@ impl<'a> Planner<'a> {
             "--out-dir".into(),
             self.shard_dir(),
         ];
-        for e in &s.easyconfigs {
+        for e in self.with_env_values(s.easyconfigs.clone(), &s.easyconfigs_from_env) {
             a.push("--easyconfigs".into());
-            a.push(e.clone());
+            a.push(e);
+        }
+        if let Some(repo) = &s.easyconfigs_repo {
+            a.push("--easyconfigs-repo".into());
+            a.push(repo.clone());
+            a.push("--materialize".into());
+            for p in self.with_env_values(Vec::new(), &s.build_robot_paths_from_env) {
+                a.push("--build-robot-path".into());
+                a.push(p);
+            }
         }
         let missing = self.missing_installed_modules_dirs();
         for d in self.installed_modules_dirs() {
@@ -631,9 +672,10 @@ impl<'a> Planner<'a> {
             options.extend(args.cloned());
         }
         options.extend(extra);
+        let mut env = self.scope.line_env(&line.easyconfig);
+        let options = self.with_hooks_chain(options, &mut env);
         let mut a = vec!["eb".to_string()];
         push_eb_line(&mut a, &line.easyconfig, options);
-        let mut env = self.scope.line_env(&line.easyconfig);
         env.extend(self.scope.fetch_env());
         env.extend(self.scope.hardware_env(unit_role));
         env.extend(self.route_env(unit_role, "sources"));
@@ -910,8 +952,9 @@ impl<'a> Planner<'a> {
         if self.site().logs_on().is_some_and(|l| l.keep_failed) {
             options.push(format!("--tmp-logdir={}", self.tmp_logdir(stem)));
         }
-        push_eb_line(&mut inner, &line.easyconfig, options);
         let mut env = self.scope.line_env(&line.easyconfig);
+        let options = self.with_hooks_chain(options, &mut env);
+        push_eb_line(&mut inner, &line.easyconfig, options);
         env.extend(self.scope.hardware_env(role));
         env.extend(self.route_env(role, "build"));
         Ok(Cmd {
@@ -942,6 +985,72 @@ impl<'a> Planner<'a> {
             env,
             note: Some("runs after a failed line".into()),
         })
+    }
+
+    /// The line's options and environment with `modules.eessi.hooks_chain`
+    /// applied: the chain file as the one `--hooks`, and the line's own file
+    /// as EB_SITE_HOOKS. Unchanged without a chain.
+    fn with_hooks_chain(
+        &self,
+        options: Vec<String>,
+        env: &mut BTreeMap<String, String>,
+    ) -> Vec<String> {
+        let Some(chain) = self
+            .site()
+            .eessi_on()
+            .and_then(|e| e.hooks_chain.as_deref())
+        else {
+            return options;
+        };
+        let (options, site) = chain_hooks(options, chain);
+        if let Some(f) = site {
+            env.insert("EB_SITE_HOOKS".into(), f);
+        }
+        options
+    }
+
+    /// Whether `line`'s package is licensed: in `licences.groups` or in
+    /// `[licences.required]`, with the licence gate on.
+    pub fn is_licensed(&self, line: &ListLine) -> bool {
+        let Some(l) = self.site().licences_on() else {
+            return false;
+        };
+        let (name, _) = crate::util::package_of(&line.easyconfig);
+        l.groups.contains_key(&name)
+            || l.required
+                .as_ref()
+                .is_some_and(|r| r.software.contains(&name))
+    }
+
+    /// The `licences.apply` command for `line`, logged as `stem`, after its
+    /// build ended as `status` with exit `code`; `None` without the command
+    /// or for a line whose package is not licensed. It runs in the line's
+    /// environment, so EB_PIPELINE_LICENCE_GROUP is there when the package
+    /// has a group at the line's version.
+    pub fn licence_apply_cmd(
+        &self,
+        line: &ListLine,
+        stem: &str,
+        status: &str,
+        code: &str,
+    ) -> Result<Option<Cmd>, Fail> {
+        let Some(cmd) = self.site().licences_on().and_then(|l| l.apply.as_ref()) else {
+            return Ok(None);
+        };
+        if !self.is_licensed(line) {
+            return Ok(None);
+        }
+        let mut env = self.scope.line_env(&line.easyconfig);
+        env.insert("EB_PIPELINE_LINE_STATUS".into(), status.to_string());
+        env.insert("EB_PIPELINE_LINE_EXIT".into(), code.to_string());
+        env.insert("EB_PIPELINE_EASYCONFIG".into(), line.easyconfig.clone());
+        env.insert("EB_PIPELINE_LINE_OPTIONS".into(), line.args.join(" "));
+        Ok(Some(Cmd {
+            name: format!("licence-apply:{stem}"),
+            argv: self.wrapped(Role::Short, "licences", crate::util::split_args(cmd)?, true)?,
+            env,
+            note: Some("runs after every build of a licensed line".into()),
+        }))
     }
 
     /// `eb-keep-logs rotate` of the log root; with `lock_timeout`, it gives
@@ -1391,6 +1500,9 @@ pub fn build_plan(
             if site.logs_on().is_some_and(|l| l.keep_failed) {
                 cmds.push(p.keep_failed_cmd(s, "<exit-status>")?);
             }
+            if let Some(c) = p.licence_apply_cmd(l, s, "<line-status>", "<exit-status>")? {
+                cmds.push(c);
+            }
         }
     }
     phases.push(planned("build", Some(Role::Build), cmds));
@@ -1567,7 +1679,25 @@ pub fn read_units(dir: &Path) -> Result<Vec<Unit>, Fail> {
 #[cfg(test)]
 #[allow(clippy::disallowed_methods)]
 mod read_tests {
-    use super::{push_eb_line, read_units};
+    use super::{chain_hooks, push_eb_line, read_units};
+
+    #[test]
+    fn hooks_chain_replaces_the_line_hooks_and_returns_them() {
+        let (o, f) = chain_hooks(
+            vec![
+                "--rebuild".into(),
+                "--hooks=hooks/a.py".into(),
+                "--hooks".into(),
+                "hooks/b.py".into(),
+            ],
+            "/c/chain.py",
+        );
+        assert_eq!(o, ["--rebuild", "--hooks=/c/chain.py"]);
+        assert_eq!(f.as_deref(), Some("hooks/b.py"));
+        let (o, f) = chain_hooks(vec![], "/c/chain.py");
+        assert_eq!(o, ["--hooks=/c/chain.py"]);
+        assert!(f.is_none());
+    }
 
     #[test]
     fn easybuild_operand_order_changes_only_for_a_leading_dash() {
