@@ -595,11 +595,14 @@ impl<'a> Scope<'a> {
 /// reads variables it never sets. `module` and the command run under `-e`.
 /// The names are split with pathname expansion off, so that `module load`
 /// gets each one as written, and back on for `module load` itself.
+/// `modules.eessi.bootstrap_modulepath` goes on MODULEPATH after the purge,
+/// so that a module the init names from there, such as a site EasyBuild, loads.
 pub const MODULE_SCRIPT: &str =
     "if [ -n \"${EB_PIPELINE_SHELL_INIT:-}\" ]; then . \"$EB_PIPELINE_SHELL_INIT\"; fi
 set -e
 if [ -n \"${EB_PIPELINE_UNUSE_PATH:-}\" ]; then MODULEPATH=; export MODULEPATH; fi
 module purge
+if [ -n \"${EESSI_SITE_BOOTSTRAP_MODULEPATH:-}\" ]; then module use \"$EESSI_SITE_BOOTSTRAP_MODULEPATH\"; fi
 set -f
 for m in ${EB_PIPELINE_MODULES:-}; do set +f; module load \"$m\"; done
 set +f

@@ -456,7 +456,7 @@ The module wrapper starts when =init= is not empty, =unuse_path= is =true= or =s
 |------------------------+---------+-------------------------------------+--------------------------------------------------------|
 | =enabled=              | boolean | =true=                              | =false= ignores the table.                             |
 | =site_install=         | boolean | =false=                             | =true= exports =EESSI_SITE_INSTALL=1= after removing inherited EESSI installation modes. |
-| =bootstrap_modulepath= | string  | none                                | Exported as =EESSI_SITE_BOOTSTRAP_MODULEPATH=.         |
+| =bootstrap_modulepath= | string  | none                                | Exported as =EESSI_SITE_BOOTSTRAP_MODULEPATH=; the module wrapper puts it on =MODULEPATH= after =module purge=, before the =init= modules load. |
 | =cpu_override_var=     | string  | =EESSI_SOFTWARE_SUBDIR_OVERRIDE=    | The variable that carries the target's =cpu_target=.   |
 | =accel_override_var=   | string  | =EESSI_ACCELERATOR_TARGET_OVERRIDE= | The variable that carries the target's =accel_target=. |
 | =hooks_chain=          | string  | none                                | EasyBuild hooks file every prefetch and build command gets as =--hooks=, in place of a line's own. |

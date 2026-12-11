@@ -476,7 +476,7 @@ doc_struct! {
         #[serde(default)]
         site_install: bool => ("boolean", "false", false, "Exports EESSI_SITE_INSTALL=1."),
         bootstrap_modulepath: Option<String> => ("string", "none", false,
-            "Exported as EESSI_SITE_BOOTSTRAP_MODULEPATH."),
+            "Exported as EESSI_SITE_BOOTSTRAP_MODULEPATH; the module wrapper puts it on MODULEPATH after module purge."),
         #[serde(default = "d_cpu_var")]
         cpu_override_var: String => ("string", "EESSI_SOFTWARE_SUBDIR_OVERRIDE", false,
             "Variable that carries the target's `cpu_target`."),
