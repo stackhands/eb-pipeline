@@ -3258,6 +3258,39 @@ fn installed_modules_dirs_come_from_the_environment_at_run_time() {
     assert!(calls(&env, "eb.calls").is_empty());
 }
 
+#[test]
+fn shard_robot_paths_come_from_the_environment_at_run_time() {
+    let site = "[shards]\ncount = 2\neasyconfigs_from_env = [\"STUB_ROBOT_REVERSED\"]\neasyconfigs_repo = \"/opt/easyconfigs.git\"\nbuild_robot_paths_from_env = [\"STUB_ROBOT\"]\n";
+    let env = setup(site);
+    rooted(&env);
+    let o = go(
+        &env,
+        LIST,
+        &[
+            ("STUB_ROBOT_REVERSED", "/opt/site:/opt/upstream"),
+            ("STUB_ROBOT", "/opt/upstream:/opt/site"),
+        ],
+    );
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    let c = calls(&env, "eb-stack.calls");
+    assert!(
+        c[0].contains("--easyconfigs /opt/site --easyconfigs /opt/upstream --easyconfigs-repo /opt/easyconfigs.git --materialize --build-robot-path /opt/upstream --build-robot-path /opt/site"),
+        "{c:?}"
+    );
+    // an unset variable refuses before any work
+    let env = setup(site);
+    rooted(&env);
+    let o = go(&env, LIST, &[("STUB_ROBOT_REVERSED", "/opt/site")]);
+    assert_eq!(o.code, 78, "{}", o.stderr);
+    assert!(
+        o.stderr
+            .contains("shards.build_robot_paths_from_env: STUB_ROBOT is unset"),
+        "{}",
+        o.stderr
+    );
+    assert!(calls(&env, "eb-stack.calls").is_empty());
+}
+
 const CHECK: &str = r#"#!/bin/sh
 D="${STUB_DIR:?}"
 echo "$*" >> "$D/check.calls"

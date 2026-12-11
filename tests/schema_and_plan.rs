@@ -2319,6 +2319,67 @@ fn installed_modules_dirs_from_env_plans_placeholders() {
 }
 
 #[test]
+fn shard_robot_paths_and_commit_repository_come_from_the_site() {
+    let site = format!(
+        "{MINIMAL}\n[shards]\ncount = 2\neasyconfigs = [\"/opt/ec\"]\neasyconfigs_from_env = [\"ROBOT_REVERSED\"]\neasyconfigs_repo = \"/opt/easyconfigs.git\"\nbuild_robot_paths_from_env = [\"ROBOT\"]\n"
+    );
+    let v = plan_of(&site, "Foo-1.0.eb\n", "cpu");
+    let a = argv_of(&phase(&v, "shard")["commands"][0]);
+    let values = |flag: &str| -> Vec<String> {
+        a.iter()
+            .zip(a.iter().skip(1))
+            .filter(|(f, _)| *f == flag)
+            .map(|(_, d)| d.clone())
+            .collect()
+    };
+    assert_eq!(values("--easyconfigs"), ["/opt/ec", "${ROBOT_REVERSED}"]);
+    assert_eq!(values("--easyconfigs-repo"), ["/opt/easyconfigs.git"]);
+    assert_eq!(values("--build-robot-path"), ["${ROBOT}"]);
+    assert!(a.iter().any(|x| x == "--materialize"), "{a:?}");
+
+    let check = |text: &str, wanted: &str| {
+        let s = site::parse(text).unwrap();
+        let errors = site::validate(&s, None);
+        assert!(
+            errors.iter().any(|e| e.contains(wanted)),
+            "{wanted}: {errors:?}"
+        );
+    };
+    check(
+        &site.replace("build_robot_paths_from_env = [\"ROBOT\"]\n", ""),
+        "shards.easyconfigs_repo: needs build_robot_paths_from_env",
+    );
+    check(
+        &site.replace("easyconfigs_repo = \"/opt/easyconfigs.git\"\n", ""),
+        "shards.build_robot_paths_from_env: has no effect without easyconfigs_repo",
+    );
+    check(
+        &site.replace("\"/opt/easyconfigs.git\"", "\"easyconfigs.git\""),
+        "shards.easyconfigs_repo: `easyconfigs.git` is not an absolute path",
+    );
+    check(
+        &site.replace(
+            "\"ROBOT_REVERSED\"",
+            "\"ROBOT_REVERSED\", \"ROBOT_REVERSED\"",
+        ),
+        "shards.easyconfigs_from_env: duplicate variable `ROBOT_REVERSED`",
+    );
+    check(
+        &site.replace("[\"ROBOT\"]", "[\"1-x\"]"),
+        "shards.build_robot_paths_from_env: `1-x` is not a variable name",
+    );
+    // the trees from the environment alone satisfy count >= 2
+    let only_env = site.replace("easyconfigs = [\"/opt/ec\"]\n", "");
+    let s = site::parse(&only_env).unwrap();
+    assert!(
+        !site::validate(&s, None)
+            .iter()
+            .any(|e| e.contains("shards.easyconfigs:")),
+        "trees from the environment count"
+    );
+}
+
+#[test]
 fn eessi_site_prefix_follows_the_install_prefix() {
     let site = MINIMAL.replace(
         "[modules]\ninit = []",

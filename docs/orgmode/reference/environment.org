@@ -62,6 +62,8 @@ The site file names these variables.
 | the one named by =admission.job_id_env=, =SLURM_JOB_ID= by default | The job id that =eb-stack stack admit= reserves for. With admission on, =run= refuses with exit 78 before any build when it is unset or not a positive integer without a leading zero.                     |
 | the one named by =targets.route.receipt_digest_env=                | A digest that the routed commands get as =EB_PIPELINE_ROUTE_RECEIPT_DIGEST=. =run= refuses with exit 78 when it is unset or empty.                                                                         |
 | each one named in =shards.installed_modules_dirs_from_env=         | Module trees, separated by =:=, added to =shards.installed_modules_dirs=. =run= refuses with exit 78 when one is unset; an empty one adds nothing.                                                         |
+| each one named in =shards.easyconfigs_from_env=                    | Easyconfig trees, separated by =:=, added to =shards.easyconfigs=. =run= refuses with exit 78 when one is unset; an empty one adds nothing. |
+| each one named in =shards.build_robot_paths_from_env=              | EasyBuild's robot paths on the build host, separated by =:=, for =stack shard --build-robot-path=. =run= refuses with exit 78 when one is unset. |
 | the one named by =notify.webhook_env=                              | The URL that =run= POSTs the summary to. When it is unset, empty, or a URL that =check= would refuse in =notify.webhook=, the run sends nothing and writes a =WARN= line; its exit status stays as it was. |
 
 ** Read from the module environment

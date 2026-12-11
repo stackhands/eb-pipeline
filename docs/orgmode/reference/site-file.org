@@ -325,6 +325,9 @@ A record that another writer has replaced since, such as a =forecast= or =waitin
 | =weights=                         | string          | none    | A table of build times: =stack shard --weights=.                                                                                                                                                |
 | =installed_modules_dirs=          | array of string | =[]=    | Unique module trees whose modules count as installed: =stack shard --installed-modules-dir=, once each. =run= leaves out a tree that does not exist yet, with a =WARN= line.                    |
 | =installed_modules_dirs_from_env= | array of string | =[]=    | Unique variable names whose values, separated by =:=, =run= adds to =installed_modules_dirs=. =run= refuses with exit 78 when one is unset, an empty one adds nothing, and =plan= shows =${NAME}=. |
+| =easyconfigs_from_env=             | array of string | =[]=    | Unique variable names whose values, separated by =:=, =run= adds to =easyconfigs=, as =installed_modules_dirs_from_env= adds to its key. Later trees take precedence in =stack shard=, so a site that reads EasyBuild's robot paths gives them in reverse. |
+| =easyconfigs_repo=                 | string          | none    | An absolute path to an easybuild-easyconfigs repository holding the commits of =--from-commit= lines: =stack shard --easyconfigs-repo= with =--materialize=. Needs =build_robot_paths_from_env=. |
+| =build_robot_paths_from_env=       | array of string | =[]=    | Unique variable names whose values, separated by =:=, are EasyBuild's robot paths on the build host, in EasyBuild's order: =stack shard --build-robot-path=, once each. Only with =easyconfigs_repo=. |
 
 =stack shard= runs inside the module wrapper, so what the modules of =[modules] init= set reaches it, such as the =EASYBUILD_FILTER_DEPS= of EESSI-extend.
 It writes its plan to =SHARD_DIR/RUN_ID/plan.json=, and =plan --shard-plan DIR= reads such a plan.

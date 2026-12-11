@@ -403,6 +403,14 @@ doc_struct! {
         #[serde(default)]
         installed_modules_dirs_from_env: Vec<String> => ("array of string", "[]", false,
             "Unique environment variables whose colon-separated values are appended to `installed_modules_dirs` at run time; `run` refuses with exit 78 when one is unset, an empty value adds nothing, and `plan` shows `${NAME}`."),
+        #[serde(default)]
+        easyconfigs_from_env: Vec<String> => ("array of string", "[]", false,
+            "Unique environment variables whose colon-separated values are appended to `easyconfigs` at run time, as `installed_modules_dirs_from_env` is to its key."),
+        easyconfigs_repo: Option<String> => ("string", "none", false,
+            "An easybuild-easyconfigs repository holding the commits of `--from-commit` lines: `stack shard --easyconfigs-repo` with `--materialize`. Needs `build_robot_paths_from_env`."),
+        #[serde(default)]
+        build_robot_paths_from_env: Vec<String> => ("array of string", "[]", false,
+            "Unique environment variables whose colon-separated values are EasyBuild's robot paths on the build host, in EasyBuild's order: `stack shard --build-robot-path`, once each, with `easyconfigs_repo`."),
     }
 }
 

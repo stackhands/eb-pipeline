@@ -924,13 +924,24 @@ pub fn run(planner: &Planner, lines: &[ListLine], opts: &Options<'_>) -> RunResu
     }
     if let Some(sh) = site.shards_on().filter(|_| opts.shard_units.is_none()) {
         let mut vars = BTreeMap::new();
-        for n in &sh.installed_modules_dirs_from_env {
+        let named = [
+            (
+                "installed_modules_dirs_from_env",
+                &sh.installed_modules_dirs_from_env,
+            ),
+            ("easyconfigs_from_env", &sh.easyconfigs_from_env),
+            ("build_robot_paths_from_env", &sh.build_robot_paths_from_env),
+        ];
+        for (key, n) in named
+            .iter()
+            .flat_map(|(k, ns)| ns.iter().map(move |n| (*k, n)))
+        {
             match std::env::var(n) {
                 Ok(v) => {
                     vars.insert(n.clone(), v);
                 }
                 Err(_) => {
-                    let msg = format!("shards.installed_modules_dirs_from_env: {n} is unset");
+                    let msg = format!("shards.{key}: {n} is unset");
                     log("ERROR", "preflight", &target, &msg);
                     st.phase(
                         "preflight",

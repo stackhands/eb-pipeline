@@ -844,7 +844,39 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
                 ));
             }
         }
-        if s.enabled && s.count >= 2 && s.easyconfigs.is_empty() {
+        for (key, names) in [
+            ("easyconfigs_from_env", &s.easyconfigs_from_env),
+            ("build_robot_paths_from_env", &s.build_robot_paths_from_env),
+        ] {
+            let mut seen = BTreeSet::new();
+            for n in names {
+                if !env_name_ok(n) {
+                    e.push(format!("shards.{key}: `{n}` is not a variable name"));
+                }
+                if !seen.insert(n) {
+                    e.push(format!("shards.{key}: duplicate variable `{n}`"));
+                }
+            }
+        }
+        if let Some(repo) = &s.easyconfigs_repo {
+            if !repo.starts_with('/') {
+                e.push(format!(
+                    "shards.easyconfigs_repo: `{repo}` is not an absolute path"
+                ));
+            }
+            if s.build_robot_paths_from_env.is_empty() {
+                e.push("shards.easyconfigs_repo: needs build_robot_paths_from_env, which --materialize requires".into());
+            }
+        } else if !s.build_robot_paths_from_env.is_empty() {
+            e.push(
+                "shards.build_robot_paths_from_env: has no effect without easyconfigs_repo".into(),
+            );
+        }
+        if s.enabled
+            && s.count >= 2
+            && s.easyconfigs.is_empty()
+            && s.easyconfigs_from_env.is_empty()
+        {
             e.push("shards.easyconfigs: at least one tree is required when count >= 2".into());
         }
     }

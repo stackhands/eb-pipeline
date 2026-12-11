@@ -136,7 +136,7 @@ pub struct Planner<'a> {
     pub job_id: Option<String>,
     /// Value of the route's receipt digest variable read at run time.
     pub route_digest: Option<String>,
-    /// Values of the `installed_modules_dirs_from_env` variables read at run
+    /// Values of the `[shards]` `*_from_env` variables read at run
     /// time; `None` plans the `${NAME}` placeholders and keeps every
     /// installed-modules directory.
     pub runtime_env: Option<BTreeMap<String, String>>,
@@ -431,8 +431,16 @@ impl<'a> Planner<'a> {
     /// ones, then those of `installed_modules_dirs_from_env`.
     fn installed_modules_dirs(&self) -> Vec<String> {
         let s = self.site().shards_on().expect("shards active");
-        let mut v = s.installed_modules_dirs.clone();
-        for n in &s.installed_modules_dirs_from_env {
+        self.from_env(
+            s.installed_modules_dirs.clone(),
+            &s.installed_modules_dirs_from_env,
+        )
+    }
+
+    /// `base`, then the colon-separated values of the variables `names`, read
+    /// at run time; `${NAME}` in their place when planning.
+    fn from_env(&self, mut v: Vec<String>, names: &[String]) -> Vec<String> {
+        for n in names {
             match &self.runtime_env {
                 None => v.push(format!("${{{n}}}")),
                 Some(vars) => v.extend(
@@ -478,9 +486,18 @@ impl<'a> Planner<'a> {
             "--out-dir".into(),
             self.shard_dir(),
         ];
-        for e in &s.easyconfigs {
+        for e in self.from_env(s.easyconfigs.clone(), &s.easyconfigs_from_env) {
             a.push("--easyconfigs".into());
-            a.push(e.clone());
+            a.push(e);
+        }
+        if let Some(repo) = &s.easyconfigs_repo {
+            a.push("--easyconfigs-repo".into());
+            a.push(repo.clone());
+            a.push("--materialize".into());
+            for p in self.from_env(Vec::new(), &s.build_robot_paths_from_env) {
+                a.push("--build-robot-path".into());
+                a.push(p);
+            }
         }
         let missing = self.missing_installed_modules_dirs();
         for d in self.installed_modules_dirs() {
