@@ -1679,7 +1679,7 @@ pub fn read_units(dir: &Path) -> Result<Vec<Unit>, Fail> {
 #[cfg(test)]
 #[allow(clippy::disallowed_methods)]
 mod read_tests {
-    use super::{push_eb_line, read_units};
+    use super::{chain_hooks, push_eb_line, read_units};
 
     #[test]
     fn hooks_chain_replaces_the_line_hooks_and_returns_them() {
