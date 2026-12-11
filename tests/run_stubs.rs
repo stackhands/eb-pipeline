@@ -963,6 +963,23 @@ fn the_module_wrapper_sources_an_init_whose_last_test_is_false() {
 }
 
 #[test]
+fn the_module_wrapper_uses_the_bootstrap_modulepath_before_the_init_modules() {
+    let env = setup("\n[modules.eessi]\nbootstrap_modulepath = \"/sw/noarch/modulefiles/all\"\n");
+    with_modules(&env, MODULE_FN, &["EESSI/2026.06", "EasyBuild/5.4.2"]);
+    let o = go(&env, LIST, &[]);
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    assert_eq!(
+        calls(&env, "module.calls")[..4],
+        [
+            "purge",
+            "use /sw/noarch/modulefiles/all",
+            "load EESSI/2026.06",
+            "load EasyBuild/5.4.2"
+        ]
+    );
+}
+
+#[test]
 fn a_module_that_does_not_load_fails_the_line() {
     let env = setup("");
     with_modules(&env, MODULE_FN, &["Missing/1.0"]);

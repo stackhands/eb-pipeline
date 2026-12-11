@@ -6,8 +6,8 @@
 
 Install the =eb-pipeline= command for the account that runs the builds, from a release or from source.
 
-These pages describe the development branch. The latest release is 0.8.0.
-Release 0.7.1 is older: it lacks the =[licences] apply= command, =accel_match= and =hooks_chain= in =[modules.eessi]=, and the =[shards]= keys that read robot paths and the =--from-commit= repository from the environment.
+These pages describe the development branch. The latest release is 0.8.1.
+Release 0.8.0 is older: its module wrapper leaves =bootstrap_modulepath= off =MODULEPATH= after =module purge=, so a site EasyBuild module there does not load, and it exports =configs_repo= as =EASYBUILD_CONFIGS_REPOPATH=, which EasyBuild 5 refuses.
 The [[https://github.com/stackhands/eb-pipeline/blob/main/CHANGELOG.md][changelog]] lists the rest.
 
 ** Before you start
@@ -143,7 +143,7 @@ eb-pipeline --version
 
 #+begin_example
 $HOME/.local/bin/eb-pipeline
-eb-pipeline 0.8.0
+eb-pipeline 0.8.1
 #+end_example
 
 A build from source prints the version in its =Cargo.toml= instead.

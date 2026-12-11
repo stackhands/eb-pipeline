@@ -4,6 +4,14 @@ All notable changes to this project are documented here.
 
 <!-- towncrier release notes start -->
 
+## 0.8.1 (2026-12-11)
+
+### Fixes
+
+- The module wrapper puts `modules.eessi.bootstrap_modulepath` on `MODULEPATH` after `module purge`, so an `init` module that lives there, such as a site EasyBuild, loads.
+- `filesystems.configs_repo` reaches commands as `EB_PIPELINE_CONFIGS_REPO`, not `EASYBUILD_CONFIGS_REPOPATH`, which EasyBuild 5 refuses as an unknown option.
+
+
 ## 0.8.0 (2026-12-11)
 
 ### Features
