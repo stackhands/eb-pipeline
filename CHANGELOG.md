@@ -4,6 +4,22 @@ All notable changes to this project are documented here.
 
 <!-- towncrier release notes start -->
 
+## 0.8.0 (2026-12-11)
+
+### Features
+
+- `[licences] apply` names a command run after the build of every line of a licensed package, whatever its result, with the line's group, status, exit status, easyconfig and options. A site sets the permissions of what the line installed there; a command that fails fails the line.
+- `[modules.eessi] accel_match` (such as `-CUDA-`) exports `EESSI_ACCELERATOR_INSTALL=1` only for the lines of an accelerator target whose easyconfig name contains it, so the target's other lines install into the CPU tree.
+- `[modules.eessi] hooks_chain` gives every prefetch and build command one `--hooks=` file in place of a line's own, and exports the line's file as `EB_SITE_HOOKS`, so a line's hooks no longer replace the EESSI hooks.
+- `[shards] easyconfigs_from_env`, `easyconfigs_repo` and `build_robot_paths_from_env` give `stack shard` the robot paths a site reads in the planning environment, and the repository and build robot paths that `--materialize` needs to plan `--from-commit` lines.
+
+### Documentation
+
+- Every page carries a meta description taken from its first paragraph, the explanation figures have a dark rendering that the dark theme shows, and the landing-page strip and keyboard focus rings are readable in it.
+- The help and reference now match the code: `verify --build-type` is accepted and unused, the `check` options `--gap-out`, `--generation`, `--shadow` and `--probe-tools` need `--site`, only some flags read an `EB_PIPELINE_*` variable, and `watch` exit 75 also covers a newer EESSI generation directory.
+- The reference now lists the commands that exit 75 or 78 besides `run`, `watch` and `audit` (`verify`, `closure publish`, `closure verify` and the `eb-stack` status of `check`), says that `init --out` exits 2 only when the file exists, names the positional arguments of `closure publish` and `closure verify`, and lists `closure` among the commands that read `EB_PIPELINE_SITE` and `EB_PIPELINE_TARGET`.
+
+
 ## 0.7.1 (2026-12-08)
 
 ### Fixes
