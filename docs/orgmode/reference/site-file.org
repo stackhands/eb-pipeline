@@ -456,12 +456,16 @@ The module wrapper starts when =init= is not empty, =unuse_path= is =true= or =s
 | =bootstrap_modulepath= | string  | none                                | Exported as =EESSI_SITE_BOOTSTRAP_MODULEPATH=.         |
 | =cpu_override_var=     | string  | =EESSI_SOFTWARE_SUBDIR_OVERRIDE=    | The variable that carries the target's =cpu_target=.   |
 | =accel_override_var=   | string  | =EESSI_ACCELERATOR_TARGET_OVERRIDE= | The variable that carries the target's =accel_target=. |
+| =hooks_chain=          | string  | none                                | EasyBuild hooks file every prefetch and build command gets as =--hooks=, in place of a line's own. |
 | =accel_match=          | string  | none                                | Text in an easyconfig's name, such as =-CUDA-=, that puts the line in the accelerator tree. |
 
 With the table on, every command also gets =EESSI_SITE_SOFTWARE_PREFIX=, the target's install prefix, and =check= checks the form of each target's =cpu_target= and =accel_target=. Before it starts an EESSI command, =eb-pipeline= removes inherited default and configured =cpu_override_var= and =accel_override_var= names, so an unset target value leaves detection to EESSI.
 
 A target with a non-empty =accel_target= exports =EESSI_ACCELERATOR_INSTALL=1=, and EESSI-extend then installs into the accelerator subtree.
 Without =accel_match= every command of the target gets it; with =accel_match=, only the prefetch and build commands of a line whose easyconfig name contains that text do, and the other lines of the target install into the CPU tree, which is where EESSI's hooks expect a package that does not use the accelerator.
+
+EasyBuild takes one hooks file, and EESSI-extend sets it to EESSI's own, so a line's =--hooks= would replace EESSI's hooks.
+With =hooks_chain=, each prefetch and build command gets =--hooks=CHAIN= in place of the line's =--hooks= (either form), and the file the line named is exported as =EB_SITE_HOOKS=; the chain file runs EESSI's hooks, which EESSI-extend leaves in =EASYBUILD_HOOKS=, and then that file.
 
 ** =[caches]=
 
