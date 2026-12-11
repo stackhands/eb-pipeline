@@ -475,6 +475,8 @@ doc_struct! {
         #[serde(default = "d_accel_var")]
         accel_override_var: String => ("string", "EESSI_ACCELERATOR_TARGET_OVERRIDE", false,
             "Variable that carries the target's `accel_target`."),
+        accel_match: Option<String> => ("string", "none", false,
+            "Text in an easyconfig's name, such as `-CUDA-`, that puts the line in the accelerator tree: with it, a target with an `accel_target` exports EESSI_ACCELERATOR_INSTALL=1 only for the lines whose easyconfig contains it, and the other lines install into the CPU tree. Without it, every line of such a target gets EESSI_ACCELERATOR_INSTALL=1."),
     }
 }
 
