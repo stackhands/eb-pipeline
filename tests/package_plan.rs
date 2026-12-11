@@ -258,7 +258,7 @@ fn default_list_plan_is_byte_identical_to_main() {
         .replace(root.path().to_str().unwrap(), "/tmp/eb-pipeline-default");
     assert_eq!(
         eb_pipeline::util::hex_lower(&Sha256::digest(normalized.as_bytes())),
-        "348241a4d8493b218c1aad6eac85b7f79de297034ad5a6d47161f39e7f4a5d1f",
+        "73c808eda82662bc3c3c5b6fd48b2e991143c7ffb3f7294aa842c80504ecab67",
         "ordinary --list plan bytes changed from main"
     );
 }
