@@ -431,7 +431,7 @@ impl<'a> Planner<'a> {
     /// ones, then those of `installed_modules_dirs_from_env`.
     fn installed_modules_dirs(&self) -> Vec<String> {
         let s = self.site().shards_on().expect("shards active");
-        self.from_env(
+        self.with_env_values(
             s.installed_modules_dirs.clone(),
             &s.installed_modules_dirs_from_env,
         )
@@ -439,7 +439,7 @@ impl<'a> Planner<'a> {
 
     /// `base`, then the colon-separated values of the variables `names`, read
     /// at run time; `${NAME}` in their place when planning.
-    fn from_env(&self, mut v: Vec<String>, names: &[String]) -> Vec<String> {
+    fn with_env_values(&self, mut v: Vec<String>, names: &[String]) -> Vec<String> {
         for n in names {
             match &self.runtime_env {
                 None => v.push(format!("${{{n}}}")),
@@ -486,7 +486,7 @@ impl<'a> Planner<'a> {
             "--out-dir".into(),
             self.shard_dir(),
         ];
-        for e in self.from_env(s.easyconfigs.clone(), &s.easyconfigs_from_env) {
+        for e in self.with_env_values(s.easyconfigs.clone(), &s.easyconfigs_from_env) {
             a.push("--easyconfigs".into());
             a.push(e);
         }
@@ -494,7 +494,7 @@ impl<'a> Planner<'a> {
             a.push("--easyconfigs-repo".into());
             a.push(repo.clone());
             a.push("--materialize".into());
-            for p in self.from_env(Vec::new(), &s.build_robot_paths_from_env) {
+            for p in self.with_env_values(Vec::new(), &s.build_robot_paths_from_env) {
                 a.push("--build-robot-path".into());
                 a.push(p);
             }
@@ -1019,7 +1019,7 @@ impl<'a> Planner<'a> {
         l.groups.contains_key(&name)
             || l.required
                 .as_ref()
-                .is_some_and(|r| r.software.iter().any(|n| *n == name))
+                .is_some_and(|r| r.software.contains(&name))
     }
 
     /// The `licences.apply` command for `line`, logged as `stem`, after its

@@ -885,20 +885,18 @@ Foo = "2"
             log_stamp: "20261211_170000".into(),
         };
         let gpu = scope("gpu-a");
-        assert!(gpu.env().get("EESSI_ACCELERATOR_INSTALL").is_none());
+        assert!(!gpu.env().contains_key("EESSI_ACCELERATOR_INSTALL"));
         assert_eq!(
             gpu.line_env("NCCL-2.30.4-GCCcore-15.2.0-CUDA-13.3.0.eb")
                 .get("EESSI_ACCELERATOR_INSTALL"),
             Some(&"1".to_string())
         );
-        assert!(gpu
+        assert!(!gpu
             .line_env("hwloc-2.13.0-GCCcore-15.2.0.eb")
-            .get("EESSI_ACCELERATOR_INSTALL")
-            .is_none());
-        assert!(scope("cpu-a")
+            .contains_key("EESSI_ACCELERATOR_INSTALL"));
+        assert!(!scope("cpu-a")
             .line_env("NCCL-2.30.4-GCCcore-15.2.0-CUDA-13.3.0.eb")
-            .get("EESSI_ACCELERATOR_INSTALL")
-            .is_none());
+            .contains_key("EESSI_ACCELERATOR_INSTALL"));
     }
 
     #[test]
