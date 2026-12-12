@@ -36,10 +36,12 @@ leaves to a person.
    once its checks pass, so the tagged commit is on `main`.
 5. Sign the tag and push it:
    `git tag -s -f vX.Y.Z -m "eb-pipeline X.Y.Z" 'vX.Y.Z^{}' && git push origin vX.Y.Z`.
-6. Check the draft release: two archives, their `.sha256` files,
+6. Approve the `release` environment deployment the workflow run waits
+   on, after checking the run is for the tag just pushed.
+7. Check the draft release: two archives, their `.sha256` files,
    `sha256.sum`, the notes, and the attestations
    (`gh attestation verify FILE --repo stackhands/eb-pipeline`).
-7. Publish the draft. Assets cannot change after that, so nothing is added
+8. Publish the draft. Assets cannot change after that, so nothing is added
    to a published release.
 
 A failed guard leaves no release. Fix the version or changelog, delete the
@@ -55,3 +57,8 @@ Repository settings cover that case:
 
 - a tag ruleset on `v*` that restricts who creates, moves or deletes release
   tags.
+- the `release` environment, which the job holding `contents: write`,
+  `id-token: write` and `attestations: write` runs in. The environment has a
+  required reviewer and a deployment rule that admits `v*` tags only, so no
+  workflow copy reaches those permissions without a second person approving
+  the run.
