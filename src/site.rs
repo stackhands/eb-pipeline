@@ -53,6 +53,10 @@ pub const OVERRIDE_PREFIX: &str = "EB_PIPELINE__";
 /// Pairs apply in name order, so the outcome does not depend on the order of
 /// the environment. An integer keeps the range of its schema field, including
 /// a value past the signed 64-bit maximum.
+///
+/// `site.env_overrides` of the file, as written, decides which names count:
+/// `all` by default, `none`, or the listed keys. A pair it does not allow is
+/// a usage error that names the variable, and nothing is applied.
 pub fn parse_with_overrides(text: &str, vars: &[(String, String)]) -> Result<Site, Fail> {
     if vars.is_empty() {
         return parse(text);
@@ -63,6 +67,11 @@ pub fn parse_with_overrides(text: &str, vars: &[(String, String)]) -> Result<Sit
         toml::from_str(text).map_err(|e| Fail::usage(format!("invalid site file: {e}")))?;
     let mut sorted: Vec<&(String, String)> = vars.iter().collect();
     sorted.sort();
+    // Decided by the file as written, before any variable changes it.
+    let allowed = AllowedOverrides::of(&table)?;
+    for (name, _) in &sorted {
+        allowed.check(name)?;
+    }
     for (name, raw) in sorted {
         apply_override(&mut table, name, raw)?;
     }
@@ -76,6 +85,70 @@ pub fn parse_with_overrides(text: &str, vars: &[(String, String)]) -> Result<Sit
             "invalid site file after environment overrides: {e}"
         ))
     })
+}
+
+/// The key no variable sets: it decides which variables count.
+const ENV_OVERRIDES_KEY: &str = "site.env_overrides";
+
+/// `site.env_overrides` as the site file writes it.
+enum AllowedOverrides {
+    All,
+    None,
+    Keys(Vec<String>),
+}
+
+impl AllowedOverrides {
+    /// Read the key from the file's own table. A value that is neither
+    /// `all`, `none` nor an array of strings is an error here, so that a
+    /// mistyped key never means `all`.
+    fn of(table: &BTreeMap<String, Node>) -> Result<Self, Fail> {
+        let value = match table.get("site") {
+            Some(Node::Table(site)) => site.get("env_overrides"),
+            _ => None,
+        };
+        let bad = || {
+            Fail::usage(format!(
+                "{ENV_OVERRIDES_KEY}: expected \"all\", \"none\" or an array of dotted keys"
+            ))
+        };
+        match value {
+            None => Ok(Self::All),
+            Some(Node::String(mode)) => match mode.as_str() {
+                "all" => Ok(Self::All),
+                "none" => Ok(Self::None),
+                _ => Err(bad()),
+            },
+            Some(Node::Array(keys)) => keys
+                .iter()
+                .map(|k| match k {
+                    Node::String(key) => Ok(key.clone()),
+                    _ => Err(bad()),
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .map(Self::Keys),
+            Some(_) => Err(bad()),
+        }
+    }
+
+    /// Refuse the variable `name` unless the file allows the key it sets.
+    fn check(&self, name: &str) -> Result<(), Fail> {
+        let key = override_path(name)?.join(".");
+        if key == ENV_OVERRIDES_KEY {
+            return Err(Fail::usage(format!(
+                "{name}: {ENV_OVERRIDES_KEY} is set in the site file only"
+            )));
+        }
+        match self {
+            Self::All => Ok(()),
+            Self::None => Err(Fail::usage(format!(
+                "{name}: {ENV_OVERRIDES_KEY} = \"none\" in the site file allows no {OVERRIDE_PREFIX}* variable; unset it"
+            ))),
+            Self::Keys(keys) if keys.iter().any(|k| k == &key) => Ok(()),
+            Self::Keys(_) => Err(Fail::usage(format!(
+                "{name}: {ENV_OVERRIDES_KEY} in the site file does not list `{key}`; unset the variable or list the key"
+            ))),
+        }
+    }
 }
 
 fn override_path(name: &str) -> Result<Vec<String>, Fail> {
@@ -685,6 +758,30 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
     }
     if !name_ok(&site.site.name) {
         e.push("site.name: use letters, digits, `.`, `_` and `-`".into());
+    }
+    match &site.site.env_overrides {
+        EnvOverrides::Mode(m) if matches!(m.as_str(), "all" | "none") => {}
+        EnvOverrides::Mode(m) => e.push(format!(
+            "{ENV_OVERRIDES_KEY}: expected \"all\", \"none\" or an array of dotted keys, found `{m}`"
+        )),
+        EnvOverrides::Keys(keys) => {
+            for k in keys {
+                let parts_ok = k.split('.').all(|p| {
+                    !p.is_empty()
+                        && p.chars()
+                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+                });
+                if !parts_ok {
+                    e.push(format!(
+                        "{ENV_OVERRIDES_KEY}: `{k}` is not a dotted key in lowercase, such as `filesystems.scratch`"
+                    ));
+                } else if k == ENV_OVERRIDES_KEY {
+                    e.push(format!(
+                        "{ENV_OVERRIDES_KEY}: `{k}` is set in the site file only"
+                    ));
+                }
+            }
+        }
     }
     if let Some(p) = &site.site.project {
         if !name_ok(p) {
@@ -1408,6 +1505,148 @@ mod override_tests {
         assert_eq!(s.filesystems.scratch, "/scratch/other");
         assert_eq!(s.filesystems.source_paths, vec!["/opt/a", "/opt/b"]);
         assert_eq!(s.site.stack_generation.as_deref(), Some("2027a"));
+    }
+
+    fn set_over(env_overrides: &str, pairs: &[(&str, &str)]) -> Result<Site, Fail> {
+        let text = BASE.replacen(
+            "[site]\n",
+            &format!("[site]\nenv_overrides = {env_overrides}\n"),
+            1,
+        );
+        assert_ne!(text, BASE, "the template has a [site] table");
+        let v: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        parse_with_overrides(&text, &v)
+    }
+
+    #[test]
+    fn env_overrides_all_is_the_default_and_none_refuses_every_variable() {
+        assert_eq!(
+            parse(BASE).unwrap().site.env_overrides,
+            EnvOverrides::Mode("all".into())
+        );
+        let s = set_over(
+            "\"all\"",
+            &[("EB_PIPELINE__MODULES__SHELL_INIT", "/tmp/init.sh")],
+        )
+        .unwrap();
+        assert_eq!(s.modules.shell_init.as_deref(), Some("/tmp/init.sh"));
+
+        // Without a variable the file loads as it is.
+        assert!(set_over("\"none\"", &[]).is_ok());
+        for name in [
+            "EB_PIPELINE__MODULES__SHELL_INIT",
+            "EB_PIPELINE__SITE__TOOLS__EB_STACK__BIN",
+            "EB_PIPELINE__FILESYSTEMS__INSTALL_ROOT",
+            "EB_PIPELINE__SITE__NAME",
+        ] {
+            let err = set_over("\"none\"", &[(name, "/tmp/x")]).unwrap_err();
+            assert_eq!(err.code, 2, "{name}");
+            assert_eq!(
+                err.msg,
+                format!("{name}: site.env_overrides = \"none\" in the site file allows no EB_PIPELINE__* variable; unset it")
+            );
+        }
+    }
+
+    #[test]
+    fn env_overrides_as_a_list_allows_those_keys_only() {
+        let list = "[\"filesystems.scratch\", \"logs.rotate.delete_after_days\"]";
+        let s = set_over(
+            list,
+            &[
+                ("EB_PIPELINE__FILESYSTEMS__SCRATCH", "/scratch/x"),
+                ("EB_PIPELINE__LOGS__ROTATE__DELETE_AFTER_DAYS", "9"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(s.filesystems.scratch, "/scratch/x");
+
+        // One variable outside the list refuses the load, and names itself.
+        let err = set_over(
+            list,
+            &[
+                ("EB_PIPELINE__FILESYSTEMS__SCRATCH", "/scratch/x"),
+                ("EB_PIPELINE__MODULES__SHELL_INIT", "/tmp/init.sh"),
+            ],
+        )
+        .unwrap_err();
+        assert_eq!(err.code, 2);
+        assert_eq!(
+            err.msg,
+            "EB_PIPELINE__MODULES__SHELL_INIT: site.env_overrides in the site file does not list `modules.shell_init`; unset the variable or list the key"
+        );
+        // A key is matched whole: a listed table does not allow its keys.
+        assert!(set_over(
+            "[\"filesystems\"]",
+            &[("EB_PIPELINE__FILESYSTEMS__SCRATCH", "/x")]
+        )
+        .is_err());
+        assert!(set_over("[]", &[("EB_PIPELINE__FILESYSTEMS__SCRATCH", "/x")]).is_err());
+    }
+
+    #[test]
+    fn no_variable_sets_env_overrides_and_a_bad_value_never_means_all() {
+        for mode in ["\"none\"", "\"all\"", "[\"site.env_overrides\"]"] {
+            let err = set_over(mode, &[("EB_PIPELINE__SITE__ENV_OVERRIDES", "all")]).unwrap_err();
+            assert_eq!(
+                err.msg,
+                "EB_PIPELINE__SITE__ENV_OVERRIDES: site.env_overrides is set in the site file only",
+                "{mode}"
+            );
+        }
+        for bad in ["\"some\"", "7", "[7]", "true"] {
+            let err = set_over(bad, &[("EB_PIPELINE__SITE__NAME", "x")]).unwrap_err();
+            assert_eq!(err.code, 2, "{bad}");
+            assert!(
+                err.msg.starts_with("site.env_overrides: expected"),
+                "{bad}: {}",
+                err.msg
+            );
+        }
+    }
+
+    #[test]
+    fn check_validates_env_overrides() {
+        let with = |v: &str| {
+            parse(&BASE.replacen("[site]\n", &format!("[site]\nenv_overrides = {v}\n"), 1)).unwrap()
+        };
+        for good in [
+            "\"all\"",
+            "\"none\"",
+            "[]",
+            "[\"filesystems.scratch\", \"site.tools.eb_stack.bin\"]",
+        ] {
+            let errors = validate(&with(good), None);
+            assert!(
+                !errors.iter().any(|x| x.starts_with("site.env_overrides")),
+                "{good}: {errors:?}"
+            );
+        }
+        let errors = validate(&with("\"some\""), None);
+        assert!(
+            errors.contains(&"site.env_overrides: expected \"all\", \"none\" or an array of dotted keys, found `some`".to_string()),
+            "{errors:?}"
+        );
+        let errors = validate(
+            &with("[\"FILESYSTEMS__SCRATCH\", \"a..b\", \"site.env_overrides\"]"),
+            None,
+        );
+        for k in ["FILESYSTEMS__SCRATCH", "a..b"] {
+            assert!(
+                errors.contains(&format!("site.env_overrides: `{k}` is not a dotted key in lowercase, such as `filesystems.scratch`")),
+                "{k}: {errors:?}"
+            );
+        }
+        assert!(
+            errors.contains(
+                &"site.env_overrides: `site.env_overrides` is set in the site file only"
+                    .to_string()
+            ),
+            "{errors:?}"
+        );
     }
 
     #[test]

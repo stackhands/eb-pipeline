@@ -61,6 +61,7 @@ So does a summary that cannot be sent to the webhook of =[notify]=, as [[file:ru
 
 - The command line has an unknown option, lacks a required one, or gives a value that is not allowed, such as a =--log-stamp= that is not a date and time in Coordinated Universal Time (UTC).
 - The site file cannot be read, is not valid, or is not valid after the =EB_PIPELINE__= variables are applied.
+- An =EB_PIPELINE__= variable is set that =site.env_overrides= of the site file does not allow.
 - The target is not one of the site file's.
 - The list cannot be read, holds no line, or has a quote that is not closed.
 - The list is an easystack that is not YAML, has no =easyconfigs= list, or has an entry that is not an easyconfig name with its =options=, or an option value that a line cannot carry as EasyBuild would write it.

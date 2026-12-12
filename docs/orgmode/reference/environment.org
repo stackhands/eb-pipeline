@@ -50,6 +50,20 @@ Every command that reads a site file applies these variables.
 - Each one writes =INFO [site] -: KEY set from NAME= to stderr, with the key and never the value.
 
 The result is checked like the file itself, so an unknown key or a value of the wrong type exits 2 with =invalid site file after environment overrides:= and the reason.
+
+A variable can set any value of the file, among them =modules.shell_init=, which the module wrapper sources, the =bin= of a tool, and the install roots.
+Whoever sets the environment of the command so decides what it runs and where it writes.
+=site.env_overrides= in the site file limits that, and is read from the file before any variable applies:
+
+| =env_overrides=   | A variable =EB_PIPELINE__SECTION__KEY=                          |
+|-------------------+-----------------------------------------------------------------|
+| ="all"=, or absent | sets its key.                                                   |
+| ="none"=          | is refused, whatever its key.                                   |
+| an array of keys  | sets its key when the array lists it, and is refused otherwise. |
+
+A key of the array is the dotted path that the =INFO= line prints, such as =filesystems.scratch= or =site.tools.eb_stack.bin=, and is compared whole: a table does not stand for its keys.
+A refused variable is never skipped: the command exits 2 before it does anything, with a message such as =EB_PIPELINE__MODULES__SHELL_INIT: site.env_overrides = "none" in the site file allows no EB_PIPELINE__* variable; unset it=, and applies no variable.
+=EB_PIPELINE__SITE__ENV_OVERRIDES= is refused under every setting.
 Since every part is lowercased, these variables cannot set a key that has an upper-case letter, such as a package name under =[modules.package_env]=.
 
 ** Read during a run

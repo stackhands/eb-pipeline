@@ -46,6 +46,22 @@ macro_rules! doc_struct {
     };
 }
 
+/// `site.env_overrides`: which `EB_PIPELINE__*` variables may set a value
+/// over the site file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum EnvOverrides {
+    /// `"all"`, every key, or `"none"`.
+    Mode(String),
+    /// The keys a variable may set, each as a dotted path such as
+    /// `filesystems.scratch`.
+    Keys(Vec<String>),
+}
+
+fn d_env_overrides() -> EnvOverrides {
+    EnvOverrides::Mode("all".into())
+}
+
 fn yes() -> bool {
     true
 }
@@ -152,6 +168,9 @@ doc_struct! {
             "Default unix group of installs; exported as EB_PIPELINE_DEFAULT_GROUP."),
         stack_generation: Option<String> => ("string", "none", false,
             "Label of the software generation; not interpreted."),
+        #[serde(default = "d_env_overrides")]
+        env_overrides: EnvOverrides => ("string or array of string", "all", false,
+            "Which `EB_PIPELINE__SECTION__KEY` variables may set a value over this file: `all`, `none`, or an array of the keys that may be set, each a dotted path such as `filesystems.scratch`. It is read from the file, and no variable sets it. A variable that it does not allow is not ignored: every command that reads the site file exits 2 and names it."),
         tools: Option<Tools> => ("table", "all tools looked up on PATH, no minimum version", false,
             "Tool binaries and minimum versions, `[site.tools.<tool>]`."),
     }

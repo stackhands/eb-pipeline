@@ -18,7 +18,7 @@ It is one file in Tom's Obvious Minimal Language (TOML), named by =--site=.
 - =site.name=, =site.project= and the name of each target hold letters, digits, =.=, =_= and =-= only.
   A target name is not =.= or =..=, since it names a directory.
 - A value that holds the arguments of a command, such as =scheduler.launch= or a key of =[phase_defaults]=, is split into words as a shell splits them, with single and double quotes.
-- The variables =EB_PIPELINE__SECTION__KEY= set values over the file before it is checked; [[file:environment.org][Environment variables]] describes them.
+- The variables =EB_PIPELINE__SECTION__KEY= set values over the file before it is checked, unless =site.env_overrides= refuses them; [[file:environment.org][Environment variables]] describes them.
 
 ** Placeholders
 
@@ -116,6 +116,7 @@ So every job that a run or =watch= starts needs the directory, whatever its phas
 | =build_account=    | string | none                                              | The account that owns the installs; exported as =EB_PIPELINE_BUILD_ACCOUNT= and not read otherwise.    |
 | =default_group=    | string | none                                              | The default Unix group of the installs; exported as =EB_PIPELINE_DEFAULT_GROUP=.                       |
 | =stack_generation= | string | none                                              | A label for the generation of the software stack, such as =2026.1=; not read.                          |
+| =env_overrides=    | string or array of string | =all= | Which =EB_PIPELINE__SECTION__KEY= variables may set a value over this file: =all=, =none=, or an array of the keys that may be set, such as =["filesystems.scratch"]=. A variable that it does not allow makes every command that reads the file exit 2 and name it. [[file:environment.org][Environment variables]] describes it. |
 | =tools=            | table  | all tools looked up on =PATH=, no minimum version | The programs of the sibling tools and the versions they need.                                          |
 
 *** =[site.tools]=
