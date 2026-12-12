@@ -15,9 +15,6 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
-env:
-  DIST_VERSION: 0.30.3
-
 jobs:
   guard:
     name: tag, version and notes
@@ -58,9 +55,10 @@ jobs:
         with:
           name: release-notes
           path: release-notes.md
+      # The dist archive is checked against a committed SHA-256 before it runs.
       - name: install dist
         shell: bash
-        run: curl --proto '=https' --tlsv1.2 -LsSf "https://github.com/axodotdev/cargo-dist/releases/download/v${DIST_VERSION}/cargo-dist-installer.sh" | sh
+        run: .github/scripts/install-dist.sh
       - name: dist plan accepts the tag
         run: dist plan --tag="${GITHUB_REF_NAME}" --output-format=json > /dev/null
       - name: test suite passes before release
@@ -93,9 +91,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      # The dist archive is checked against a committed SHA-256 before it runs.
       - name: install dist
         shell: bash
-        run: curl --proto '=https' --tlsv1.2 -LsSf "https://github.com/axodotdev/cargo-dist/releases/download/v${DIST_VERSION}/cargo-dist-installer.sh" | sh
+        run: .github/scripts/install-dist.sh
       - name: build archive
         shell: bash
         run: |
@@ -123,9 +122,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      # The dist archive is checked against a committed SHA-256 before it runs.
       - name: install dist
         shell: bash
-        run: curl --proto '=https' --tlsv1.2 -LsSf "https://github.com/axodotdev/cargo-dist/releases/download/v${DIST_VERSION}/cargo-dist-installer.sh" | sh
+        run: .github/scripts/install-dist.sh
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: artifacts-build-local-*
