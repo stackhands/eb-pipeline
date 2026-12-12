@@ -1567,20 +1567,26 @@ pub fn shell_line(c: &Cmd) -> String {
     s
 }
 
+/// Whether `name` is one path component that names a file: not empty, not
+/// `.` or `..`, and without a separator, a backslash or a NUL.
+fn is_one_name(name: &str) -> bool {
+    let path = Path::new(name);
+    !name.is_empty()
+        && !name.contains('\0')
+        && !name.contains('\\')
+        && path.components().count() == 1
+        && matches!(
+            path.components().next(),
+            Some(std::path::Component::Normal(_))
+        )
+}
+
 /// A shard-plan `file` value: one name in `dir`, never an absolute path or
 /// a path that leaves the directory. `stack shard` writes `prelude.list`,
 /// `cpu-prerequisites.list` and `shard-NN.list` beside `plan.json`.
 fn shard_list_path(dir: &Path, file: &str) -> Result<PathBuf, Fail> {
     let path = Path::new(file);
-    let one_name = !file.is_empty()
-        && !file.contains('\0')
-        && !file.contains('\\')
-        && path.components().count() == 1
-        && matches!(
-            path.components().next(),
-            Some(std::path::Component::Normal(_))
-        );
-    if !one_name {
+    if !is_one_name(file) {
         return Err(Fail::new(
             exit::FAILED,
             format!(
@@ -1651,6 +1657,16 @@ pub fn read_units(dir: &Path) -> Result<Vec<Unit>, Fail> {
                 .as_str()
                 .map(str::to_string)
                 .unwrap_or_else(|| format!("shard-{:02}", i + 1));
+            // The name becomes part of a log file name, `admission-<name>.N.log`.
+            if !is_one_name(&name) {
+                return Err(Fail::new(
+                    exit::FAILED,
+                    format!(
+                        "{}: shards[{i}].name `{name}` is not one file name",
+                        plan_path.display()
+                    ),
+                ));
+            }
             add(name, Role::Build, s)?;
         }
     }
@@ -1722,6 +1738,31 @@ mod read_tests {
                 "-Foo-1.0.eb"
             ]
         );
+    }
+
+    #[test]
+    fn a_shard_name_is_one_file_name() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("one.list"), "Foo-1.0.eb\n").unwrap();
+        for name in ["../../escape", "/abs", "a/b", "..", ".", "", "a\\\\b"] {
+            std::fs::write(
+                root.path().join("plan.json"),
+                format!(r#"{{"shards":[{{"name":"{name}","file":"one.list"}}]}}"#),
+            )
+            .unwrap();
+            let err = read_units(root.path()).unwrap_err();
+            assert!(
+                err.msg.contains("shards[0].name") && err.msg.contains("is not one file name"),
+                "{name}: {}",
+                err.msg
+            );
+        }
+        std::fs::write(
+            root.path().join("plan.json"),
+            r#"{"shards":[{"name":"gpu.a-01","file":"one.list"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(read_units(root.path()).unwrap()[0].name, "gpu.a-01");
     }
 
     #[test]
