@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 /// The `schema_version` of the state file.
@@ -175,6 +176,7 @@ pub fn update(dir: &str, target: &str, f: impl FnOnce(&mut State)) -> Result<Sta
         .create(true)
         .truncate(false)
         .write(true)
+        .custom_flags(libc::O_NOFOLLOW)
         .open(&lock_path)
         .map_err(|e| format!("cannot open {}: {e}", lock_path.display()))?;
     lock.lock()
@@ -972,6 +974,7 @@ pub fn hold(dir: &str, target: &str) -> Result<File, Fail> {
         .create(true)
         .truncate(false)
         .write(true)
+        .custom_flags(libc::O_NOFOLLOW)
         .open(&p)
         .map_err(|e| Fail::new(exit::FAILED, format!("cannot open {}: {e}", p.display())))?;
     match f.try_lock() {
@@ -1879,6 +1882,24 @@ mod tests {
 
         update(&dir, "cpu", |_| {}).unwrap();
 
+        assert_eq!(std::fs::read_to_string(victim).unwrap(), "sentinel\n");
+    }
+
+    #[test]
+    fn update_and_hold_refuse_a_lock_that_is_a_symbolic_link() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().display().to_string();
+        let victim = d.path().join("victim.txt");
+        std::fs::write(&victim, "sentinel\n").unwrap();
+        std::os::unix::fs::symlink(&victim, d.path().join("cpu.lock")).unwrap();
+        std::os::unix::fs::symlink(&victim, d.path().join("cpu.watch.lock")).unwrap();
+
+        let err = update(&dir, "cpu", |_| {}).unwrap_err();
+        assert!(err.contains("cpu.lock"), "{err}");
+        assert!(!d.path().join("cpu.json").exists());
+        let err = hold(&dir, "cpu").unwrap_err();
+        assert_eq!(err.code, exit::FAILED);
+        assert!(err.msg.contains("cpu.watch.lock"), "{}", err.msg);
         assert_eq!(std::fs::read_to_string(victim).unwrap(), "sentinel\n");
     }
 

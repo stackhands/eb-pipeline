@@ -1,0 +1,1 @@
+`eb-pipeline run` and `eb-pipeline watch` open a command's log, `sbom.log`, the admission lock, the rotation lock, `.summary.lock`, `<target>.lock` and `<target>.watch.lock` with `O_NOFOLLOW`, so a symbolic link planted under one of those names is refused and the file it names is neither created nor truncated.
