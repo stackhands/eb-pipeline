@@ -1,0 +1,1 @@
+`eb-pipeline verify`, the attestation of `plan` and `run`, and `eb-retry-list --node` keep their scratch files in a directory under the temporary directory that they make with mode 0700 and never adopt when the name exists, so another account cannot plant the proof directory, the `stack order` output or the retry easystack ahead of them.
