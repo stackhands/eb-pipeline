@@ -612,7 +612,10 @@ exec \"$@\"";
 /// known only inside the job, so `{job}` and `{user}` of
 /// EB_PIPELINE_JOB_DIR, then `{job_dir}` of EASYBUILD_BUILDPATH and
 /// EASYBUILD_TMPDIR, are replaced there, as text, by a function that a
-/// POSIX shell runs.
+/// POSIX shell runs. The directory must be a real directory that the job's
+/// user owns and can write to: a symbolic link, or a directory of another
+/// user, is refused, since whoever made it decides where the build goes.
+/// `test -O` is outside POSIX; every shell of [`MODULE_SHELLS`] has it.
 pub const JOB_DIR_SCRIPT: &str = "sub() {
   r= t=$1
   while :; do
@@ -629,8 +632,10 @@ if [ -z \"${SLURM_JOB_ID:-}\" ]; then
 fi
 d=$(sub \"$EB_PIPELINE_JOB_DIR\" '{job}' \"$SLURM_JOB_ID\")
 d=$(sub \"$d\" '{user}' \"${SLURM_JOB_USER:-$(id -un)}\")
-if [ ! -d \"$d\" ] || [ ! -w \"$d\" ]; then
-  echo \"eb-pipeline: job $SLURM_JOB_ID has no directory $d that it can write to, which filesystems.job_dir names\" >&2
+if [ -L \"$d\" ] || [ ! -d \"$d\" ] || [ ! -O \"$d\" ] || [ ! -w \"$d\" ]; then
+  w=
+  if [ -L \"$d\" ]; then w=': it is a symbolic link'; elif [ -d \"$d\" ] && [ ! -O \"$d\" ]; then w=': another user owns it'; fi
+  echo \"eb-pipeline: job $SLURM_JOB_ID has no directory $d that it can write to, which filesystems.job_dir names$w\" >&2
   exit 1
 fi
 EB_PIPELINE_JOB_DIR=$d
@@ -660,8 +665,10 @@ if [ -z \"${SLURM_JOB_ID:-}\" ]; then
 fi
 d=$(sub \"$EB_PIPELINE_JOB_DIR\" '{job}' \"$SLURM_JOB_ID\")
 d=$(sub \"$d\" '{user}' \"${SLURM_JOB_USER:-$(id -un)}\")
-if [ ! -d \"$d\" ] || [ ! -w \"$d\" ]; then
-  echo \"eb-pipeline: job $SLURM_JOB_ID has no directory $d that it can write to, which filesystems.job_dir names\" >&2
+if [ -L \"$d\" ] || [ ! -d \"$d\" ] || [ ! -O \"$d\" ] || [ ! -w \"$d\" ]; then
+  w=
+  if [ -L \"$d\" ]; then w=': it is a symbolic link'; elif [ -d \"$d\" ] && [ ! -O \"$d\" ]; then w=': another user owns it'; fi
+  echo \"eb-pipeline: job $SLURM_JOB_ID has no directory $d that it can write to, which filesystems.job_dir names$w\" >&2
   exit 1
 fi
 case ${SLURM_RESTART_COUNT:-0} in
@@ -673,7 +680,7 @@ case ${SLURM_RESTART_COUNT:-0} in
         echo \"eb-pipeline: job $SLURM_JOB_ID cannot create $d, which filesystems.job_dir names for a requeued job\" >&2
         exit 1
       fi
-      if [ ! -w \"$d\" ]; then
+      if [ -L \"$d\" ] || [ ! -O \"$d\" ] || [ ! -w \"$d\" ]; then
         echo \"eb-pipeline: job $SLURM_JOB_ID has no directory $d that it can write to, which filesystems.job_dir names\" >&2
         exit 1
       fi
@@ -974,5 +981,62 @@ Foo = "2"
             String::from_utf8_lossy(&second.stdout),
             format!("{}/build", qualified.display())
         );
+    }
+
+    #[test]
+    fn the_job_directory_wrapper_refuses_a_symbolic_link_and_a_directory_of_another_user() {
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, root.path().join("alice.9")).unwrap();
+        let run = |script: &str, job_dir: String| {
+            std::process::Command::new("sh")
+                .arg("-c")
+                .arg(script)
+                .arg("eb-pipeline")
+                .arg("sh")
+                .arg("-c")
+                .arg("printf started")
+                .env("SLURM_JOB_ID", "9")
+                .env("SLURM_JOB_USER", "alice")
+                .env_remove("SLURM_RESTART_COUNT")
+                .env("EB_PIPELINE_JOB_DIR", job_dir)
+                .env("EASYBUILD_BUILDPATH", "{job_dir}/build")
+                .env("EASYBUILD_TMPDIR", "{job_dir}/tmp")
+                .output()
+                .unwrap()
+        };
+        for script in [JOB_DIR_SCRIPT, JOB_DIR_RESUME_SCRIPT] {
+            let out = run(
+                script,
+                format!("{}/{{user}}.{{job}}", root.path().display()),
+            );
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(1), "{err}");
+            assert_eq!(String::from_utf8_lossy(&out.stdout), "");
+            assert_eq!(
+                job_dir_refusal(&err),
+                Some(
+                    format!(
+                        "eb-pipeline: job 9 has no directory {}/alice.9 that it can write to, which filesystems.job_dir names: it is a symbolic link",
+                        root.path().display()
+                    )
+                    .as_str()
+                )
+            );
+            let out = run(script, format!("{}/real", root.path().display()));
+            assert_eq!(String::from_utf8_lossy(&out.stdout), "started");
+            // SAFETY: `geteuid` reads the process credentials and cannot fail.
+            if unsafe { libc::geteuid() } != 0 {
+                // The root directory belongs to root.
+                let out = run(script, "/".to_string());
+                let err = String::from_utf8_lossy(&out.stderr);
+                assert_eq!(out.status.code(), Some(1), "{err}");
+                assert_eq!(
+                    job_dir_refusal(&err),
+                    Some("eb-pipeline: job 9 has no directory / that it can write to, which filesystems.job_dir names: another user owns it")
+                );
+            }
+        }
     }
 }

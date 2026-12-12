@@ -183,7 +183,7 @@ The admit and rotate commands start without it.
 
 When =filesystems.job_dir= is set, every command that =run= or =watch= starts with =scheduler.launch= starts first, inside its job, through =modules.shell= with a script that reads three of the variables above:
 
-1. =EB_PIPELINE_JOB_DIR=: it replaces ={job}= with =SLURM_JOB_ID=, and ={user}= with =SLURM_JOB_USER=, else with what =id -un= prints, and exits 1 unless the result is a directory that the job can write to.
+1. =EB_PIPELINE_JOB_DIR=: it replaces ={job}= with =SLURM_JOB_ID=, and ={user}= with =SLURM_JOB_USER=, else with what =id -un= prints, and exits 1 unless the result is a directory, not a symbolic link to one, that the job's user owns and can write to.
    It then sets the variable to that directory.
 2. =EASYBUILD_BUILDPATH= and =EASYBUILD_TMPDIR=: it replaces ={job_dir}= in them with that directory.
 
