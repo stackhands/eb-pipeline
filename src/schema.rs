@@ -340,6 +340,16 @@ doc_struct! {
 }
 
 doc_struct! {
+    /// What a build list line may carry.
+    ListPolicy {
+        allowed_options: Option<Vec<String>> => ("array of string", "none", false,
+            "The options a build list line, or the `options` of an easystack entry, may carry, each with its leading dashes: `[\"--rebuild\", \"-f\", \"--force\"]`. A word matches as `NAME` or `NAME=VALUE` with exactly a listed `NAME`; an abbreviation that EasyBuild would complete is a different name. A line with any other option, with `--`, or with a second word that is not an option, is refused with exit 78 before any command starts, so a value is written `NAME=VALUE`. An empty array allows no option. The options that the pipeline adds, a `targets.select` option that `strip` removes, and `sources.extra_args` are not checked. Absent, every word of a line reaches `eb`."),
+        easyconfig_trees: Option<Vec<String>> => ("array of string", "none", false,
+            "When set, the easyconfig of a line is a file name without a directory, which EasyBuild finds on its robot path, or an absolute path without `..` under one of these absolute directories, compared as text. Any other is refused with exit 78 before any command starts. An empty array allows file names only. Absent, any path is accepted."),
+    }
+}
+
+doc_struct! {
     /// Inode admission before a build unit starts.
     Admission {
         #[serde(default = "yes")]
@@ -813,6 +823,8 @@ doc_struct! {
         phase_defaults: Option<PhaseArgs> => ("table", "none", false, "Launch arguments per phase role."),
         targets: Vec<Target> => ("array of table", "", true, "Node types; at least one."),
         filesystems: Filesystems => ("table", "", true, "Paths."),
+        list: Option<ListPolicy> => ("table", "none", false,
+            "What a build list line may carry; absent, a line is passed to `eb` as written."),
         admission: Option<Admission> => ("table", "none", false, "Inode admission."),
         shards: Option<Shards> => ("table", "none", false, "Shard planning."),
         resume: Option<Resume> => ("table", "none", false,
@@ -853,6 +865,7 @@ pub const SECTIONS: &[(&str, &[FieldDoc])] = &[
     ("targets[].cpu_hardware", Hardware::FIELDS),
     ("targets[].build_types.<name>", BuildTypeOverride::FIELDS),
     ("filesystems", Filesystems::FIELDS),
+    ("list", ListPolicy::FIELDS),
     ("admission", Admission::FIELDS),
     ("shards", Shards::FIELDS),
     ("resume", Resume::FIELDS),
@@ -968,6 +981,7 @@ mod tests {
             Hardware,
             BuildTypeOverride,
             Filesystems,
+            ListPolicy,
             Admission,
             Shards,
             Resume,
@@ -1016,6 +1030,7 @@ mod tests {
         }
         for k in [
             "modules",
+            "list",
             "admission",
             "shards",
             "sources",

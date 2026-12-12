@@ -592,6 +592,50 @@ fn validate_select(t: &str, s: &Select, e: &mut Vec<String>) {
     }
 }
 
+/// `[list]`: option names as a line writes them, and absolute trees.
+fn validate_list_policy(site: &Site, e: &mut Vec<String>) {
+    let Some(policy) = &site.list else {
+        return;
+    };
+    if let Some(allowed) = &policy.allowed_options {
+        for o in allowed {
+            let long = o.starts_with("--") && o.len() > 2;
+            let short = !o.starts_with("--") && o.starts_with('-') && o.chars().count() == 2;
+            if !(long || short) || o.contains(['=', ' ', '\t']) {
+                e.push(format!(
+                    "list.allowed_options: `{o}` is not an option name with its leading dashes and without a value, such as `--rebuild` or `-f`"
+                ));
+            }
+        }
+        for t in &site.targets {
+            let Some(s) = &t.select else {
+                continue;
+            };
+            let kept = |name: &String| !s.strip && !allowed.contains(name);
+            for name in std::iter::once(&s.option).chain(&s.exclude_option) {
+                if kept(name) {
+                    e.push(format!(
+                        "targets.{}.select: `{name}` stays on the line without `strip`, and list.allowed_options does not list it, so every line that carries it is refused",
+                        t.name
+                    ));
+                }
+            }
+        }
+    }
+    for tree in policy.easyconfig_trees.iter().flatten() {
+        let path = Path::new(tree);
+        if !path.is_absolute()
+            || path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            e.push(format!(
+                "list.easyconfig_trees: `{tree}` is not an absolute path without `..`"
+            ));
+        }
+    }
+}
+
 /// The forms EESSI accepts: `cpu_target` as `<arch>/<uarch>` or
 /// `<arch>/<vendor>/<uarch>`, `accel_target` as EESSI-extend matches it.
 fn validate_eessi_target(t: &Target, e: &mut Vec<String>) {
@@ -740,6 +784,8 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
             }
         }
     }
+
+    validate_list_policy(site, &mut e);
 
     let fs = &site.filesystems;
     if !matches!(fs.export_install_vars.as_str(), "single" | "split") {
@@ -1483,6 +1529,48 @@ mod validation_tests {
             ),
             "{errors:?}"
         );
+    }
+
+    #[test]
+    fn list_policy_keys_are_checked() {
+        let base = include_str!("../templates/small-cluster.toml");
+        let with = |table: &str| parse(&format!("{base}\n[list]\n{table}\n")).unwrap();
+
+        let good = with(
+            "allowed_options = [\"--rebuild\", \"-f\", \"--force\"]\neasyconfig_trees = [\"/opt/site/easyconfigs\"]",
+        );
+        let errors = validate(&good, None);
+        assert!(!errors.iter().any(|x| x.starts_with("list.")), "{errors:?}");
+        let empty = with("allowed_options = []\neasyconfig_trees = []");
+        let errors = validate(&empty, None);
+        assert!(!errors.iter().any(|x| x.starts_with("list.")), "{errors:?}");
+
+        let bad = with(
+            "allowed_options = [\"rebuild\", \"--hooks=x\", \"--\", \"-\", \"-fr\", \"--a b\"]\neasyconfig_trees = [\"easyconfigs\", \"/opt/../etc\"]",
+        );
+        let errors = validate(&bad, None);
+        for name in ["rebuild", "--hooks=x", "--", "-", "-fr", "--a b"] {
+            assert!(
+                errors.contains(&format!(
+                    "list.allowed_options: `{name}` is not an option name with its leading dashes and without a value, such as `--rebuild` or `-f`"
+                )),
+                "{name}: {errors:?}"
+            );
+        }
+        for tree in ["easyconfigs", "/opt/../etc"] {
+            assert!(
+                errors.contains(&format!(
+                    "list.easyconfig_trees: `{tree}` is not an absolute path without `..`"
+                )),
+                "{tree}: {errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_site_without_the_list_table_has_no_line_policy() {
+        let parsed = parse(include_str!("../templates/small-cluster.toml")).unwrap();
+        assert_eq!(parsed.list, None);
     }
 
     #[test]

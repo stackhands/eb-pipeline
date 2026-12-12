@@ -6,6 +6,7 @@ use crate::easystack::is_easystack;
 use crate::exit::{self, Fail};
 use crate::package_plan::{Input as PackagePlanInput, Verification, R_DESCRIPTION_CHECK};
 use crate::resolve::{Role, Scope};
+use crate::schema::ListPolicy;
 use crate::tools::Tool;
 use crate::util::{list_word, parse_list, quote, ListLine};
 use serde::Serialize;
@@ -164,6 +165,74 @@ pub fn wants_rebuild(line: &ListLine) -> bool {
     line.args
         .iter()
         .any(|a| a == "--rebuild" || a == "-f" || a == "--force")
+}
+
+/// Why `policy` refuses `line`, naming the line and what it carries.
+///
+/// `allowed_options` is an allowlist of exact names. A word after the
+/// easyconfig is an option, `NAME` or `NAME=VALUE`, and `NAME` has to be
+/// listed as written: EasyBuild completes an unambiguous prefix such as
+/// `--hook`, so a prefix is a different name here and is refused. A
+/// one-letter option matches only bare, since `-x=VALUE` is not its value
+/// form. A word that does not begin with `-` is refused: after an option
+/// that takes no value EasyBuild reads it as another easyconfig, and which
+/// options take a value is EasyBuild's knowledge, so a value is written
+/// `NAME=VALUE`. `--` ends the options for EasyBuild and is refused too.
+///
+/// `easyconfig_trees` accepts a file name without a directory, or an absolute
+/// path without `..` under one of the trees. The comparison is of the text:
+/// no symbolic link is resolved.
+pub fn line_refusal(policy: &ListPolicy, line: &ListLine) -> Option<String> {
+    let refuse = |why: String| Some(format!("build list line `{}`: {why}", line.raw));
+    if let Some(allowed) = &policy.allowed_options {
+        if line.easyconfig.starts_with('-') {
+            return refuse(format!(
+                "the first word is the easyconfig, and `{}` is an option, which list.allowed_options refuses there",
+                line.easyconfig
+            ));
+        }
+        for word in &line.args {
+            if !word.starts_with('-') {
+                return refuse(format!(
+                    "`{word}` follows the easyconfig and is not an option, which list.allowed_options refuses; write the value of an option as NAME=VALUE"
+                ));
+            }
+            let name = if word.starts_with("--") {
+                word.split_once('=').map_or(word.as_str(), |(name, _)| name)
+            } else {
+                word.as_str()
+            };
+            if name == "--" || !allowed.iter().any(|a| a == name) {
+                return refuse(format!("option `{name}` is not in list.allowed_options"));
+            }
+        }
+    }
+    if let Some(trees) = &policy.easyconfig_trees {
+        if !easyconfig_in_trees(trees, &line.easyconfig) {
+            return refuse(format!(
+                "easyconfig `{}` is neither a file name nor a path under list.easyconfig_trees",
+                line.easyconfig
+            ));
+        }
+    }
+    None
+}
+
+/// Whether `easyconfig` is a file name without a directory, or an absolute
+/// path without `..` under one of `trees`, by its text.
+fn easyconfig_in_trees(trees: &[String], easyconfig: &str) -> bool {
+    if easyconfig.contains('\0') {
+        return false;
+    }
+    if !easyconfig.contains('/') {
+        return !matches!(easyconfig, "" | "." | "..") && !easyconfig.starts_with('-');
+    }
+    let path = Path::new(easyconfig);
+    path.is_absolute()
+        && !path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        && trees.iter().any(|tree| path.starts_with(Path::new(tree)))
 }
 
 /// Append EasyBuild's options and one easyconfig operand. A leading-dash
@@ -658,6 +727,7 @@ impl<'a> Planner<'a> {
     /// The `eb --fetch` command of `line`, logged as `name`, in a unit of
     /// `unit_role`; the fetch of a CPU-role unit goes through its route.
     pub fn prefetch_cmd(&self, line: &ListLine, name: &str, unit_role: Role) -> Result<Cmd, Fail> {
+        self.check_line(line)?;
         let extra = self
             .site()
             .sources_on()
@@ -839,6 +909,20 @@ impl<'a> Planner<'a> {
         }
     }
 
+    /// Refuse `line` with exit 78 when `[list]` does not accept what it
+    /// carries; without the table every line passes.
+    pub fn check_line(&self, line: &ListLine) -> Result<(), Fail> {
+        match self
+            .site()
+            .list
+            .as_ref()
+            .and_then(|policy| line_refusal(policy, line))
+        {
+            Some(why) => Err(Fail::new(exit::REFUSED, why)),
+            None => Ok(()),
+        }
+    }
+
     /// Whether the line's module file exists under the target's modules root.
     pub fn installed(&self, line: &ListLine) -> bool {
         let Some(rel) = module_rel(&line.easyconfig) else {
@@ -908,6 +992,7 @@ impl<'a> Planner<'a> {
     /// arguments of `role`: `eb`, or `eb-staged-rebuild run` for a staged
     /// rebuild.
     pub fn build_cmd(&self, role: Role, line: &ListLine, stem: &str) -> Result<Cmd, Fail> {
+        self.check_line(line)?;
         let mut inner: Vec<String>;
         let note;
         if self.is_staged(line) {
@@ -1389,6 +1474,16 @@ pub fn build_plan(
 
     // shard units come from the selected list, so only the whole list is filtered
     let (kept, deselected) = p.select_lines(lines)?;
+    // Before any phase is planned: a line that `[list]` refuses stops the
+    // plan, and with it the run, whichever unit it is in.
+    for l in kept.iter().chain(
+        shard_units
+            .unwrap_or_default()
+            .iter()
+            .flat_map(|u| &u.lines),
+    ) {
+        p.check_line(l)?;
+    }
     let boundary = site.resume_on().is_some_and(|r| r.shards >= 2) && site.shards_on().is_none();
     if site.shards_on().is_some() || boundary {
         for l in &kept {
@@ -1868,6 +1963,364 @@ mod read_tests {
             "{}",
             error.msg
         );
+    }
+}
+
+#[cfg(test)]
+mod list_policy_tests {
+    use super::{build_plan, line_refusal, Planner};
+    use crate::resolve::{Role, Scope};
+    use crate::schema::ListPolicy;
+    use crate::site;
+    use crate::util::{self, ListLine};
+
+    fn policy(options: Option<&[&str]>, trees: Option<&[&str]>) -> ListPolicy {
+        let owned = |v: &[&str]| v.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+        ListPolicy {
+            allowed_options: options.map(owned),
+            easyconfig_trees: trees.map(owned),
+        }
+    }
+
+    fn line(text: &str) -> ListLine {
+        util::parse_list(text).unwrap().remove(0)
+    }
+
+    const REBUILD: Option<&[&str]> = Some(&["--rebuild", "-f", "--force", "--robot"]);
+
+    #[test]
+    fn a_line_of_allowed_options_passes() {
+        let p = policy(REBUILD, None);
+        for text in [
+            "Foo-1.0.eb",
+            "Foo-1.0.eb --rebuild",
+            "Foo-1.0.eb -f --force",
+            "Foo-1.0.eb --robot=/opt/site/easyconfigs --rebuild",
+            "/any/where/Foo-1.0.eb --rebuild",
+        ] {
+            assert_eq!(line_refusal(&p, &line(text)), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn an_option_outside_the_list_is_refused_by_name_with_its_line() {
+        let p = policy(REBUILD, None);
+        assert_eq!(
+            line_refusal(&p, &line("Foo-1.0.eb --rebuild --hooks=x")).as_deref(),
+            Some("build list line `Foo-1.0.eb --rebuild --hooks=x`: option `--hooks` is not in list.allowed_options")
+        );
+        for (text, name) in [
+            (
+                "Foo-1.0.eb --include-easyblocks=/tmp/e.py",
+                "--include-easyblocks",
+            ),
+            ("Foo-1.0.eb --installpath=/tmp/i", "--installpath"),
+            ("Foo-1.0.eb --dry-run", "--dry-run"),
+            ("Foo-1.0.eb --stop=fetch", "--stop"),
+            ("Foo-1.0.eb --module-only", "--module-only"),
+            ("Foo-1.0.eb --ignore-checksums", "--ignore-checksums"),
+            ("Foo-1.0.eb -D", "-D"),
+            ("Foo-1.0.eb --", "--"),
+            ("Foo-1.0.eb -", "-"),
+        ] {
+            let why = line_refusal(&p, &line(text)).unwrap_or_else(|| panic!("{text} passed"));
+            assert!(
+                why.ends_with(&format!("option `{name}` is not in list.allowed_options")),
+                "{text}: {why}"
+            );
+        }
+        let none = policy(Some(&[]), None);
+        assert!(line_refusal(&none, &line("Foo-1.0.eb --rebuild")).is_some());
+        assert_eq!(line_refusal(&none, &line("Foo-1.0.eb")), None);
+    }
+
+    #[test]
+    fn the_separate_argument_form_is_refused_whatever_follows() {
+        let p = policy(REBUILD, None);
+        // `--robot` is allowed, and its value has to be attached.
+        let why = line_refusal(&p, &line("Foo-1.0.eb --robot /opt/site/easyconfigs")).unwrap();
+        assert!(
+            why.contains("`/opt/site/easyconfigs` follows the easyconfig and is not an option")
+                && why.contains("NAME=VALUE"),
+            "{why}"
+        );
+        // After an option without a value, the word would be another easyconfig.
+        let why = line_refusal(&p, &line("Foo-1.0.eb --rebuild /tmp/evil.eb")).unwrap();
+        assert!(
+            why.contains("`/tmp/evil.eb` follows the easyconfig"),
+            "{why}"
+        );
+        // A value that looks like an option is checked as the option it is.
+        let why = line_refusal(&p, &line("Foo-1.0.eb --robot --hooks=x")).unwrap();
+        assert!(
+            why.ends_with("option `--hooks` is not in list.allowed_options"),
+            "{why}"
+        );
+        // Attached, it is the value of the allowed option and no option.
+        assert_eq!(
+            line_refusal(&p, &line("Foo-1.0.eb --robot=--hooks=x")),
+            None
+        );
+        // An option in the place of the easyconfig is not an operand.
+        let why = line_refusal(&p, &line("--rebuild Foo-1.0.eb")).unwrap();
+        assert!(
+            why.contains("the first word is the easyconfig, and `--rebuild` is an option"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn a_prefix_of_an_allowed_option_is_another_name() {
+        let hooks = policy(Some(&["--hooks", "--rebuild", "-f"]), None);
+        assert_eq!(line_refusal(&hooks, &line("Foo-1.0.eb --hooks=x")), None);
+        for (text, name) in [
+            // EasyBuild completes each of these to an option the list holds.
+            ("Foo-1.0.eb --hook=x", "--hook"),
+            ("Foo-1.0.eb --hoo=x", "--hoo"),
+            ("Foo-1.0.eb --rebuil", "--rebuil"),
+            ("Foo-1.0.eb --reb", "--reb"),
+            // A longer name, a cluster and an attached short value do not match either.
+            ("Foo-1.0.eb --rebuild-all", "--rebuild-all"),
+            ("Foo-1.0.eb --hooksx=y", "--hooksx"),
+            ("Foo-1.0.eb -fD", "-fD"),
+            ("Foo-1.0.eb -f=x", "-f=x"),
+            ("Foo-1.0.eb --Rebuild", "--Rebuild"),
+        ] {
+            let why = line_refusal(&hooks, &line(text)).unwrap_or_else(|| panic!("{text} passed"));
+            assert!(
+                why.ends_with(&format!("option `{name}` is not in list.allowed_options")),
+                "{text}: {why}"
+            );
+        }
+        // The list names `--rebuild` only: `--hooks` does not pass by any spelling.
+        let rebuild = policy(Some(&["--rebuild"]), None);
+        for text in [
+            "Foo-1.0.eb --hooks=x",
+            "Foo-1.0.eb --hook=x",
+            "Foo-1.0.eb --hooks x",
+        ] {
+            assert!(line_refusal(&rebuild, &line(text)).is_some(), "{text}");
+        }
+    }
+
+    #[test]
+    fn easystack_options_meet_the_same_list() {
+        let p = policy(Some(&["--rebuild", "--from-pr"]), None);
+        let ok = crate::easystack::parse(
+            "easyconfigs:\n  - Foo-1.0.eb:\n      options:\n        rebuild: true\n        from-pr: 123\n  - Bar-2.0.eb\n",
+        )
+        .unwrap();
+        assert_eq!(ok[0].args, ["--from-pr=123", "--rebuild"]);
+        for l in &ok {
+            assert_eq!(line_refusal(&p, l), None, "{}", l.raw);
+        }
+        let bad = crate::easystack::parse(
+            "easyconfigs:\n  - Foo-1.0.eb:\n      options:\n        hooks: /tmp/h.py\n        rebuild: true\n",
+        )
+        .unwrap();
+        assert_eq!(
+            line_refusal(&p, &bad[0]).as_deref(),
+            Some("build list line `Foo-1.0.eb --hooks=/tmp/h.py --rebuild`: option `--hooks` is not in list.allowed_options")
+        );
+        let disabled = crate::easystack::parse(
+            "easyconfigs:\n  - Foo-1.0.eb:\n      options:\n        rebuild: false\n",
+        )
+        .unwrap();
+        let why = line_refusal(&p, &disabled[0]).unwrap();
+        assert!(
+            why.ends_with("option `--disable-rebuild` is not in list.allowed_options"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn an_easyconfig_is_a_file_name_or_a_path_under_a_tree() {
+        let p = policy(None, Some(&["/opt/site/easyconfigs", "/srv/repo/"]));
+        for text in [
+            "Foo-1.0.eb",
+            "/opt/site/easyconfigs/f/Foo/Foo-1.0.eb",
+            "/srv/repo/Foo-1.0.eb",
+            // The options of the line are not this key's business.
+            "Foo-1.0.eb --hooks=x",
+        ] {
+            assert_eq!(line_refusal(&p, &line(text)), None, "{text}");
+        }
+        for text in [
+            "/tmp/Foo-1.0.eb",
+            "/opt/site/easyconfigs-other/Foo-1.0.eb",
+            "/opt/site/easyconfigs/../../../tmp/Foo-1.0.eb",
+            "sub/Foo-1.0.eb",
+            "./Foo-1.0.eb",
+            "../Foo-1.0.eb",
+            "..",
+            "-Foo-1.0.eb",
+        ] {
+            let why = line_refusal(&p, &line(text)).unwrap_or_else(|| panic!("{text} passed"));
+            assert!(
+                why.ends_with("is neither a file name nor a path under list.easyconfig_trees"),
+                "{text}: {why}"
+            );
+        }
+        let names = policy(None, Some(&[]));
+        assert_eq!(line_refusal(&names, &line("Foo-1.0.eb")), None);
+        assert!(line_refusal(&names, &line("/opt/site/easyconfigs/Foo-1.0.eb")).is_some());
+    }
+
+    fn site_text(list_table: &str) -> String {
+        format!(
+            r#"
+schema_version = 1
+kind = "site"
+[site]
+name = "example"
+[scheduler]
+kind = "local"
+[[targets]]
+name = "zen4"
+default = true
+[targets.select]
+option = "--only"
+value = "zen4"
+strip = true
+[filesystems]
+scratch = "/tmp/scratch"
+tmp = "/tmp/scratch/tmp"
+build_path = "/tmp/scratch/build"
+install_root = "/tmp/site"
+log_root = "/tmp/logs"
+[logs]
+keep_failed = true
+{list_table}"#
+        )
+    }
+
+    fn plan(list_table: &str, list: &str) -> Result<super::Plan, crate::exit::Fail> {
+        let site = site::parse(&site_text(list_table)).unwrap();
+        let target = site.target("zen4").unwrap();
+        let scope = Scope {
+            site: &site,
+            site_file: None,
+            target,
+            build_type: Some("production"),
+            run_id: "r".into(),
+            log_stamp: "20261117_140000".into(),
+        };
+        let planner = Planner::new(scope, "zen4.list".into());
+        let lines = util::parse_list(list).unwrap();
+        build_plan(&planner, &lines, None)
+    }
+
+    fn build_argv(plan: &super::Plan) -> Vec<Vec<String>> {
+        plan.phases
+            .iter()
+            .filter(|ph| ph.name == "build")
+            .flat_map(|ph| &ph.commands)
+            .filter(|c| c.name.starts_with("build:"))
+            .map(|c| c.argv.clone())
+            .collect()
+    }
+
+    const LIST: &str =
+        "Foo-1.0.eb --rebuild --hooks=/tmp/h.py --only=zen4\n/tmp/Bar-2.0.eb --robot /tmp\n";
+
+    #[test]
+    fn without_the_table_a_plan_passes_every_word_to_eb() {
+        let plan = plan("", LIST).unwrap();
+        let argv = build_argv(&plan);
+        assert_eq!(argv.len(), 2);
+        assert!(
+            argv[0].ends_with(&[
+                "eb".to_string(),
+                "Foo-1.0.eb".into(),
+                "--rebuild".into(),
+                "--hooks=/tmp/h.py".into(),
+                "--tmp-logdir=/tmp/logs/20261117_140000/zen4/easybuild-logs/Foo-1.0".into(),
+            ]),
+            "{:?}",
+            argv[0]
+        );
+        assert!(
+            argv[1][..argv[1].len() - 1].ends_with(&[
+                "eb".to_string(),
+                "/tmp/Bar-2.0.eb".into(),
+                "--robot".into(),
+                "/tmp".into(),
+            ]),
+            "{:?}",
+            argv[1]
+        );
+    }
+
+    #[test]
+    fn a_plan_refuses_the_first_line_the_table_does_not_accept() {
+        let err = plan("[list]\nallowed_options = [\"--rebuild\"]\n", LIST).unwrap_err();
+        assert_eq!(err.code, crate::exit::REFUSED, "{}", err.msg);
+        assert_eq!(
+            err.msg,
+            "build list line `Foo-1.0.eb --rebuild --hooks=/tmp/h.py`: option `--hooks` is not in list.allowed_options"
+        );
+        let err = plan(
+            "[list]\neasyconfig_trees = [\"/opt/site/easyconfigs\"]\n",
+            LIST,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, crate::exit::REFUSED, "{}", err.msg);
+        assert!(
+            err.msg
+                .contains("easyconfig `/tmp/Bar-2.0.eb` is neither a file name"),
+            "{}",
+            err.msg
+        );
+    }
+
+    #[test]
+    fn what_the_pipeline_adds_or_strips_is_not_checked() {
+        // `--only` is the stripped selector and `--tmp-logdir` comes from
+        // `logs.keep_failed`: neither is in the list, and both lines plan.
+        let plan = plan(
+            "[list]\nallowed_options = [\"--rebuild\"]\neasyconfig_trees = []\n",
+            "Foo-1.0.eb --rebuild --only=zen4\nBar-2.0.eb --only zen4\n",
+        )
+        .unwrap();
+        let argv = build_argv(&plan);
+        assert_eq!(argv.len(), 2);
+        assert!(
+            argv[0].iter().any(|a| a.starts_with("--tmp-logdir=")),
+            "{:?}",
+            argv[0]
+        );
+        assert!(
+            !argv.iter().flatten().any(|a| a.contains("--only")),
+            "{argv:?}"
+        );
+    }
+
+    #[test]
+    fn a_command_is_not_built_for_a_refused_line() {
+        let site = site::parse(&site_text("[list]\nallowed_options = []\n")).unwrap();
+        let target = site.target("zen4").unwrap();
+        let scope = Scope {
+            site: &site,
+            site_file: None,
+            target,
+            build_type: Some("production"),
+            run_id: "r".into(),
+            log_stamp: "20261117_140000".into(),
+        };
+        let planner = Planner::new(scope, "zen4.list".into());
+        let bad = line("Foo-1.0.eb --hooks=x");
+        for err in [
+            planner.build_cmd(Role::Build, &bad, "Foo-1.0").unwrap_err(),
+            planner
+                .prefetch_cmd(&bad, "Foo-1.0", Role::Build)
+                .unwrap_err(),
+        ] {
+            assert_eq!(err.code, crate::exit::REFUSED, "{}", err.msg);
+            assert!(err.msg.contains("option `--hooks`"), "{}", err.msg);
+        }
+        assert!(planner
+            .build_cmd(Role::Build, &line("Foo-1.0.eb"), "Foo-1.0")
+            .is_ok());
     }
 }
 

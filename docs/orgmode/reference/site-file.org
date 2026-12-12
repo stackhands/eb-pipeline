@@ -90,6 +90,7 @@ So every job that a run or =watch= starts needs the directory, whatever its phas
 | =phase_defaults= | table          | none     | The launch arguments of each phase role.                                        |
 | =targets=        | array of table | required | The node types to build for; at least one.                                      |
 | =filesystems=    | table          | required | The paths.                                                                      |
+| =list=           | table          | none     | What a build list line may carry; absent, a line is passed to =eb= as written.  |
 | =admission=      | table          | none     | Admission of each build unit under an inode quota, with =eb-stack stack admit=. |
 | =shards=         | table          | none     | Splitting a list into shards, with =eb-stack stack shard=.                      |
 | =resume=         | table          | none     | Recording an input identity and resuming a run from a prior result.             |
@@ -282,6 +283,48 @@ With =exclude_option=, a line is planned for a target when =option= names it (or
 | =read_only_installdir=       | boolean         | =false=            | =true= exports =EASYBUILD_READ_ONLY_INSTALLDIR=.                                                                                                                                             |
 | =read_only_installdir_value= | string          | =1=                | The value of =EASYBUILD_READ_ONLY_INSTALLDIR=.                                                                                                                                               |
 | =configs_repo=               | string          | none               | Exported as =EB_PIPELINE_CONFIGS_REPO=; EasyBuild refuses an =EASYBUILD_= variable that is not one of its options.                                                                                                                                                                |
+
+** =[list]=
+
+Every word of a build list line after the easyconfig, and every =options= key of an easystack entry, is an argument of that line's =eb= command, and so is the easyconfig itself.
+A list that people other than the site's administrators write can therefore name a hooks file, an install path or an easyconfig anywhere on the host.
+This table limits a line to what it lists.
+Absent, or without a key, nothing is limited.
+
+| Key                | Type            | Default | Meaning |
+|--------------------+-----------------+---------+---------|
+| =allowed_options=  | array of string | none    | The options a line may carry, each with its leading dashes, such as =["--rebuild", "-f", "--force"]=. An empty array allows none. Absent, a line may carry any. |
+| =easyconfig_trees= | array of string | none    | The absolute directories an easyconfig given as a path must be under. A file name without a directory is always accepted. An empty array accepts file names only. Absent, any path is accepted. |
+
+#+begin_src toml
+[list]
+allowed_options = ["--rebuild", "-f", "--force"]
+easyconfig_trees = ["/opt/site/easyconfigs"]
+#+end_src
+
+=plan= and =run= check every line they plan for the target, before any phase starts, and exit 78 at the first one that the table refuses.
+The message names the line and what it carries, such as =build list line `Foo-1.0.eb --hooks=/tmp/h.py`: option `--hooks` is not in list.allowed_options=.
+Nothing is dropped from a line to make it pass.
+A line that =stack shard= wrote is checked again before its =eb --fetch= and its build command are made.
+
+With =allowed_options=:
+
+- A word matches as =NAME= or =NAME=VALUE=, where =NAME= is exactly one of the listed names.
+  EasyBuild completes a prefix of an option that is not ambiguous, so =--hook= reaches =--hooks=; here a prefix is a different name, and is refused unless it is listed itself.
+- A one-letter option such as =-f= matches only as written, without a value.
+- A word after the easyconfig that does not begin with =-= is refused.
+  After an option that takes no value, EasyBuild reads such a word as another easyconfig, so the value of an option is written =NAME=VALUE=, never =NAME VALUE=.
+  A second word that begins with =-= is an option of its own, and its name has to be listed.
+- =--=, and a line whose first word begins with =-=, are refused.
+- Listing a name allows every value of it: with =--robot= listed, a line can give any directory.
+- An easystack entry is checked as the line it becomes: =rebuild: true= is =--rebuild=, =rebuild: false= is =--disable-rebuild=, and =from-pr: 123= is =--from-pr=123=.
+
+With =easyconfig_trees=, a path is accepted when it is absolute, has no =..=, and begins with one of the directories.
+The text is compared: a symbolic link under a tree is not resolved.
+
+What the pipeline adds to the command is not checked: =--fetch= and =--robot= of the prefetch, =sources.extra_args=, =--tmp-logdir= of =logs.keep_failed=, and =--hooks= of =modules.eessi.hooks_chain=.
+A =[targets.select]= option that =strip= removes is not checked either; one that stays on the line has to be listed.
+=check= refuses a name in =allowed_options= that is not an option with its leading dashes and without a value, a tree that is not an absolute path without =..=, and a =[targets.select]= option that stays on the line and is not listed.
 
 ** =[admission]=
 
