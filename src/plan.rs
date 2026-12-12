@@ -933,6 +933,22 @@ impl<'a> Planner<'a> {
             || std::path::Path::new(&base).is_file()
     }
 
+    /// Why a line whose command exited 0 is not built: `list.require_module`
+    /// is set and the module file [`Planner::installed`] looks for is not
+    /// there. An easyconfig whose file name gives no `Name/version` has no
+    /// such file, and is not built either.
+    pub fn missing_module(&self, line: &ListLine) -> Option<String> {
+        let required = self.site().list.as_ref().is_some_and(|l| l.require_module);
+        if !required || self.installed(line) {
+            return None;
+        }
+        let rel = module_rel(&line.easyconfig).unwrap_or_else(|| "<Name>/<version>".into());
+        Some(format!(
+            "exited 0 and left no module file {}/all/{rel}[.lua], which list.require_module asks for",
+            self.scope.modules_root()
+        ))
+    }
+
     /// Staged rebuild applies when it is enabled for the target, the line
     /// carries a whole rebuild option, and the module is already installed.
     pub fn is_staged(&self, line: &ListLine) -> bool {
@@ -1979,6 +1995,7 @@ mod list_policy_tests {
         ListPolicy {
             allowed_options: options.map(owned),
             easyconfig_trees: trees.map(owned),
+            require_module: false,
         }
     }
 
@@ -2293,6 +2310,46 @@ keep_failed = true
             !argv.iter().flatten().any(|a| a.contains("--only")),
             "{argv:?}"
         );
+    }
+
+    #[test]
+    fn a_required_module_is_looked_for_where_a_staged_rebuild_looks() {
+        let root = tempfile::tempdir().unwrap();
+        let text =
+            |table: &str| site_text(table).replace("/tmp/site", &root.path().display().to_string());
+        let foo = line("Foo-1.0.eb --rebuild");
+        let missing = |table: &str, l: &ListLine| {
+            let site = site::parse(&text(table)).unwrap();
+            let scope = Scope {
+                site: &site,
+                site_file: None,
+                target: site.target("zen4").unwrap(),
+                build_type: Some("production"),
+                run_id: "r".into(),
+                log_stamp: "20261117_140000".into(),
+            };
+            Planner::new(scope, "zen4.list".into()).missing_module(l)
+        };
+        // Absent, or false, nothing is asked of a line that exited 0.
+        assert_eq!(missing("", &foo), None);
+        assert_eq!(missing("[list]\nrequire_module = false\n", &foo), None);
+
+        let on = "[list]\nrequire_module = true\n";
+        assert_eq!(
+            missing(on, &foo),
+            Some(format!(
+                "exited 0 and left no module file {}/modules/all/Foo/1.0[.lua], which list.require_module asks for",
+                root.path().display()
+            ))
+        );
+        // A name without a version has no module file to find.
+        assert!(missing(on, &line("Foo.eb")).is_some());
+
+        let dir = root.path().join("modules/all/Foo");
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::util::write_atomic(&dir.join("1.0.lua"), b"-- module\n").unwrap();
+        assert_eq!(missing(on, &foo), None);
+        assert!(missing(on, &line("Bar-2.0.eb")).is_some());
     }
 
     #[test]

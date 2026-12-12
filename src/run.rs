@@ -1856,6 +1856,18 @@ pub fn run(planner: &Planner, lines: &[ListLine], opts: &Options<'_>) -> RunResu
                         }
                     }
                 }
+            } else if let Some(missing) = p.missing_module(l) {
+                // The exit code alone does not show that the line installed
+                // anything: an option of the line can stop `eb` early.
+                lr.status = "failed".into();
+                log(
+                    "ERROR",
+                    "build",
+                    &target,
+                    &format!("{s}: failed: {missing}"),
+                );
+                lr.note = Some(missing);
+                st.failed = true;
             } else {
                 if site.resume_on().is_some() {
                     lr.outputs = p.declared_outputs(l);

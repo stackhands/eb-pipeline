@@ -36,6 +36,7 @@ An error that ends a command is written to stderr as =ERROR [main] -: MESSAGE=.
 *** 1
 
 - =run=: the =eb= or =eb-staged-rebuild run= command of a line exited with a status that is not 0 and does not mean refused or pending; the line is =failed=.
+- =run=: =list.require_module= is =true= and the command of a line exited 0 without leaving the line's module file; the line is =failed=.
 - =run=: the source prefetch of a line failed; the line is =failed= and is not built.
 - =run=: =eb-stack stack shard= exited with a status other than 0, 2 and =shards.planner_exit_unsharded=, or its plan could not be read; the run ends.
 - =run=: =eb-stack stack order= exited with a status other than 0 and 2, printed no single =incomplete== count, or the hash file could not be read; the run ends before a build.

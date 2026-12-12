@@ -295,6 +295,7 @@ Absent, or without a key, nothing is limited.
 |--------------------+-----------------+---------+---------|
 | =allowed_options=  | array of string | none    | The options a line may carry, each with its leading dashes, such as =["--rebuild", "-f", "--force"]=. An empty array allows none. Absent, a line may carry any. |
 | =easyconfig_trees= | array of string | none    | The absolute directories an easyconfig given as a path must be under. A file name without a directory is always accepted. An empty array accepts file names only. Absent, any path is accepted. |
+| =require_module=   | boolean         | =false= | =true= counts a line whose command exited 0 as built only when its module file is there afterwards. |
 
 #+begin_src toml
 [list]
@@ -325,6 +326,13 @@ The text is compared: a symbolic link under a tree is not resolved.
 What the pipeline adds to the command is not checked: =--fetch= and =--robot= of the prefetch, =sources.extra_args=, =--tmp-logdir= of =logs.keep_failed=, and =--hooks= of =modules.eessi.hooks_chain=.
 A =[targets.select]= option that =strip= removes is not checked either; one that stays on the line has to be listed.
 =check= refuses a name in =allowed_options= that is not an option with its leading dashes and without a value, a tree that is not an absolute path without =..=, and a =[targets.select]= option that stays on the line and is not listed.
+
+With =require_module=, =run= looks, after each line whose =eb= or =eb-staged-rebuild run= command exited 0, for the module file that a staged rebuild looks for: =MODULES_ROOT/all/NAME/VERSION.lua=, or that name without =.lua=, with =NAME= and =VERSION= taken from the file name of the easyconfig.
+When neither is there the line is =failed=, with =exit_code= 0 and the note =exited 0 and left no module file PATH[.lua], which list.require_module asks for=, and the run exits 1.
+EasyBuild exits 0 without installing anything after =--dry-run=, =--stop=, =--fetch= and the like, and the exit code is all that a run otherwise goes by.
+No option of a line is exempt: a list that needs such lines keeps the key off.
+The key needs easyconfig file names of the form =Name-version.eb= and a module naming scheme that writes that file under the target's =modules_root=; a line that fits neither fails.
+=run --dry-run= starts no command and checks nothing.
 
 ** =[admission]=
 

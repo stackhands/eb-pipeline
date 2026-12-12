@@ -346,6 +346,9 @@ doc_struct! {
             "The options a build list line, or the `options` of an easystack entry, may carry, each with its leading dashes: `[\"--rebuild\", \"-f\", \"--force\"]`. A word matches as `NAME` or `NAME=VALUE` with exactly a listed `NAME`; an abbreviation that EasyBuild would complete is a different name. A line with any other option, with `--`, or with a second word that is not an option, is refused with exit 78 before any command starts, so a value is written `NAME=VALUE`. An empty array allows no option. The options that the pipeline adds, a `targets.select` option that `strip` removes, and `sources.extra_args` are not checked. Absent, every word of a line reaches `eb`."),
         easyconfig_trees: Option<Vec<String>> => ("array of string", "none", false,
             "When set, the easyconfig of a line is a file name without a directory, which EasyBuild finds on its robot path, or an absolute path without `..` under one of these absolute directories, compared as text. Any other is refused with exit 78 before any command starts. An empty array allows file names only. Absent, any path is accepted."),
+        #[serde(default)]
+        require_module: bool => ("boolean", "false", false,
+            "Set true to count a line whose command exited 0 as built only when its module file is there afterwards: `<modules_root>/all/<Name>/<version>.lua`, or that name without `.lua`, the file a staged rebuild looks for. Without it the line is `failed`, with exit code 0 and a note, as after `--dry-run`, `--stop` or `--fetch` on the line. A dry run checks nothing. Needs easyconfig file names of the form `Name-version.eb` and a module naming scheme that writes that file."),
     }
 }
 
