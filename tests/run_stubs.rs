@@ -3542,3 +3542,90 @@ fn a_licence_apply_that_fails_fails_its_line() {
     assert_eq!(lines[1]["status"], "success");
     assert!(o.stderr.contains("licences.apply exited 3"), "{}", o.stderr);
 }
+
+#[test]
+fn a_line_outside_the_list_policy_refuses_the_run_before_any_command() {
+    let env = setup("[list]\nallowed_options = [\"--rebuild\"]\neasyconfig_trees = []\n");
+    let o = go(
+        &env,
+        "Foo-1.0-foss-2025a.eb --rebuild\nBar-2.0-foss-2025a.eb --hooks=/tmp/h.py\n",
+        &[],
+    );
+    assert_eq!(o.code, 78, "{}", o.stderr);
+    assert!(
+        o.stderr.contains(
+            "build list line `Bar-2.0-foss-2025a.eb --hooks=/tmp/h.py`: option `--hooks` is not in list.allowed_options"
+        ),
+        "{}",
+        o.stderr
+    );
+    assert!(calls(&env, "eb.calls").is_empty(), "no line was built");
+    let r = o.result.unwrap();
+    assert_eq!(r["exit_code"], 78);
+
+    let o = go(&env, "/tmp/Foo-1.0-foss-2025a.eb\n", &[]);
+    assert_eq!(o.code, 78, "{}", o.stderr);
+    assert!(
+        o.stderr
+            .contains("easyconfig `/tmp/Foo-1.0-foss-2025a.eb` is neither a file name nor a path under list.easyconfig_trees"),
+        "{}",
+        o.stderr
+    );
+    assert!(calls(&env, "eb.calls").is_empty());
+
+    let o = go(&env, "Foo-1.0-foss-2025a.eb --rebuild\n", &[]);
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    assert_eq!(calls(&env, "eb.calls").len(), 1);
+}
+
+#[test]
+fn without_the_list_table_a_line_reaches_eb_as_written() {
+    let env = setup("");
+    let o = go(
+        &env,
+        "Foo-1.0-foss-2025a.eb --hooks=/tmp/h.py --robot /tmp\n",
+        &[],
+    );
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    let eb = calls(&env, "eb.calls");
+    assert_eq!(eb.len(), 1);
+    assert!(
+        eb[0].starts_with("Foo-1.0-foss-2025a.eb --hooks=/tmp/h.py --robot /tmp"),
+        "{}",
+        eb[0]
+    );
+    assert_eq!(o.result.unwrap()["lines"][0]["status"], "success");
+}
+
+#[test]
+fn a_required_module_that_an_exit_0_left_missing_fails_the_line() {
+    let env = setup("[list]\nrequire_module = true\n");
+    let o = go(&env, "Foo-1.0-foss-2025a.eb\n", &[]);
+    assert_eq!(o.code, 1, "{}", o.stderr);
+    let r = o.result.unwrap();
+    let lines = r["lines"].as_array().unwrap();
+    assert_eq!(lines[0]["status"], "failed");
+    assert_eq!(lines[0]["exit_code"], 0, "the command itself exited 0");
+    let note = lines[0]["note"].as_str().unwrap();
+    assert!(
+        note.contains("left no module file")
+            && note.contains("install/modules/all/Foo/1.0-foss-2025a[.lua]")
+            && note.contains("list.require_module"),
+        "{note}"
+    );
+    assert!(
+        o.stderr.contains(
+            "ERROR [build] cpu: Foo-1.0-foss-2025a: failed: exited 0 and left no module file"
+        ),
+        "{}",
+        o.stderr
+    );
+
+    let o = go(
+        &env,
+        "Foo-1.0-foss-2025a.eb\n",
+        &[("STUB_EB_INSTALLS", "Foo/1.0-foss-2025a.lua")],
+    );
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    assert_eq!(o.result.unwrap()["lines"][0]["status"], "success");
+}

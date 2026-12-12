@@ -46,6 +46,22 @@ macro_rules! doc_struct {
     };
 }
 
+/// `site.env_overrides`: which `EB_PIPELINE__*` variables may set a value
+/// over the site file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum EnvOverrides {
+    /// `"all"`, every key, or `"none"`.
+    Mode(String),
+    /// The keys a variable may set, each as a dotted path such as
+    /// `filesystems.scratch`.
+    Keys(Vec<String>),
+}
+
+fn d_env_overrides() -> EnvOverrides {
+    EnvOverrides::Mode("all".into())
+}
+
 fn yes() -> bool {
     true
 }
@@ -152,6 +168,9 @@ doc_struct! {
             "Default unix group of installs; exported as EB_PIPELINE_DEFAULT_GROUP."),
         stack_generation: Option<String> => ("string", "none", false,
             "Label of the software generation; not interpreted."),
+        #[serde(default = "d_env_overrides")]
+        env_overrides: EnvOverrides => ("string or array of string", "all", false,
+            "Which `EB_PIPELINE__SECTION__KEY` variables may set a value over this file: `all`, `none`, or an array of the keys that may be set, each a dotted path such as `filesystems.scratch`. It is read from the file, and no variable sets it. A variable that it does not allow is not ignored: every command that reads the site file exits 2 and names it."),
         tools: Option<Tools> => ("table", "all tools looked up on PATH, no minimum version", false,
             "Tool binaries and minimum versions, `[site.tools.<tool>]`."),
     }
@@ -318,7 +337,7 @@ doc_struct! {
         build_path: String => ("string", "", true,
             "EASYBUILD_BUILDPATH. `{target}` expands to the target name, which gives each target a build directory of its own, and `{job_dir}` stands for `job_dir`, which gives each job one; no other placeholder is allowed."),
         job_dir: Option<String> => ("string", "none", false,
-            "A directory that each Slurm job has to itself on its node, such as the node-local mount a prolog makes: `{job}` is the job id, which it must hold, and `{user}` the job's user. Each command resolves `{job_dir}` in `build_path` and `tmp` inside its job, from SLURM_JOB_ID and SLURM_JOB_USER, else `id -un`, and exits 1 before it starts when the job has no such directory it can write to. Needs `scheduler.kind = \"slurm\"`."),
+            "A directory that each Slurm job has to itself on its node, such as the node-local mount a prolog makes: `{job}` is the job id, which it must hold, and `{user}` the job's user. Each command resolves `{job_dir}` in `build_path` and `tmp` inside its job, from SLURM_JOB_ID and SLURM_JOB_USER, else `id -un`, and exits 1 before it starts when the job has no such directory that its user owns and can write to, or when the name is a symbolic link. Needs `scheduler.kind = \"slurm\"`."),
         #[serde(default)]
         source_paths: Vec<String> => ("array of string", "[]", false,
             "EASYBUILD_SOURCEPATH and EASYBUILD_SOURCEPATH_DATA entries, joined with `:`. EasyBuild looks for a source in every entry and downloads a missing one into the first; `{target}` expands to the target name, so `{target}` in the first entry gives each target a download directory of its own. A data file uses that same directory. No other placeholder is allowed."),
@@ -336,6 +355,19 @@ doc_struct! {
         read_only_installdir_value: String => ("string", "1", false,
             "Value exported as EASYBUILD_READ_ONLY_INSTALLDIR when `read_only_installdir` is set."),
         configs_repo: Option<String> => ("string", "none", false, "Exported as EB_PIPELINE_CONFIGS_REPO; EasyBuild refuses an EASYBUILD_ variable that is not one of its options."),
+    }
+}
+
+doc_struct! {
+    /// What a build list line may carry.
+    ListPolicy {
+        allowed_options: Option<Vec<String>> => ("array of string", "none", false,
+            "The options a build list line, or the `options` of an easystack entry, may carry, each with its leading dashes: `[\"--rebuild\", \"-f\", \"--force\"]`. A word matches as `NAME` or `NAME=VALUE` with exactly a listed `NAME`; an abbreviation that EasyBuild would complete is a different name. A line with any other option, with `--`, or with a second word that is not an option, is refused with exit 78 before any command starts, so a value is written `NAME=VALUE`. An empty array allows no option. The options that the pipeline adds, a `targets.select` option that `strip` removes, and `sources.extra_args` are not checked. Absent, every word of a line reaches `eb`."),
+        easyconfig_trees: Option<Vec<String>> => ("array of string", "none", false,
+            "When set, the easyconfig of a line is a file name without a directory, which EasyBuild finds on its robot path, or an absolute path without `..` under one of these absolute directories, compared as text. Any other is refused with exit 78 before any command starts. An empty array allows file names only. Absent, any path is accepted."),
+        #[serde(default)]
+        require_module: bool => ("boolean", "false", false,
+            "Set true to count a line whose command exited 0 as built only when its module file is there afterwards: `<modules_root>/all/<Name>/<version>.lua`, or that name without `.lua`, the file a staged rebuild looks for. Without it the line is `failed`, with exit code 0 and a note, as after `--dry-run`, `--stop` or `--fetch` on the line. A dry run checks nothing. Needs easyconfig file names of the form `Name-version.eb` and a module naming scheme that writes that file."),
     }
 }
 
@@ -813,6 +845,8 @@ doc_struct! {
         phase_defaults: Option<PhaseArgs> => ("table", "none", false, "Launch arguments per phase role."),
         targets: Vec<Target> => ("array of table", "", true, "Node types; at least one."),
         filesystems: Filesystems => ("table", "", true, "Paths."),
+        list: Option<ListPolicy> => ("table", "none", false,
+            "What a build list line may carry; absent, a line is passed to `eb` as written."),
         admission: Option<Admission> => ("table", "none", false, "Inode admission."),
         shards: Option<Shards> => ("table", "none", false, "Shard planning."),
         resume: Option<Resume> => ("table", "none", false,
@@ -853,6 +887,7 @@ pub const SECTIONS: &[(&str, &[FieldDoc])] = &[
     ("targets[].cpu_hardware", Hardware::FIELDS),
     ("targets[].build_types.<name>", BuildTypeOverride::FIELDS),
     ("filesystems", Filesystems::FIELDS),
+    ("list", ListPolicy::FIELDS),
     ("admission", Admission::FIELDS),
     ("shards", Shards::FIELDS),
     ("resume", Resume::FIELDS),
@@ -968,6 +1003,7 @@ mod tests {
             Hardware,
             BuildTypeOverride,
             Filesystems,
+            ListPolicy,
             Admission,
             Shards,
             Resume,
@@ -1016,6 +1052,7 @@ mod tests {
         }
         for k in [
             "modules",
+            "list",
             "admission",
             "shards",
             "sources",
