@@ -176,15 +176,10 @@ pub fn verify(req: &Request<'_>, stored: &InputAttestation) -> Result<(), Fail> 
         ));
     }
     verify_inclusion_proof(&stored.proof)?;
-    let scratch = std::env::temp_dir().join(format!(
-        "eb-pipeline-proof-{}-{}",
-        std::process::id(),
-        nanos()
-    ));
-    fs::create_dir_all(&scratch).map_err(|e| {
+    let scratch = util::private_temp_dir("eb-pipeline-proof").map_err(|e| {
         Fail::new(
             exit::FAILED,
-            format!("cannot create {}: {e}", scratch.display()),
+            format!("cannot create a directory for the proof: {e}"),
         )
     })?;
     let _remove = RemoveDir(scratch.clone());
@@ -414,12 +409,16 @@ fn resolved_easyconfigs(req: &Request<'_>) -> Result<Vec<PathBuf>, Fail> {
             "[attest] the build list names no package for stack order --root",
         ));
     }
-    let order = std::env::temp_dir().join(format!(
-        "eb-pipeline-order-{}-{}.txt",
-        std::process::id(),
-        nanos()
-    ));
-    let _remove = RemoveFile(order.clone());
+    // `stack order` writes the file itself, so it goes in a directory that
+    // no other account can put a name in.
+    let scratch = util::private_temp_dir("eb-pipeline-order").map_err(|e| {
+        Fail::new(
+            exit::FAILED,
+            format!("cannot create a directory for the stack order: {e}"),
+        )
+    })?;
+    let _remove = RemoveDir(scratch.clone());
+    let order = scratch.join("order.txt");
     let bin = Tool::EbStack.bin(req.site);
     let mut args = vec![
         "stack".to_string(),
@@ -998,13 +997,6 @@ fn sha256_hex(bytes: &[u8]) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn nanos() -> u128 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0)
-}
-
 fn argv(bin: &str, args: &[&str]) -> Vec<String> {
     std::iter::once(bin.to_string())
         .chain(args.iter().map(|s| (*s).to_string()))
@@ -1052,13 +1044,6 @@ fn stderr_text(bytes: &[u8]) -> String {
         "no message".into()
     } else {
         trimmed.to_string()
-    }
-}
-
-struct RemoveFile(PathBuf);
-impl Drop for RemoveFile {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
     }
 }
 

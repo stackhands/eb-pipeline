@@ -1,0 +1,1 @@
+The job directory wrapper of `filesystems.job_dir` refuses a directory that is a symbolic link or that another user owns, and its message then ends `: it is a symbolic link` or `: another user owns it`. A directory that the job can write to is not enough: whoever made it decides where the build is written.

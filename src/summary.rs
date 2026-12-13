@@ -10,6 +10,7 @@ use crate::util;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 /// The version of the format of `summary.json`.
@@ -304,6 +305,7 @@ pub fn record(site: &str, entry: TargetSummary, run_dir: &Path) -> Result<Summar
         .create(true)
         .truncate(false)
         .write(true)
+        .custom_flags(libc::O_NOFOLLOW)
         .open(&lock_path)
         .map_err(|e| shown(&lock_path, e))?;
     #[cfg(test)]
@@ -916,6 +918,20 @@ mod tests {
         assert_eq!(written.targets.len(), 1);
         assert!(run_dir.join(JSON).is_file());
         assert!(run_dir.join(HTML).is_file());
+    }
+
+    #[test]
+    fn record_refuses_a_lock_that_is_a_symbolic_link() {
+        let d = tempfile::tempdir().unwrap();
+        let victim = d.path().join("victim.txt");
+        crate::util::write_atomic(&victim, b"sentinel\n").unwrap();
+        std::os::unix::fs::symlink(&victim, d.path().join(LOCK)).unwrap();
+
+        let err = record("t", target("cpu", exit::FAILED), d.path()).unwrap_err();
+
+        assert!(err.contains(LOCK), "{err}");
+        assert!(!d.path().join(JSON).exists());
+        assert_eq!(std::fs::read_to_string(victim).unwrap(), "sentinel\n");
     }
 
     #[test]

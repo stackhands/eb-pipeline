@@ -13,6 +13,7 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs::File;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -266,10 +267,13 @@ fn exec(
             )
         })?;
     }
+    // A log that is a symbolic link is refused: the open would truncate
+    // whatever the link names.
     let out = std::fs::OpenOptions::new()
         .create(true)
         .truncate(true)
         .write(true)
+        .custom_flags(libc::O_NOFOLLOW)
         .open(log)
         .map_err(|e| {
             Fail::new(
@@ -430,6 +434,7 @@ fn admission_lock(path: &Path, posix: bool) -> std::io::Result<File> {
         .truncate(false)
         .read(true)
         .write(true)
+        .custom_flags(libc::O_NOFOLLOW)
         .open(path)?;
     let fd = f.as_raw_fd();
     // SAFETY: `fd` is open for the whole call, and a zeroed `libc::flock` is
@@ -479,6 +484,7 @@ fn hold_rotate_lock(st: &mut State, path: &Path) -> Result<Option<File>, i32> {
                 .truncate(false)
                 .read(true)
                 .write(true)
+                .custom_flags(libc::O_NOFOLLOW)
                 .open(path)
         });
     let f = match opened {
@@ -1850,6 +1856,18 @@ pub fn run(planner: &Planner, lines: &[ListLine], opts: &Options<'_>) -> RunResu
                         }
                     }
                 }
+            } else if let Some(missing) = p.missing_module(l) {
+                // The exit code alone does not show that the line installed
+                // anything: an option of the line can stop `eb` early.
+                lr.status = "failed".into();
+                log(
+                    "ERROR",
+                    "build",
+                    &target,
+                    &format!("{s}: failed: {missing}"),
+                );
+                lr.note = Some(missing);
+                st.failed = true;
             } else {
                 if site.resume_on().is_some() {
                     lr.outputs = p.declared_outputs(l);
@@ -2295,7 +2313,43 @@ fn finish(mut st: State, forced: Option<i32>) -> RunResult {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_phase_outcome, capped_wait, doubled_wait};
+    use super::{admission_lock, build_phase_outcome, capped_wait, doubled_wait, exec_logged};
+    use crate::plan::Cmd;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    #[test]
+    fn a_log_that_is_a_symbolic_link_is_refused_and_its_target_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let victim = d.path().join("victim.txt");
+        crate::util::write_atomic(&victim, b"sentinel\n").unwrap();
+        let log = d.path().join("build.log");
+        std::os::unix::fs::symlink(&victim, &log).unwrap();
+        let cmd = Cmd {
+            name: "check".into(),
+            argv: vec!["true".into()],
+            env: BTreeMap::new(),
+            note: None,
+        };
+
+        let err = exec_logged(&cmd, &BTreeMap::new(), &BTreeSet::new(), &log).unwrap_err();
+
+        assert!(err.msg.contains("build.log"), "{}", err.msg);
+        assert_eq!(std::fs::read_to_string(victim).unwrap(), "sentinel\n");
+    }
+
+    #[test]
+    fn an_admission_lock_that_is_a_symbolic_link_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let victim = d.path().join("victim.txt");
+        crate::util::write_atomic(&victim, b"sentinel\n").unwrap();
+        let lock = d.path().join("admit.lock");
+        std::os::unix::fs::symlink(&victim, &lock).unwrap();
+
+        for posix in [false, true] {
+            assert!(admission_lock(&lock, posix).is_err(), "posix {posix}");
+        }
+        assert!(admission_lock(&d.path().join("plain.lock"), false).is_ok());
+    }
 
     #[test]
     fn admission_wait_never_exceeds_the_configured_maximum() {

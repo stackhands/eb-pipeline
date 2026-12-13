@@ -16,7 +16,6 @@ use std::fs;
 use std::num::IntErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const KNOWN_STATUSES: &[&str] = &["failed", "refused", "pending", "skipped", "unreached"];
 /// Sub-classes `stack bot-classify` reports for a failure worth retrying unchanged.
@@ -721,11 +720,11 @@ struct OomHit {
     line: String,
 }
 
-struct TempFile(PathBuf);
+struct TempDir(PathBuf);
 
-impl Drop for TempFile {
+impl Drop for TempDir {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -741,18 +740,17 @@ fn filter_oom(
     if lines.is_empty() {
         return Ok(Vec::new());
     }
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let path = env::temp_dir().join(format!("eb-retry-list-{}-{nanos}.yml", std::process::id()));
-    let temp = TempFile(path);
-    write_easystack(&temp.0, &lines)?;
+    let scratch = TempDir(
+        util::private_temp_dir("eb-retry-list")
+            .map_err(|e| format!("cannot create a directory for the easystack: {e}"))?,
+    );
+    let easystack = scratch.0.join("retry.yml");
+    write_easystack(&easystack, &lines)?;
     let eb_stack_bin = env::var("EB_STACK_BIN").unwrap_or_else(|_| "eb-stack".to_string());
     let mut command = Command::new(&eb_stack_bin);
     command
         .args(["stack", "oom", "--node", node, "--easystack"])
-        .arg(&temp.0);
+        .arg(&easystack);
     for dir in easyconfigs {
         command.arg("--easyconfigs").arg(dir);
     }
@@ -769,7 +767,7 @@ fn filter_oom(
             .code()
             .map_or_else(|| output.status.to_string(), |code| code.to_string());
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let generated = temp.0.to_string_lossy();
+        let generated = easystack.to_string_lossy();
         let source = format!("generated retry easystack from {}", list_source.display());
         let detail = stderr.trim().replace(generated.as_ref(), &source);
         let detail = if detail.is_empty() {

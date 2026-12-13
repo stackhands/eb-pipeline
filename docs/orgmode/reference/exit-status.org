@@ -36,6 +36,7 @@ An error that ends a command is written to stderr as =ERROR [main] -: MESSAGE=.
 *** 1
 
 - =run=: the =eb= or =eb-staged-rebuild run= command of a line exited with a status that is not 0 and does not mean refused or pending; the line is =failed=.
+- =run=: =list.require_module= is =true= and the command of a line exited 0 without leaving the line's module file; the line is =failed=.
 - =run=: the source prefetch of a line failed; the line is =failed= and is not built.
 - =run=: =eb-stack stack shard= exited with a status other than 0, 2 and =shards.planner_exit_unsharded=, or its plan could not be read; the run ends.
 - =run=: =eb-stack stack order= exited with a status other than 0 and 2, printed no single =incomplete== count, or the hash file could not be read; the run ends before a build.
@@ -60,6 +61,7 @@ So does a summary that cannot be sent to the webhook of =[notify]=, as [[file:ru
 
 - The command line has an unknown option, lacks a required one, or gives a value that is not allowed, such as a =--log-stamp= that is not a date and time in Coordinated Universal Time (UTC).
 - The site file cannot be read, is not valid, or is not valid after the =EB_PIPELINE__= variables are applied.
+- An =EB_PIPELINE__= variable is set that =site.env_overrides= of the site file does not allow.
 - The target is not one of the site file's.
 - The list cannot be read, holds no line, or has a quote that is not closed.
 - The list is an easystack that is not YAML, has no =easyconfigs= list, or has an entry that is not an easyconfig name with its =options=, or an option value that a line cannot carry as EasyBuild would write it.
@@ -88,6 +90,8 @@ So does a summary that cannot be sent to the webhook of =[notify]=, as [[file:ru
 - =run=: =admission.quota_cmd= and =admission.reservations= are set, and the variable that =admission.job_id_env= names is unset or not a positive integer without a leading zero.
 - =run=: a variable that =shards.installed_modules_dirs_from_env=, =shards.easyconfigs_from_env= or =shards.build_robot_paths_from_env= names is unset.
 - =run=: a unit has CPU-role commands that the target's route wraps, and the variable =targets.route.receipt_digest_env= names is unset or empty.
+- =plan= or =run=: a line carries an option that =list.allowed_options= does not list, or an easyconfig outside =list.easyconfig_trees=.
+  No line is built.
 - =run=: =eb-stack stack admit= still refused after =admission.attempts= attempts.
   The lines of that unit are =skipped=, with the note =admission refused=, and those of every later unit with =an earlier unit was refused=.
 - =run=: =eb-staged-rebuild run= exited 2 for a line, such as when the lock of its state root was still held after =[rebuild] lock_timeout= seconds; the line is =refused=.

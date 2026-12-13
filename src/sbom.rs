@@ -5,6 +5,7 @@
 use crate::exit::{self, Fail};
 use crate::schema::{Sbom, Site};
 use crate::tools::Tool;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -43,6 +44,7 @@ pub fn store(site: &Site, sbom: &Sbom, run_dir: &Path) -> Result<PathBuf, Fail> 
         .create(true)
         .truncate(true)
         .write(true)
+        .custom_flags(libc::O_NOFOLLOW)
         .open(&log_path)
         .map_err(|e| {
             Fail::new(

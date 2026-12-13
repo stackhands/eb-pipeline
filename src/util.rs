@@ -5,8 +5,9 @@ use std::ffi::{OsStr, OsString};
 use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 /// Open a regular input file without waiting on a special file.
@@ -196,6 +197,49 @@ pub fn refuse_output_alias(
         }
     }
     Ok(())
+}
+
+/// Make a new directory under the temporary directory that only this account
+/// can enter, and return its path: `<prefix>-<pid>-<nanoseconds>-<n>`, mode
+/// 0700.
+///
+/// The directory is made with `mkdir`, never adopted: a name that exists, as
+/// a directory or as a symbolic link to one, is skipped, so that nothing
+/// another account planted there is written through. The caller removes it.
+pub fn private_temp_dir(prefix: &str) -> std::io::Result<PathBuf> {
+    private_dir_in(&std::env::temp_dir(), prefix)
+}
+
+fn private_dir_in(parent: &Path, prefix: &str) -> std::io::Result<PathBuf> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    for _ in 0..32 {
+        let path = parent.join(format!(
+            "{prefix}-{}-{now}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        match create_private_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        format!(
+            "no unused name for a `{prefix}` directory in {}",
+            parent.display()
+        ),
+    ))
+}
+
+/// `mkdir(path, 0700)`: an existing name is an error, whatever it is.
+fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    std::fs::DirBuilder::new().mode(0o700).create(path)
 }
 
 /// Atomically replace a non-symlink `path` through a fully written temporary
@@ -1153,6 +1197,28 @@ mod tests {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::process::ExitStatusExt;
     use std::process::{Command, Stdio};
+
+    #[test]
+    fn a_private_directory_is_new_mode_0700_and_never_an_existing_name() {
+        let parent = tempfile::tempdir().unwrap();
+        let first = private_dir_in(parent.path(), "scratch").unwrap();
+        let second = private_dir_in(parent.path(), "scratch").unwrap();
+        assert_ne!(first, second);
+        for dir in [&first, &second] {
+            let metadata = std::fs::symlink_metadata(dir).unwrap();
+            assert!(metadata.is_dir());
+            assert_eq!(metadata.permissions().mode() & 0o7777, 0o700);
+        }
+
+        let planted = parent.path().join("planted");
+        std::fs::create_dir(&planted).unwrap();
+        let error = create_private_dir(&planted).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        let link = parent.path().join("link");
+        std::os::unix::fs::symlink(&planted, &link).unwrap();
+        let error = create_private_dir(&link).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+    }
 
     struct EnvVarGuard {
         name: &'static str,
