@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   large-file-audit:
-    uses: stackhands/.github/.github/workflows/changed-file-size.yml@main
+    uses: stackhands/.github/.github/workflows/changed-file-size.yml@67046c74a0a91fb464d359cb31b4504865c68561 # main
 
   quality:
     name: fmt, clippy, tests, example lint
