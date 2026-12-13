@@ -4,6 +4,26 @@ All notable changes to this project are documented here.
 
 <!-- towncrier release notes start -->
 
+## 0.9.0 (2026-12-13)
+
+### Features
+
+- `[list] allowed_options` lists the options a build list line or an easystack entry may carry, by exact name, and `[list] easyconfig_trees` the directories an easyconfig given as a path must be under. `plan` and `run` exit 78 at the first line that carries anything else, naming the line and the option, and `check` validates both keys. Without the table every word of a line still reaches `eb`, which lets a list name `--hooks`, `--installpath` or an easyconfig anywhere on the host: a site whose lists are written by people other than its administrators sets both keys.
+- `[list] require_module = true` makes `run` count a line whose command exited 0 as built only when its module file, `<modules_root>/all/<Name>/<version>[.lua]`, is there afterwards. Otherwise the line is `failed` with a note, so a line that carries `--dry-run`, `--stop=fetch` or another option that ends `eb` early does not report success. The default, `false`, goes by the exit code alone.
+- `[site] env_overrides` says which `EB_PIPELINE__SECTION__KEY` variables may set a value over the site file: `"all"`, the default, `"none"`, or an array of dotted keys such as `["filesystems.scratch"]`. It is read from the file before any variable applies, and a variable it does not allow makes every command that reads the site file exit 2 with the variable's name. A site whose build account does not control its own environment sets it, as a variable can otherwise set `modules.shell_init`, a tool's `bin` and the install roots.
+
+### Fixes
+
+- The job directory wrapper of `filesystems.job_dir` refuses a directory that is a symbolic link or that another user owns, and its message then ends `: it is a symbolic link` or `: another user owns it`. A directory that the job can write to is not enough: whoever made it decides where the build is written.
+- `eb-pipeline run` and `eb-pipeline watch` open a command's log, `sbom.log`, the admission lock, the rotation lock, `.summary.lock`, `<target>.lock` and `<target>.watch.lock` with `O_NOFOLLOW`, so a symbolic link planted under one of those names is refused and the file it names is neither created nor truncated.
+- `eb-pipeline run` refuses a `plan.json` of `stack shard` whose `shards[N].name` is not one file name: the name is part of `admission-<name>.N.log`, and one holding `/` or `..` placed that log outside the log directory.
+- `eb-pipeline verify`, the attestation of `plan` and `run`, and `eb-retry-list --node` keep their scratch files in a directory under the temporary directory that they make with mode 0700 and never adopt when the name exists, so another account cannot plant the proof directory, the `stack order` output or the retry easystack ahead of them.
+
+### Miscellaneous
+
+- The `release` workflow refuses a tag whose commit is not on `main`, runs its publish job in the `release` environment, and installs dist from an archive checked against a committed SHA-256 instead of piping the installer script to a shell. `ci.yml` calls the shared large-file workflow at a pinned commit. `RELEASING.md` says what the ancestry check does not cover and which repository settings do.
+
+
 ## 0.8.1 (2026-12-11)
 
 ### Fixes

@@ -1,1 +1,0 @@
-`eb-pipeline run` refuses a `plan.json` of `stack shard` whose `shards[N].name` is not one file name: the name is part of `admission-<name>.N.log`, and one holding `/` or `..` placed that log outside the log directory.
