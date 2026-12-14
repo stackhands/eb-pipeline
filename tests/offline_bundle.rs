@@ -53,10 +53,11 @@ D="${STUB_DIR:?}"
 echo "$*" >> "$D/eb.calls"
 case " $* " in
   *" --fetch "*)
-    mkdir -p "$EASYBUILD_SOURCEPATH/extensions"
-    printf source > "$EASYBUILD_SOURCEPATH/Foo-1.0.tar.gz"
-    printf patch > "$EASYBUILD_SOURCEPATH/Foo-fix.patch"
-    printf extension > "$EASYBUILD_SOURCEPATH/extensions/helper.whl";;
+    first="${EASYBUILD_SOURCEPATH%%:*}"
+    mkdir -p "$first/extensions"
+    printf source > "$first/Foo-1.0.tar.gz"
+    printf patch > "$first/Foo-fix.patch"
+    printf extension > "$first/extensions/helper.whl";;
   *)
     echo "$*" >> "$D/eb.build.calls"
     mkdir -p "$EASYBUILD_INSTALLPATH/modules/all/Foo"

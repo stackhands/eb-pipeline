@@ -267,6 +267,13 @@ pub fn write(root: &Path, scope: &Scope<'_>, assets: &[OfflineAsset]) -> Result<
             if canonical_path.starts_with(&canonical_root) {
                 continue;
             }
+            // The staging directories of fetches hold no source.
+            if canonical_path
+                .strip_prefix(&canonical_source)
+                .is_ok_and(|r| r.starts_with(crate::staging::STAGING_DIR))
+            {
+                continue;
+            }
             let digest = sha256(&path)?;
             let rel = canonical_path
                 .strip_prefix(&canonical_source)

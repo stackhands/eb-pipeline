@@ -24,6 +24,7 @@ pub mod schema;
 pub mod select;
 pub mod site;
 pub mod stack_checks;
+pub mod staging;
 pub mod summary;
 pub mod templates;
 pub mod tools;

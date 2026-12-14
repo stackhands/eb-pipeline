@@ -117,6 +117,14 @@ if [ -n "${STUB_EB_SLEEP:-}" ]; then
   done
   exit 0
 fi
+# STUB_EB_DOWNLOAD: a fetch writes s/<stem>.tar.gz under the first entry of
+# EASYBUILD_SOURCEPATH, as EasyBuild downloads, and records that entry.
+if [ "$kind" = fetch ] && [ -n "${STUB_EB_DOWNLOAD:-}" ]; then
+  first="${EASYBUILD_SOURCEPATH%%:*}"
+  echo "$first" > "$D/fetch.first.$stem"
+  mkdir -p "$first/s"
+  echo downloaded > "$first/s/$stem.tar.gz"
+fi
 case ",${STUB_EB_FAIL:-}," in *",$stem,"*) echo "ERROR: $stem failed"; exit 1;; esac
 # STUB_EB_INSTALLS names the module file a build installs, under
 # install/modules/all; STUB_EB_CODE is the build's exit code.
@@ -435,12 +443,9 @@ fn a_log_root_through_a_link_is_handed_on_by_its_physical_path() {
     );
 }
 
-#[test]
-fn the_sources_phase_drops_empty_files_a_killed_download_left() {
-    // EasyBuild downloads into the final name: a fetch killed while it
-    // downloads leaves an empty file that fails the checksum of every later
-    // fetch. Only the per-target download directory is swept, and only an
-    // empty file that has gone untouched for a while.
+/// `setup` with `[sources]` on and the source paths `src/{target}` and
+/// `shared` under the test directory.
+fn setup_sources() -> Env {
     let env = setup("[sources]\n");
     let root = env.dir.path();
     let text = std::fs::read_to_string(&env.site).unwrap().replace(
@@ -451,34 +456,89 @@ fn the_sources_phase_drops_empty_files_a_killed_download_left() {
         ),
     );
     std::fs::write(&env.site, text).unwrap();
-    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
-    let file = |rel: &str, body: &[u8], aged: bool| {
-        let p = root.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(&p, body).unwrap();
-        if aged {
-            std::fs::File::options()
-                .write(true)
-                .open(&p)
-                .unwrap()
-                .set_modified(old)
-                .unwrap();
-        }
-        p
-    };
-    let killed = file("src/cpu/l/LibTIFF/tiff-4.7.1.tar.gz", b"", true);
-    let fresh = file("src/cpu/f/Foo/foo-1.0.tar.gz", b"", false);
-    let full = file("src/cpu/b/Bar/bar-2.0.tar.gz", b"data", true);
-    let shared = file("shared/l/LibTIFF/tiff-4.7.1.tar.gz", b"", true);
+    env
+}
+
+/// The names under the staging directory of `src/cpu`.
+fn staging_entries(env: &Env) -> Vec<String> {
+    let mut names: Vec<String> =
+        std::fs::read_dir(env.dir.path().join("src/cpu/.eb-pipeline-staging"))
+            .map(|d| {
+                d.flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_fetch_downloads_into_staging_and_only_a_fetch_that_succeeds_moves_its_files() {
+    // EasyBuild writes a download into the final name under the first source
+    // path, so a fetch killed or failed there left a part of the file that
+    // later fetches took for the source. Fetches download into a staging
+    // directory, and only one that exits 0 moves what it downloaded.
+    let env = setup_sources();
+    let root = env.dir.path();
+    let o = go(
+        &env,
+        LIST,
+        &[
+            ("STUB_EB_DOWNLOAD", "1"),
+            ("STUB_EB_FAIL", "Foo-1.0-foss-2025a"),
+        ],
+    );
+    assert_eq!(o.code, 1, "{}", o.stderr);
+    let bar = root.join("src/cpu/s/Bar-2.0-foss-2025a.tar.gz");
+    assert_eq!(
+        std::fs::read_to_string(&bar).unwrap(),
+        "downloaded\n",
+        "{}",
+        o.stderr
+    );
+    assert!(
+        !root.join("src/cpu/s/Foo-1.0-foss-2025a.tar.gz").exists(),
+        "the download of a fetch that failed reached the source path"
+    );
+    let first = std::fs::read_to_string(root.join("fetch.first.Bar-2.0-foss-2025a")).unwrap();
+    assert!(
+        first
+            .trim()
+            .starts_with(&format!("{}/src/cpu/.eb-pipeline-staging/", root.display())),
+        "{first}"
+    );
+    let env_file = std::fs::read_to_string(root.join("env.fetch.Bar-2.0-foss-2025a")).unwrap();
+    assert!(
+        env_file.contains(&format!(":{r}/src/cpu:{r}/shared\n", r = root.display())),
+        "{env_file}"
+    );
+    assert!(
+        staging_entries(&env).is_empty(),
+        "{:?}",
+        staging_entries(&env)
+    );
+}
+
+#[test]
+fn a_run_removes_the_staging_directories_no_live_run_holds() {
+    // A run that is killed leaves its staging directory, where no fetch
+    // looks; the next run removes it once its lock is free, and leaves the
+    // one a live run holds.
+    let env = setup_sources();
+    let staging = env.dir.path().join("src/cpu/.eb-pipeline-staging");
+    for name in ["dead-1", "live-2"] {
+        std::fs::create_dir_all(staging.join(name).join("l/LibTIFF")).unwrap();
+        std::fs::write(staging.join(name).join("l/LibTIFF/tiff.tar.gz"), "").unwrap();
+        std::fs::write(staging.join(format!("{name}.lock")), "").unwrap();
+    }
+    let _live = hold_lock(&staging.join("live-2.lock"), true);
     let o = go(&env, LIST, &[]);
     assert_eq!(o.code, 0, "{}", o.stderr);
-    assert!(!killed.exists(), "{}", o.stderr);
-    assert!(fresh.exists(), "a download that may still run was removed");
-    assert!(full.exists());
-    assert!(shared.exists(), "a shared source directory was swept");
+    assert_eq!(staging_entries(&env), vec!["live-2", "live-2.lock"]);
     assert!(
         o.stderr
-            .contains("an empty file left by an interrupted download"),
+            .contains("the staging directory of a run that ended without removing it"),
         "{}",
         o.stderr
     );
