@@ -108,6 +108,7 @@ So every job that a run or =watch= starts needs the directory, whatever its phas
 | =watch=          | table          | none     | Recording what each install was built against in EESSI.                         |
 | =closure=        | table          | none     | Signed relocatable closure publication and verification, for =closure publish= and =closure verify=. |
 | =build_wrappers= | table of arrays | ={}= | A command that runs one line's build in place of =eb=, by easyconfig file name: ="X.eb" = ["bash", "wrap.sh"]= builds =X.eb= as =bash wrap.sh eb X.eb ...=. Only the build; a fetch or probe runs =eb= itself. =plan= refuses one for a staged rebuild. |
+| =install=        | table          | none     | The release binaries =install= puts in place, each pinned by its SHA-256; none without the table. |
 | =build_types=    | table of tables | ={}= | Values a build type changes over the whole file, =[build_types.NAME]=, applied when a command reads the file with =--build-type NAME=. |
 
 ** =[site]=
@@ -740,6 +741,39 @@ With the table and =enabled = true=, =eb-pipeline closure publish= exports a rel
 | =ledger_pubkey=   | string  | none      | Absolute path to the Ed25519 public key (PEM or 64 hex) passed to =eb-stack ledger prove --public-key= and =eb-local closure verify --ledger-pubkey=. |
 | =stack=           | string  | none      | Stack label recorded in the =eb-stack= ledger entry; defaults to =site.stack_generation= or =site.name=.                                     |
 | =actor=           | string  | none      | Actor label recorded in the =eb-stack= ledger entry; defaults to =site.name=.                                                                |
+
+** =[install]=
+
+#+begin_src toml
+[install]
+root = "/home/builder/.local/libexec"
+[[install.tools]]
+name = "eb-stack"
+version = "0.16.0"
+url = "https://github.com/stackhands/eb-stack/releases/download/v0.16.0/eb_stack-x86_64-unknown-linux-musl.tar.xz"
+sha256 = "<sha256 of the archive>"
+member = "eb_stack-x86_64-unknown-linux-musl/eb-stack"
+program_sha256 = "<sha256 of the program>"
+#+end_src
+
+| Key     | Type           | Default  | Meaning |
+|---------+----------------+----------+---------|
+| =root=  | string         | required | Absolute directory each tool goes under, as =ROOT/NAME/VERSION/NAME=. |
+| =proxy= | string         | none     | HTTP proxy URL each download goes through, such as =http://proxy:3128=; without it none is used, whatever the environment says. |
+| =asset_dir= | string     | none     | Directory that holds the assets, each under the last part of its URL, read in place of downloading them: for a host without network access. |
+| =timeout_seconds= | integer | =600= | Longest one download may take. |
+| =tools= | array of table | =[]=     | The pinned tools, =[[install.tools]]=. |
+
+*** =[[install.tools]]=
+
+| Key              | Type   | Default  | Meaning |
+|------------------+--------+----------+---------|
+| =name=           | string | required | The tool's name: its directory, and the file name of the program. |
+| =version=        | string | required | Its version: a directory under the name, and text =PROGRAM --version= must print. |
+| =url=            | string | required | The =https://= URL of the release asset. |
+| =sha256=         | string | required | SHA-256 of the asset, in lowercase hex, pinned here and never fetched beside it. |
+| =member=         | string | none     | Path of the program inside a =.tar.xz= asset, read without extracting anything else; absent when the asset is the program. |
+| =program_sha256= | string | none     | SHA-256 of the program taken out of the archive; required with =member=, and only then. |
 
 ** =[build_types.NAME]=
 

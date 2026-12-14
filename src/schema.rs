@@ -792,6 +792,47 @@ impl Admission {
     }
 }
 
+doc_struct! {
+    /// The release binaries `install` puts in place and `install --verify`
+    /// checks.
+    Install {
+        root: String => ("string", "", true,
+            "Absolute directory each tool goes under, as `<root>/<name>/<version>/<name>`."),
+        proxy: Option<String> => ("string", "none", false,
+            "HTTP proxy URL each download goes through, such as `http://proxy:3128`; without it none is used, whatever the environment says."),
+        asset_dir: Option<String> => ("string", "none", false,
+            "Directory that holds the assets, each under the last part of its URL, read in place of downloading them: for a host without network access."),
+        #[serde(default = "d_install_timeout")]
+        timeout_seconds: u64 => ("integer", "600", false,
+            "Longest one download may take."),
+        #[serde(default)]
+        tools: Vec<InstallTool> => ("array of table", "[]", false,
+            "The pinned tools, `[[install.tools]]`."),
+    }
+}
+
+doc_struct! {
+    /// One pinned release binary.
+    InstallTool {
+        name: String => ("string", "", true,
+            "The tool's name: its directory, and the file name of the program."),
+        version: String => ("string", "", true,
+            "Its version: a directory under the name, and text `<program> --version` must print."),
+        url: String => ("string", "", true,
+            "The `https://` URL of the release asset."),
+        sha256: String => ("string", "", true,
+            "SHA-256 of the asset, in lowercase hex, pinned here and never fetched beside it."),
+        member: Option<String> => ("string", "none", false,
+            "Path of the program inside a `.tar.xz` asset, read without extracting anything else; absent when the asset is the program."),
+        program_sha256: Option<String> => ("string", "none", false,
+            "SHA-256 of the program taken out of the archive; required with `member`, and only then."),
+    }
+}
+
+fn d_install_timeout() -> u64 {
+    600
+}
+
 fn d_anchor_wait() -> u64 {
     3600
 }
@@ -984,6 +1025,9 @@ doc_struct! {
         build_wrappers: BTreeMap<String, Vec<String>> => ("table of arrays", "{}", false,
             "A command that runs one line's build in place of `eb`, by easyconfig file name: `\"X.eb\" = [\"bash\", \"wrap.sh\"]` builds X.eb as `bash wrap.sh eb X.eb ...`. Only the build: source fetches and probes run `eb` itself. Refused for a staged rebuild, which runs `eb` through eb-staged-rebuild."),
         #[serde(default)]
+        install: Option<Install> => ("table", "none", false,
+            "The release binaries `install` puts in place, each pinned by its SHA-256; none without the table."),
+        #[serde(default)]
         build_types: BTreeMap<String, SiteBuildType> => ("table of tables", "{}", false,
             "Values a build type changes over the whole file, `[build_types.NAME]`, applied when a command reads the file with `--build-type NAME`."),
     }
@@ -1029,6 +1073,8 @@ pub const SECTIONS: &[(&str, &[FieldDoc])] = &[
     ("watch", Watch::FIELDS),
     ("watch.abi_drift", AbiDrift::FIELDS),
     ("closure", Closure::FIELDS),
+    ("install", Install::FIELDS),
+    ("install.tools[]", InstallTool::FIELDS),
     ("build_types.<name>", SiteBuildType::FIELDS),
 ];
 
@@ -1143,6 +1189,8 @@ mod tests {
             LicenceRequired,
             EnvironmentPolicy,
             SiteBuildType,
+            Install,
+            InstallTool,
             Notify,
             Sbom,
             AbiDrift,

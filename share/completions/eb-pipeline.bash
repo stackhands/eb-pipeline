@@ -40,6 +40,9 @@ _eb__pipeline() {
             eb__pipeline,init)
                 cmd="eb__pipeline__subcmd__init"
                 ;;
+            eb__pipeline,install)
+                cmd="eb__pipeline__subcmd__install"
+                ;;
             eb__pipeline,man)
                 cmd="eb__pipeline__subcmd__man"
                 ;;
@@ -157,6 +160,9 @@ _eb__pipeline() {
             eb__pipeline__subcmd__help,init)
                 cmd="eb__pipeline__subcmd__help__subcmd__init"
                 ;;
+            eb__pipeline__subcmd__help,install)
+                cmd="eb__pipeline__subcmd__help__subcmd__install"
+                ;;
             eb__pipeline__subcmd__help,man)
                 cmd="eb__pipeline__subcmd__help__subcmd__man"
                 ;;
@@ -218,7 +224,7 @@ _eb__pipeline() {
 
     case "${cmd}" in
         eb__pipeline)
-            opts="-h -V --help --version check schema init explain targets status metrics plan run verify watch audit closure completions man exec help"
+            opts="-h -V --help --version check schema init explain targets status metrics plan run verify watch audit closure install completions man exec help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -808,7 +814,7 @@ _eb__pipeline() {
             return 0
             ;;
         eb__subcmd__pipeline__subcmd__help)
-            opts="check schema init explain targets status metrics plan run verify watch audit closure completions man exec help"
+            opts="check schema init explain targets status metrics plan run verify watch audit closure install completions man exec help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1059,6 +1065,20 @@ _eb__pipeline() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        eb__subcmd__pipeline__subcmd__help__subcmd__install)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         eb__subcmd__pipeline__subcmd__help__subcmd__man)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
@@ -1197,6 +1217,28 @@ _eb__pipeline() {
                     return 0
                     ;;
                 --out)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        eb__subcmd__pipeline__subcmd__install)
+            opts="-h --site --verify --tool --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --tool)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

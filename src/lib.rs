@@ -12,6 +12,7 @@ pub mod exit;
 pub mod from_commit;
 pub mod gap;
 pub mod host;
+pub mod install;
 pub mod lint;
 pub mod metrics;
 pub mod notify;

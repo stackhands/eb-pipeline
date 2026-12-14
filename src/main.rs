@@ -336,6 +336,20 @@ enum Cmd {
         #[command(subcommand)]
         command: ClosureCmd,
     },
+    /// Install the release binaries the site file pins, or verify them
+    Install {
+        /// Site file.
+        #[arg(long, env = "EB_PIPELINE_SITE")]
+        site: PathBuf,
+        /// Download and write nothing: exit 0 when every installed program
+        /// has its pinned SHA-256, 1 otherwise.
+        #[arg(long)]
+        verify: bool,
+        /// Only this tool of `[[install.tools]]`; repeat for more. Default:
+        /// every tool.
+        #[arg(long = "tool", value_name = "NAME")]
+        tools: Vec<String>,
+    },
     /// Generate shell completion scripts from the clap command definition.
     #[command(hide = true)]
     Completions {
@@ -839,6 +853,29 @@ fn cmd_explain(
             write_stdout_text(&rendered)?;
         }
     }
+    Ok(exit::OK)
+}
+
+fn cmd_install(site_path: &Path, verify: bool, only: &[String]) -> Result<i32, Fail> {
+    use eb_pipeline::install;
+    let s = load_valid(site_path, None, None)?;
+    let Some(inst) = &s.install else {
+        return Err(Fail::usage("the site file has no [install] table"));
+    };
+    let tools = install::selected(inst, only).map_err(Fail::usage)?;
+    if verify {
+        let bad = install::verify(inst, &tools);
+        for b in &bad {
+            log("ERROR", "install", "-", b);
+        }
+        return Ok(if bad.is_empty() {
+            exit::OK
+        } else {
+            exit::FAILED
+        });
+    }
+    install::install(inst, &tools, &|m| log("INFO", "install", "-", m))
+        .map_err(|e| Fail::new(exit::FAILED, e))?;
     Ok(exit::OK)
 }
 
@@ -2512,6 +2549,11 @@ fn main() {
             out_dir,
         } => cmd_audit(site, target, findings.as_deref(), cve, *strict, out_dir),
         Cmd::Closure { command } => cmd_closure(command),
+        Cmd::Install {
+            site,
+            verify,
+            tools,
+        } => cmd_install(site, *verify, tools),
         Cmd::Completions { shell, out_dir } => cmd_completions(*shell, out_dir),
         Cmd::Man { out_dir } => cmd_man(out_dir),
         Cmd::Exec { step } => Ok(cmd_exec(step)),

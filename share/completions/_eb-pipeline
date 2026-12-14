@@ -269,6 +269,15 @@ esac
     ;;
 esac
 ;;
+(install)
+_arguments "${_arguments_options[@]}" : \
+'--site=[Site file]:SITE:_files' \
+'*--tool=[Only this tool of \`\[\[install.tools\]\]\`; repeat for more. Default\: every tool]:NAME:_default' \
+'--verify[Download and write nothing\: exit 0 when every installed program has its pinned SHA-256, 1 otherwise]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
 (completions)
 _arguments "${_arguments_options[@]}" : \
 '--shell=[Target shell]:SHELL:(bash zsh fish)' \
@@ -497,6 +506,10 @@ _arguments "${_arguments_options[@]}" : \
     ;;
 esac
 ;;
+(install)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (completions)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -578,6 +591,7 @@ _eb-pipeline_commands() {
 'watch:Rebuild the recorded installs an EESSI change reaches, in dependency order' \
 'audit:Run eb-stack vulnerability checks and collect rebuild lists' \
 'closure:Publish or verify signed relocatable software closures via eb-local and eb-stack ledger' \
+'install:Install the release binaries the site file pins, or verify them' \
 'completions:Generate shell completion scripts from the clap command definition' \
 'man:Generate a section 1 man page from the clap command definition' \
 'exec:The steps a planned command runs on its node before the command itself; eb-pipeline writes these into the commands it plans' \
@@ -767,6 +781,7 @@ _eb-pipeline__subcmd__help_commands() {
 'watch:Rebuild the recorded installs an EESSI change reaches, in dependency order' \
 'audit:Run eb-stack vulnerability checks and collect rebuild lists' \
 'closure:Publish or verify signed relocatable software closures via eb-local and eb-stack ledger' \
+'install:Install the release binaries the site file pins, or verify them' \
 'completions:Generate shell completion scripts from the clap command definition' \
 'man:Generate a section 1 man page from the clap command definition' \
 'exec:The steps a planned command runs on its node before the command itself; eb-pipeline writes these into the commands it plans' \
@@ -870,6 +885,11 @@ _eb-pipeline__subcmd__help__subcmd__init_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline help init commands' commands "$@"
 }
+(( $+functions[_eb-pipeline__subcmd__help__subcmd__install_commands] )) ||
+_eb-pipeline__subcmd__help__subcmd__install_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline help install commands' commands "$@"
+}
 (( $+functions[_eb-pipeline__subcmd__help__subcmd__man_commands] )) ||
 _eb-pipeline__subcmd__help__subcmd__man_commands() {
     local commands; commands=()
@@ -919,6 +939,11 @@ _eb-pipeline__subcmd__help__subcmd__watch_commands() {
 _eb-pipeline__subcmd__init_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline init commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__install_commands] )) ||
+_eb-pipeline__subcmd__install_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline install commands' commands "$@"
 }
 (( $+functions[_eb-pipeline__subcmd__man_commands] )) ||
 _eb-pipeline__subcmd__man_commands() {

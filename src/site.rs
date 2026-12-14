@@ -1371,6 +1371,72 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
                 .into(),
         );
     }
+    if let Some(inst) = &site.install {
+        let hex = |s: &str| {
+            s.len() == 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        };
+        let word = |s: &str| {
+            !s.is_empty()
+                && s != "."
+                && s != ".."
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+        };
+        if !inst.root.starts_with('/') {
+            e.push("install.root: not an absolute path".into());
+        }
+        if inst
+            .asset_dir
+            .as_deref()
+            .is_some_and(|d| !d.starts_with('/'))
+        {
+            e.push("install.asset_dir: not an absolute path".into());
+        }
+        if inst.proxy.as_deref().is_some_and(|p| {
+            !(p.starts_with("http://") || p.starts_with("https://") || p.starts_with("socks5://"))
+        }) {
+            e.push("install.proxy: not an http://, https:// or socks5:// URL".into());
+        }
+        if inst.timeout_seconds == 0 {
+            e.push("install.timeout_seconds: at least 1".into());
+        }
+        let mut seen = BTreeSet::new();
+        for t in &inst.tools {
+            let at = format!("install.tools.{}", t.name);
+            if !word(&t.name) || !word(&t.version) {
+                e.push(format!(
+                    "{at}: name and version are words of letters, digits, `.`, `_`, `+` and `-`"
+                ));
+            }
+            if !seen.insert(t.name.as_str()) {
+                e.push(format!("{at}: listed twice"));
+            }
+            if !t.url.starts_with("https://") {
+                e.push(format!("{at}.url: not an https:// URL"));
+            }
+            if !hex(&t.sha256) {
+                e.push(format!("{at}.sha256: not 64 lowercase hex digits"));
+            }
+            match (&t.member, &t.program_sha256) {
+                (Some(m), Some(p)) => {
+                    if m.starts_with('/')
+                        || m.split('/').any(|c| c.is_empty() || c == "." || c == "..")
+                    {
+                        e.push(format!(
+                            "{at}.member: a relative path inside the archive, with no `.` or `..`"
+                        ));
+                    }
+                    if !hex(p) {
+                        e.push(format!("{at}.program_sha256: not 64 lowercase hex digits"));
+                    }
+                }
+                (None, None) => {}
+                _ => e.push(format!("{at}: member and program_sha256 go together")),
+            }
+        }
+    }
     for (name, bt) in &site.build_types {
         if !name_ok(name) {
             e.push(format!(

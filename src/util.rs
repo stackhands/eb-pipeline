@@ -210,7 +210,8 @@ pub fn private_temp_dir(prefix: &str) -> std::io::Result<PathBuf> {
     private_dir_in(&std::env::temp_dir(), prefix)
 }
 
-fn private_dir_in(parent: &Path, prefix: &str) -> std::io::Result<PathBuf> {
+/// [`private_temp_dir`] under `parent`.
+pub fn private_dir_in(parent: &Path, prefix: &str) -> std::io::Result<PathBuf> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
