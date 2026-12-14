@@ -205,7 +205,7 @@ doc_struct! {
         short: Option<String> => ("string", "none", false,
             "Launch arguments of short phases: admission, source prefetch, log handling."),
         cpu: Option<String> => ("string", "none", false,
-            "Launch arguments of CPU-only prerequisite builds; the target's `route` wraps these."),
+            "Launch arguments of CPU-only prerequisite builds; the target's `route` wraps these. Without them, the build role's."),
         cache: Option<String> => ("string", "none", false,
             "Launch arguments of the module cache phase when a cache entry sets none."),
     }

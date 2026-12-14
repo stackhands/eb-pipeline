@@ -48,9 +48,16 @@ fn pick(a: &Option<PhaseArgs>, role: Role) -> Option<String> {
     }
 }
 
-/// Launch arguments of a role: the target override, else the default.
+/// Launch arguments of a role: the target override, else the default. CPU
+/// prerequisites with neither build where the target's other lines build:
+/// a target that names no CPU role has its builds on CPU nodes already.
 pub fn role_args(site: &Site, target: &Target, role: Role) -> Option<String> {
-    pick(&target.phases, role).or_else(|| pick(&site.phase_defaults, role))
+    pick(&target.phases, role)
+        .or_else(|| pick(&site.phase_defaults, role))
+        .or_else(|| match role {
+            Role::Cpu => role_args(site, target, Role::Build),
+            _ => None,
+        })
 }
 
 /// Everything a phase needs to know about where it runs.

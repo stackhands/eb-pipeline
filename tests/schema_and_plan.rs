@@ -1168,6 +1168,62 @@ fn cpu_shard_site(route: &str) -> String {
 }
 
 #[test]
+fn cpu_prerequisites_without_cpu_args_launch_with_the_build_args() {
+    // A target that names no CPU role: `stack shard --lift-cpu-prerequisites`
+    // still lifts its CPU lines into a unit of their own, which must not
+    // launch with no allocation at all and land on the default partition.
+    let base = format!(
+        "{}\n[shards]\ncount = 2\neasyconfigs = [\"/opt/ec\"]\n[sources]\n",
+        MINIMAL
+    );
+    let d = tempfile::tempdir().unwrap();
+    let sp = d.path().join("sp");
+    std::fs::create_dir(&sp).unwrap();
+    std::fs::write(sp.join("cpu.list"), "Pre-1.0.eb\n").unwrap();
+    std::fs::write(sp.join("s.list"), "Foo-1.0.eb\n").unwrap();
+    std::fs::write(
+        sp.join("plan.json"),
+        r#"{"cpu_prerequisites":{"file":"cpu.list"},"shards":[{"name":"shard-01","file":"s.list"}]}"#,
+    )
+    .unwrap();
+    let l = d.path().join("l.txt");
+    std::fs::write(&l, "Pre-1.0.eb\nFoo-1.0.eb\n").unwrap();
+    let launch = |site: &str| {
+        let s = d.path().join("site.toml");
+        std::fs::write(&s, site).unwrap();
+        let o = bin()
+            .args(["plan", "--site"])
+            .arg(&s)
+            .arg("--list")
+            .arg(&l)
+            .args(["--target", "cpu", "--build-type", "production", "--shard-plan"])
+            .arg(&sp)
+            .output()
+            .unwrap();
+        assert_eq!(
+            o.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        let cmds = phase(&v, "build")["commands"].as_array().unwrap().clone();
+        let argv = |name: &str| {
+            let c = cmds.iter().find(|c| c["name"] == name).unwrap();
+            let a = argv_of(c);
+            a[..a.iter().position(|x| x == "bash" || x == "eb").unwrap()].join(" ")
+        };
+        (argv("build:Pre-1.0"), argv("build:Foo-1.0"))
+    };
+    let (pre, foo) = launch(&base);
+    assert!(pre.contains("-p big -c 64"), "{pre}");
+    assert_eq!(pre, foo);
+    // a CPU role of its own still wins
+    let (pre, _) = launch(&base.replace("[phase_defaults]", "[phase_defaults]\ncpu = \"-p c\""));
+    assert!(pre.ends_with("-p c"), "{pre}");
+}
+
+#[test]
 fn route_renders_args_env_and_separator() {
     let site =
         cpu_shard_site(ROUTE).replace("[phase_defaults]", "[phase_defaults]\ncpu = \"-p c\"");
