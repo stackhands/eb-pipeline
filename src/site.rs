@@ -72,8 +72,8 @@ pub fn parse_with_overrides(text: &str, vars: &[(String, String)]) -> Result<Sit
 /// With `build_type` NAME and a `[build_types.NAME]` table in the file, its
 /// `install_root` and `set` apply before the variables. When the result's
 /// `filesystems.configs_repo` differs from the file's, every value that names
-/// the file's one, whole or as one part of a colon-separated list, names the
-/// new one: the same tree is the shard phase's recipes and the head of a
+/// the file's one or a path inside it, whole or as one part of a
+/// colon-separated list, names the new one: the same tree is the shard phase's recipes and the head of a
 /// robot path. Last, no value may hold a `refuse_text` entry of the build
 /// type. A build type the file has no table for changes nothing.
 pub fn parse_for(
@@ -96,7 +96,23 @@ pub fn parse_for(
     apply_overrides(&mut table, vars)?;
     if let (Some(old), Some(new)) = (repo, configs_repo(&table)) {
         if old != new {
-            rebase(&mut table, &old, &new);
+            // Another node reads the tree too, so it gets the physical path:
+            // a link such as /home may resolve differently there, and
+            // eb-staged-rebuild and the route refuse a path through one.
+            let physical = std::fs::canonicalize(&new).map_err(|e| {
+                Fail::usage(format!(
+                    "filesystems.configs_repo: cannot resolve {new}: {e}"
+                ))
+            })?;
+            let physical = physical.to_str().ok_or_else(|| {
+                Fail::usage(format!(
+                    "filesystems.configs_repo: {new} resolves to a path that is not UTF-8"
+                ))
+            })?;
+            if let Some(Node::Table(f)) = table.get_mut("filesystems") {
+                f.insert("configs_repo".into(), Node::String(physical.to_string()));
+            }
+            rebase(&mut table, &old, physical);
         }
     }
     for t in refuse_text.iter().filter(|t| !t.is_empty()) {
@@ -188,10 +204,15 @@ fn rebase(table: &mut BTreeMap<String, Node>, old: &str, new: &str) {
     fn walk(n: &mut Node, old: &str, new: &str) {
         match n {
             Node::String(s) => {
-                if s.split(':').any(|p| p == old) {
+                // A part that is the tree, or a path inside it.
+                let moved = |p: &str| -> Option<String> {
+                    let rest = p.strip_prefix(old)?;
+                    (rest.is_empty() || rest.starts_with('/')).then(|| format!("{new}{rest}"))
+                };
+                if s.split(':').any(|p| moved(p).is_some()) {
                     *s = s
                         .split(':')
-                        .map(|p| if p == old { new } else { p })
+                        .map(|p| moved(p).unwrap_or_else(|| p.to_string()))
                         .collect::<Vec<_>>()
                         .join(":");
                 }
@@ -2380,6 +2401,8 @@ read_only_installdir = true
 configs_repo = "/prod/configs"
 [shards]
 easyconfigs = ["/prod/configs"]
+[rebuild]
+prepare = "/prod/configs/bin/prepare"
 [build_types.test]
 install_root = "/test/sw"
 refuse_text = ["/prod/"]
@@ -2396,13 +2419,26 @@ refuse_text = ["/prod/"]
             .collect()
     }
 
+    /// A real directory for the configs repository of the build type, and
+    /// the site file that names it; the directory's physical path.
+    fn site_with_test_configs() -> (tempfile::TempDir, String, String) {
+        let d = tempfile::tempdir().unwrap();
+        let real = std::fs::canonicalize(d.path()).unwrap();
+        let real = real.to_str().unwrap().to_string();
+        (d, SITE.replace("/test/configs", &real), real)
+    }
+
     #[test]
     fn a_build_type_moves_every_root_and_the_recipes() {
-        let s = parse_for(SITE, &[], Some("test")).unwrap();
+        let (_d, site, configs) = site_with_test_configs();
+        let s = parse_for(&site, &[], Some("test")).unwrap();
         assert_eq!(s.filesystems.install_root, "/test/sw");
         assert_eq!(s.filesystems.log_root, "/test/logs");
         assert!(!s.filesystems.read_only_installdir);
-        assert_eq!(s.filesystems.configs_repo.as_deref(), Some("/test/configs"));
+        assert_eq!(
+            s.filesystems.configs_repo.as_deref(),
+            Some(configs.as_str())
+        );
         assert_eq!(s.targets[0].site_prefix.as_deref(), Some("/test/sw"));
         assert_eq!(s.targets[0].software_root.as_deref(), Some("/test/sw"));
         assert_eq!(s.targets[0].modules_root.as_deref(), Some("/test/sw"));
@@ -2411,13 +2447,13 @@ refuse_text = ["/prod/"]
             "a key the target does not set stays unset"
         );
         let shards = serde_json::to_value(&s.shards).unwrap();
-        assert_eq!(shards["easyconfigs"][0], "/test/configs");
+        assert_eq!(shards["easyconfigs"][0], configs.as_str());
         assert_eq!(
             s.scheduler
                 .env
                 .get("EASYBUILD_ROBOT_PATHS")
                 .map(String::as_str),
-            Some("/test/configs:")
+            Some(format!("{configs}:").as_str())
         );
         assert!(validate(&s, None).is_empty(), "{:?}", validate(&s, None));
     }
@@ -2435,27 +2471,72 @@ refuse_text = ["/prod/"]
 
     #[test]
     fn a_variable_wins_over_the_build_type_and_rebases_from_the_file() {
+        let (d, site, _) = site_with_test_configs();
+        let checkout = d.path().join("checkout");
+        std::fs::create_dir(&checkout).unwrap();
+        let link = d.path().join("link");
+        std::os::unix::fs::symlink(&checkout, &link).unwrap();
         let s = parse_for(
-            SITE,
-            &vars(&[("EB_PIPELINE__FILESYSTEMS__CONFIGS_REPO", "/checkout")]),
+            &site,
+            &vars(&[(
+                "EB_PIPELINE__FILESYSTEMS__CONFIGS_REPO",
+                link.to_str().unwrap(),
+            )]),
             Some("test"),
         )
         .unwrap();
-        assert_eq!(s.filesystems.configs_repo.as_deref(), Some("/checkout"));
+        // The checkout is named through a link; every value gets its physical path.
+        let real = std::fs::canonicalize(&checkout).unwrap();
+        let real = real.to_str().unwrap();
+        assert_eq!(s.filesystems.configs_repo.as_deref(), Some(real));
         let shards = serde_json::to_value(&s.shards).unwrap();
-        assert_eq!(shards["easyconfigs"][0], "/checkout");
+        assert_eq!(shards["easyconfigs"][0], real);
+        let rebuild = serde_json::to_value(&s.rebuild).unwrap();
+        assert_eq!(rebuild["prepare"], format!("{real}/bin/prepare"));
+        // Without the build type: a path that only starts with the same
+        // letters as the tree stays.
+        let sibling = site.replace(
+            "prepare = \"/prod/configs/bin/prepare\"",
+            "prepare = \"/prod/configs-other/bin/prepare\"",
+        );
+        let s = parse_for(
+            &sibling,
+            &vars(&[(
+                "EB_PIPELINE__FILESYSTEMS__CONFIGS_REPO",
+                link.to_str().unwrap(),
+            )]),
+            None,
+        )
+        .unwrap();
+        let rebuild = serde_json::to_value(&s.rebuild).unwrap();
+        assert_eq!(rebuild["prepare"], "/prod/configs-other/bin/prepare");
         assert_eq!(
             s.scheduler
                 .env
                 .get("EASYBUILD_ROBOT_PATHS")
                 .map(String::as_str),
-            Some("/checkout:")
+            Some(format!("{real}:").as_str())
+        );
+        let e = parse_for(
+            &site,
+            &vars(&[(
+                "EB_PIPELINE__FILESYSTEMS__CONFIGS_REPO",
+                "/no/such/checkout",
+            )]),
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            e.msg.contains("cannot resolve /no/such/checkout"),
+            "{}",
+            e.msg
         );
     }
 
     #[test]
     fn a_production_path_left_behind_is_refused_with_its_key() {
-        let text = SITE.replace("\"filesystems.log_root\" = \"/test/logs\"\n", "");
+        let (_d, site, _) = site_with_test_configs();
+        let text = site.replace("\"filesystems.log_root\" = \"/test/logs\"\n", "");
         let e = parse_for(&text, &[], Some("test")).unwrap_err();
         assert!(e.msg.contains("filesystems.log_root"), "{}", e.msg);
         assert!(e.msg.contains("/prod/"), "{}", e.msg);

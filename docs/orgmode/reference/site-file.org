@@ -823,7 +823,7 @@ refuse_easyconfigs = ["ORCA-6.1.1-gompi-2026.1-avx2.eb"]
 | =refuse_options=     | array of string | =[]=    | =fnmatch(3)= patterns of option names a list line may not carry, matched against each =--word= of a line before any ===. |
 | =refuse_easyconfigs= | array of string | =[]=    | =fnmatch(3)= patterns of easyconfig file names this build type does not build. |
 
-The order is: this table, then the =EB_PIPELINE__*= variables, then the recipes. When =filesystems.configs_repo= of the result differs from the file's, every value that names the file's one, whole or as one part of a colon-separated list (the =[shards]= =easyconfigs= entry, a robot path in =[scheduler.env]=), names the new one. A run whose list has a refused line stops with 78 before it starts anything, and logs each such line.
+The order is: this table, then the =EB_PIPELINE__*= variables, then the recipes. When =filesystems.configs_repo= of the result differs from the file's, it is resolved to its physical path, which must exist, and every value that names the file's one or a path inside it, whole or as one part of a colon-separated list (the =rebuild.prepare= program in the recipes, the =[shards]= =easyconfigs= entry, a robot path in =[scheduler.env]=), names the new one. A run whose list has a refused line stops with 78 before it starts anything, and logs each such line.
 
 ** See also
 
