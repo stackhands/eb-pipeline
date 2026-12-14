@@ -203,6 +203,7 @@ complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand exec; and not __
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand exec; and __fish_seen_subcommand_from rebuild" -l module -d 'The module file without `.lua`' -r -F
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand exec; and __fish_seen_subcommand_from rebuild" -l mode-file -d 'File that gets `staged` or `plain`' -r -F
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand exec; and __fish_seen_subcommand_from rebuild" -l staged -d 'How many words after `--` are the eb-staged-rebuild command; the rest is plain eb' -r
+complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand exec; and __fish_seen_subcommand_from rebuild" -l roots-from-env -d '`--module` is `Name/version`, and the software and module trees are the ones EasyBuild installs into once the modules are loaded: EASYBUILD_INSTALLPATH_SOFTWARE and _MODULES, else `software` and `modules` under EASYBUILD_INSTALLPATH'
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand exec; and __fish_seen_subcommand_from rebuild" -s h -l help -d 'Print help'
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand exec; and __fish_seen_subcommand_from job-dir" -l resume -d 'Use a workspace of its own for a requeued job'
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand exec; and __fish_seen_subcommand_from job-dir" -s h -l help -d 'Print help'

@@ -833,7 +833,7 @@ _eb__pipeline() {
             return 0
             ;;
         eb__subcmd__pipeline__subcmd__exec__subcmd__rebuild)
-            opts="-h --module --mode-file --staged --help"
+            opts="-h --module --mode-file --roots-from-env --staged --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

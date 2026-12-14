@@ -319,6 +319,7 @@ _arguments "${_arguments_options[@]}" : \
 '--module=[The module file without \`.lua\`]:MODULE:_files' \
 '--mode-file=[File that gets \`staged\` or \`plain\`]:MODE_FILE:_files' \
 '--staged=[How many words after \`--\` are the eb-staged-rebuild command; the rest is plain eb]:STAGED:_default' \
+'--roots-from-env[\`--module\` is \`Name/version\`, and the software and module trees are the ones EasyBuild installs into once the modules are loaded\: EASYBUILD_INSTALLPATH_SOFTWARE and _MODULES, else \`software\` and \`modules\` under EASYBUILD_INSTALLPATH]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '*::argv -- The eb-staged-rebuild command, then the plain command:_default' \
