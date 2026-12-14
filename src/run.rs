@@ -1408,6 +1408,7 @@ pub fn run(planner: &Planner, lines: &[ListLine], opts: &Options<'_>) -> RunResu
     }
     let mut fetch_failed: Vec<String> = Vec::new();
     if site.sources_on().is_some() {
+        drop_empty_sources(p, &target);
         let mut any_failed = false;
         let bundle_lines: Vec<ListLine> = units
             .iter()
@@ -2236,6 +2237,79 @@ fn note_skipped(
 
 /// Create the directories a routed command expects; a failure surfaces when
 /// the command itself fails.
+/// How long an empty file in the download directory must have gone untouched
+/// before the sources phase takes it for the remains of a killed download.
+/// A download that runs writes within seconds of creating its file.
+const STALE_EMPTY_SOURCE: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Remove the empty files that a killed download left in the target's own
+/// download directory, the first entry of `filesystems.source_paths`.
+/// EasyBuild downloads into the file's final name, so a fetch killed while it
+/// downloads (an aborted run) leaves the file behind, and every later fetch
+/// takes it for the source and fails its checksum. Only a first entry with
+/// `{target}` is swept: no other target downloads there, and an empty file
+/// untouched for [`STALE_EMPTY_SOURCE`] is no download of another run of the
+/// same target. Links are not followed.
+fn drop_empty_sources(p: &Planner, target: &str) {
+    let Some(raw) = p.scope.site.filesystems.source_paths.first() else {
+        return;
+    };
+    if !raw.contains("{target}") {
+        return;
+    }
+    let Some(root) = p.scope.source_paths().into_iter().next() else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    let mut dirs = vec![PathBuf::from(root)];
+    while let Some(dir) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if kind.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            if !kind.is_file() {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let stale = meta
+                .modified()
+                .ok()
+                .and_then(|m| now.duration_since(m).ok())
+                .is_some_and(|age| age >= STALE_EMPTY_SOURCE);
+            if meta.len() != 0 || !stale {
+                continue;
+            }
+            match std::fs::remove_file(&path) {
+                Ok(()) => log(
+                    "WARN",
+                    "sources",
+                    target,
+                    &format!(
+                        "removed {}: an empty file left by an interrupted download",
+                        path.display()
+                    ),
+                ),
+                Err(e) => log(
+                    "WARN",
+                    "sources",
+                    target,
+                    &format!("cannot remove the empty {}: {e}", path.display()),
+                ),
+            }
+        }
+    }
+}
+
 fn make_route_dirs(p: &Planner, role: Role, phase: &str) {
     if role == Role::Cpu {
         for d in p.scope.route_dirs(phase) {

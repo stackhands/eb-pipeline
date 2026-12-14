@@ -436,6 +436,55 @@ fn a_log_root_through_a_link_is_handed_on_by_its_physical_path() {
 }
 
 #[test]
+fn the_sources_phase_drops_empty_files_a_killed_download_left() {
+    // EasyBuild downloads into the final name: a fetch killed while it
+    // downloads leaves an empty file that fails the checksum of every later
+    // fetch. Only the per-target download directory is swept, and only an
+    // empty file that has gone untouched for a while.
+    let env = setup("[sources]\n");
+    let root = env.dir.path();
+    let text = std::fs::read_to_string(&env.site).unwrap().replace(
+        &format!("log_root = \"{}/logs\"", root.display()),
+        &format!(
+            "log_root = \"{r}/logs\"\nsource_paths = [\"{r}/src/{{target}}\", \"{r}/shared\"]",
+            r = root.display()
+        ),
+    );
+    std::fs::write(&env.site, text).unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    let file = |rel: &str, body: &[u8], aged: bool| {
+        let p = root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, body).unwrap();
+        if aged {
+            std::fs::File::options()
+                .write(true)
+                .open(&p)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        p
+    };
+    let killed = file("src/cpu/l/LibTIFF/tiff-4.7.1.tar.gz", b"", true);
+    let fresh = file("src/cpu/f/Foo/foo-1.0.tar.gz", b"", false);
+    let full = file("src/cpu/b/Bar/bar-2.0.tar.gz", b"data", true);
+    let shared = file("shared/l/LibTIFF/tiff-4.7.1.tar.gz", b"", true);
+    let o = go(&env, LIST, &[]);
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    assert!(!killed.exists(), "{}", o.stderr);
+    assert!(fresh.exists(), "a download that may still run was removed");
+    assert!(full.exists());
+    assert!(shared.exists(), "a shared source directory was swept");
+    assert!(
+        o.stderr
+            .contains("an empty file left by an interrupted download"),
+        "{}",
+        o.stderr
+    );
+}
+
+#[test]
 fn success_exits_zero_and_records_lines() {
     let env = setup("");
     let o = go(&env, LIST, &[]);
