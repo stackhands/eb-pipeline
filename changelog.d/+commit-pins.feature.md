@@ -1,0 +1,1 @@
+`[shards]` gains `easyconfigs_url`, `easyconfigs_fallback_urls` and `easyconfigs_branch`: the shard phase gives `easyconfigs_repo` every commit the list's `--from-commit` lines pin, through the new `eb-pipeline exec commit-pins` step, under a lock and with `git` run directly, so a site needs no script to prepare the repository.

@@ -1015,6 +1015,33 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
                 "shards.build_robot_paths_from_env: has no effect without easyconfigs_repo".into(),
             );
         }
+        match (&s.easyconfigs_url, &s.easyconfigs_repo) {
+            (Some(_), None) => e.push("shards.easyconfigs_url: needs easyconfigs_repo".into()),
+            (None, _) if !s.easyconfigs_fallback_urls.is_empty() => e.push(
+                "shards.easyconfigs_fallback_urls: has no effect without easyconfigs_url".into(),
+            ),
+            _ => {}
+        }
+        for (key, u) in s
+            .easyconfigs_url
+            .iter()
+            .map(|u| ("easyconfigs_url", u))
+            .chain(
+                s.easyconfigs_fallback_urls
+                    .iter()
+                    .map(|u| ("easyconfigs_fallback_urls", u)),
+            )
+        {
+            if u.trim().is_empty() || u.starts_with('-') {
+                e.push(format!("shards.{key}: `{u}` is not a repository URL"));
+            }
+        }
+        if s.easyconfigs_branch.trim().is_empty() || s.easyconfigs_branch.starts_with('-') {
+            e.push(format!(
+                "shards.easyconfigs_branch: `{}` is not a branch name",
+                s.easyconfigs_branch
+            ));
+        }
         for (i, d) in s.planning_module_dirs.iter().enumerate() {
             let ok = crate::exec::expand_vars(d, &|n| env_name_ok(n).then(|| "/x".to_string()))
                 .is_some_and(|x| x.starts_with('/'));

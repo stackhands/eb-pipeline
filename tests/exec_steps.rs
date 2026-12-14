@@ -487,3 +487,78 @@ fn shard_paths_appends_the_trees_and_robot_paths_of_its_environment() {
     );
     assert!(!out.exists());
 }
+
+// ------------------------------------------------------------------ commit-pins
+
+#[test]
+fn commit_pins_fetches_what_the_repository_lacks_then_runs_the_command() {
+    let d = tempfile::tempdir().unwrap();
+    let bin = d.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let calls = d.path().join("calls");
+    // A git that records its arguments, has commit aaa.. and no other.
+    write_exec(
+        &bin.join("git"),
+        &format!(
+            "#!/bin/sh\necho \"$*\" >> {calls}\ncase \"$*\" in\n  clone*) mkdir -p \"$9\" ;;\n  *cat-file*{a}*) exit 0 ;;\n  *cat-file*) exit 1 ;;\n  *fetch*https://first*) exit 1 ;;\nesac\n",
+            calls = calls.display(),
+            a = "a".repeat(40)
+        ),
+    );
+    let list = d.path().join("l.list");
+    std::fs::write(
+        &list,
+        format!(
+            "Foo-1.eb --from-commit={}\nBar-1.eb --from-commit={}\n",
+            "a".repeat(40),
+            "b".repeat(40)
+        ),
+    )
+    .unwrap();
+    let repo = d.path().join("cache/ec.git");
+    let ran = d.path().join("ran");
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let o = exec("commit-pins")
+        .arg(format!("--repo={}", repo.display()))
+        .args([
+            "--url=https://first",
+            "--fallback-url=https://second",
+            "--branch=develop",
+        ])
+        .arg(format!("--list={}", list.display()))
+        .args(["--", "touch"])
+        .arg(&ran)
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    assert!(ran.exists());
+    assert!(d.path().join("cache/ec.git.lock").exists());
+    let r = repo.display().to_string();
+    let b = "b".repeat(40);
+    let a = "a".repeat(40);
+    assert_eq!(
+        std::fs::read_to_string(&calls).unwrap().lines().collect::<Vec<_>>(),
+        [
+            format!("clone --bare --filter=blob:none --depth=1 --single-branch --branch develop https://first {r}"),
+            format!("-C {r} cat-file -e {a}^{{commit}}"),
+            format!("-C {r} cat-file -e {b}^{{commit}}"),
+            format!("-C {r} fetch --filter=blob:none --depth=1 --no-tags https://first {b}"),
+            format!("-C {r} fetch --filter=blob:none --depth=1 --no-tags https://second {b}"),
+        ]
+    );
+
+    // A short pin is refused with 78 before git runs.
+    std::fs::write(&list, "Foo-1.eb --from-commit=abc\n").unwrap();
+    std::fs::remove_file(&calls).unwrap();
+    let o = exec("commit-pins")
+        .arg(format!("--repo={}", repo.display()))
+        .args(["--url=https://first", "--branch=develop"])
+        .arg(format!("--list={}", list.display()))
+        .args(["--", "true"])
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(78), "{}", text(&o.stderr));
+    assert!(!calls.exists());
+}

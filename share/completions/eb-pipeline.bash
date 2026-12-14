@@ -88,6 +88,9 @@ _eb__pipeline() {
             eb__pipeline__subcmd__exec,capture)
                 cmd="eb__pipeline__subcmd__exec__subcmd__capture"
                 ;;
+            eb__pipeline__subcmd__exec,commit-pins)
+                cmd="eb__pipeline__subcmd__exec__subcmd__commit__subcmd__pins"
+                ;;
             eb__pipeline__subcmd__exec,env-dump)
                 cmd="eb__pipeline__subcmd__exec__subcmd__env__subcmd__dump"
                 ;;
@@ -108,6 +111,9 @@ _eb__pipeline() {
                 ;;
             eb__pipeline__subcmd__exec__subcmd__help,capture)
                 cmd="eb__pipeline__subcmd__exec__subcmd__help__subcmd__capture"
+                ;;
+            eb__pipeline__subcmd__exec__subcmd__help,commit-pins)
+                cmd="eb__pipeline__subcmd__exec__subcmd__help__subcmd__commit__subcmd__pins"
                 ;;
             eb__pipeline__subcmd__exec__subcmd__help,env-dump)
                 cmd="eb__pipeline__subcmd__exec__subcmd__help__subcmd__env__subcmd__dump"
@@ -186,6 +192,9 @@ _eb__pipeline() {
                 ;;
             eb__pipeline__subcmd__help__subcmd__exec,capture)
                 cmd="eb__pipeline__subcmd__help__subcmd__exec__subcmd__capture"
+                ;;
+            eb__pipeline__subcmd__help__subcmd__exec,commit-pins)
+                cmd="eb__pipeline__subcmd__help__subcmd__exec__subcmd__commit__subcmd__pins"
                 ;;
             eb__pipeline__subcmd__help__subcmd__exec,env-dump)
                 cmd="eb__pipeline__subcmd__help__subcmd__exec__subcmd__env__subcmd__dump"
@@ -491,7 +500,7 @@ _eb__pipeline() {
             return 0
             ;;
         eb__subcmd__pipeline__subcmd__exec)
-            opts="-h --help rebuild job-dir shard-paths modules env-dump capture help"
+            opts="-h --help rebuild job-dir commit-pins shard-paths modules env-dump capture help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -518,6 +527,40 @@ _eb__pipeline() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        eb__subcmd__pipeline__subcmd__exec__subcmd__commit__subcmd__pins)
+            opts="-h --repo --url --fallback-url --branch --list --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --repo)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --url)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --fallback-url)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --branch)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --list)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         eb__subcmd__pipeline__subcmd__exec__subcmd__env__subcmd__dump)
             opts="-h --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
@@ -533,7 +576,7 @@ _eb__pipeline() {
             return 0
             ;;
         eb__subcmd__pipeline__subcmd__exec__subcmd__help)
-            opts="rebuild job-dir shard-paths modules env-dump capture help"
+            opts="rebuild job-dir commit-pins shard-paths modules env-dump capture help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -547,6 +590,20 @@ _eb__pipeline() {
             return 0
             ;;
         eb__subcmd__pipeline__subcmd__exec__subcmd__help__subcmd__capture)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        eb__subcmd__pipeline__subcmd__exec__subcmd__help__subcmd__commit__subcmd__pins)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -849,7 +906,7 @@ _eb__pipeline() {
             return 0
             ;;
         eb__subcmd__pipeline__subcmd__help__subcmd__exec)
-            opts="rebuild job-dir shard-paths modules env-dump capture"
+            opts="rebuild job-dir commit-pins shard-paths modules env-dump capture"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -863,6 +920,20 @@ _eb__pipeline() {
             return 0
             ;;
         eb__subcmd__pipeline__subcmd__help__subcmd__exec__subcmd__capture)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        eb__subcmd__pipeline__subcmd__help__subcmd__exec__subcmd__commit__subcmd__pins)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )

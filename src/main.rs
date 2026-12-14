@@ -384,6 +384,28 @@ enum ExecCmd {
         #[arg(last = true, required = true)]
         argv: Vec<String>,
     },
+    /// Give a bare easybuild-easyconfigs repository the commits a list's
+    /// `--from-commit` lines pin, then run the command.
+    CommitPins {
+        /// The bare repository.
+        #[arg(long)]
+        repo: PathBuf,
+        /// Where to clone it from, and fetch a commit from first.
+        #[arg(long)]
+        url: String,
+        /// Where to fetch a commit from that `--url` does not have.
+        #[arg(long = "fallback-url")]
+        fallbacks: Vec<String>,
+        /// The branch a new clone takes.
+        #[arg(long)]
+        branch: String,
+        /// The build list.
+        #[arg(long)]
+        list: PathBuf,
+        /// The command.
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
+    },
     /// Add the installed module trees and robot paths of this environment
     /// to a `stack shard` command, then run it.
     ShardPaths {
@@ -444,6 +466,14 @@ fn cmd_exec(step: &ExecCmd) -> i32 {
             exec::rebuild(module, mode_file, s, plain)
         }
         ExecCmd::JobDir { resume, argv } => exec::job_dir(*resume, argv),
+        ExecCmd::CommitPins {
+            repo,
+            url,
+            fallbacks,
+            branch,
+            list,
+            argv,
+        } => exec::commit_pins_step(repo, url, fallbacks, branch, list, argv),
         ExecCmd::ShardPaths {
             matches,
             templates,

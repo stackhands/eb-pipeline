@@ -297,6 +297,30 @@ fn the_shard_phase_reads_its_planning_paths_through_the_shard_paths_step() {
 }
 
 #[test]
+fn the_shard_phase_prepares_the_commit_pins_first() {
+    let d = tempfile::tempdir().unwrap();
+    let shards = "[shards]\ncount = 2\neasyconfigs = [\"/opt/ec\"]\neasyconfigs_repo = \"/c/ec.git\"\neasyconfigs_url = \"https://mirror/ec.git\"\neasyconfigs_fallback_urls = [\"https://up/ec.git\"]\nplanning_robot_paths = true\n";
+    let s = site(d.path(), "");
+    std::fs::write(&s, std::fs::read_to_string(&s).unwrap() + shards).unwrap();
+    let v = plan_of(&s, &fixture("stack-easystack.yml"));
+    let a = argv(&phase(&v, "shard")["commands"][0]);
+    let at = a.iter().position(|w| *w == "commit-pins").unwrap();
+    let end = at + a[at..].iter().position(|w| *w == "--").unwrap();
+    assert_eq!(
+        a[at + 1..end - 1],
+        [
+            "--repo=/c/ec.git",
+            "--url=https://mirror/ec.git",
+            "--fallback-url=https://up/ec.git",
+            "--branch=develop",
+        ]
+    );
+    assert!(a[end - 1].starts_with("--list=") && a[end - 1].ends_with("easystack-cpu.list"));
+    assert_eq!(a[end + 2..end + 4], ["exec", "shard-paths"]);
+    assert!(a.contains(&"--build-robot-paths"));
+}
+
+#[test]
 fn the_how_to_shows_what_each_entry_becomes() {
     let page = std::fs::read_to_string(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/orgmode/howto/from-eb-stack.org"),

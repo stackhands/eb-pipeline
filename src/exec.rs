@@ -11,6 +11,7 @@
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::OpenOptions;
 use std::io::Write;
+use std::os::fd::AsFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::io::AsRawFd;
@@ -545,8 +546,202 @@ pub fn shard_paths(
     exec_argv(&os(&argv))
 }
 
+// ------------------------------------------------------------------ commit-pins
+
+/// The commits the `--from-commit` options of `list` pin, lowercase, each
+/// once, in order; an error names the first value that is not a full
+/// 40-digit hexadecimal commit.
+pub fn commit_pins(list: &str) -> Result<Vec<String>, String> {
+    let lines = crate::util::parse_list(list).map_err(|e| e.msg)?;
+    let mut pins: Vec<String> = Vec::new();
+    for l in &lines {
+        let mut words = l.args.iter();
+        while let Some(w) = words.next() {
+            let value = if w == "--from-commit" {
+                words.next().map(String::as_str).unwrap_or("")
+            } else if let Some(v) = w.strip_prefix("--from-commit=") {
+                v
+            } else {
+                continue;
+            };
+            if value.len() != 40 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(format!(
+                    "{}: --from-commit needs a full 40-digit commit, not `{value}`",
+                    l.easyconfig
+                ));
+            }
+            let v = value.to_ascii_lowercase();
+            if !pins.contains(&v) {
+                pins.push(v);
+            }
+        }
+    }
+    Ok(pins)
+}
+
+/// Run `git` with `args`; whether it exited 0. Its output goes to this
+/// step's standard error.
+fn git(args: &[&OsStr]) -> bool {
+    Command::new("git")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(
+            std::io::stderr()
+                .as_fd()
+                .try_clone_to_owned()
+                .expect("stderr"),
+        ))
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// `exec commit-pins`: make the bare repository `repo` hold every commit
+/// that a `--from-commit` line of `list` pins, under an exclusive lock on
+/// `<repo>.lock`: clone it from `url` (blobless, `branch` only) when it is
+/// missing, and fetch a commit it lacks from `url`, else from each of
+/// `fallbacks`; then run `cmd`. 78 for a pin that is not a full commit,
+/// 1 when git cannot give the repository a pinned commit.
+pub fn commit_pins_step(
+    repo: &Path,
+    url: &str,
+    fallbacks: &[String],
+    branch: &str,
+    list: &Path,
+    cmd: &[String],
+) -> i32 {
+    let text = match std::fs::read_to_string(list) {
+        Ok(t) => t,
+        Err(e) => {
+            say(&format!("cannot read {}: {e}", list.display()));
+            return FAILED;
+        }
+    };
+    let pins = match commit_pins(&text) {
+        Ok(p) => p,
+        Err(e) => {
+            say(&format!("{}: {e}", list.display()));
+            return crate::exit::REFUSED;
+        }
+    };
+    if !pins.is_empty() {
+        if let Some(parent) = repo.parent() {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                say(&format!("cannot create {}: {e}", parent.display()));
+                return FAILED;
+            }
+        }
+        let mut lock_path = repo.as_os_str().to_owned();
+        lock_path.push(".lock");
+        // The lock is held until this step runs `cmd`: the file is opened
+        // close-on-exec, so the exec closes it and releases the lock.
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&lock_path);
+        let lock = match lock {
+            Ok(f) => f,
+            Err(e) => {
+                say(&format!(
+                    "cannot open {}: {e}",
+                    Path::new(&lock_path).display()
+                ));
+                return FAILED;
+            }
+        };
+        // SAFETY: `lock` is an open file for the whole call.
+        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
+            say(&format!(
+                "cannot lock {}: {}",
+                Path::new(&lock_path).display(),
+                std::io::Error::last_os_error()
+            ));
+            return FAILED;
+        }
+        let r = repo.as_os_str();
+        if !repo.exists()
+            && !git(&[
+                "clone".as_ref(),
+                "--bare".as_ref(),
+                "--filter=blob:none".as_ref(),
+                "--depth=1".as_ref(),
+                "--single-branch".as_ref(),
+                "--branch".as_ref(),
+                branch.as_ref(),
+                url.as_ref(),
+                r,
+            ])
+        {
+            say(&format!("git cannot clone {url} into {}", repo.display()));
+            return FAILED;
+        }
+        let mut fetched = 0;
+        for pin in &pins {
+            let object = format!("{pin}^{{commit}}");
+            if git(&[
+                "-C".as_ref(),
+                r,
+                "cat-file".as_ref(),
+                "-e".as_ref(),
+                object.as_ref(),
+            ]) {
+                continue;
+            }
+            let got = std::iter::once(url)
+                .chain(fallbacks.iter().map(String::as_str))
+                .any(|u| {
+                    git(&[
+                        "-C".as_ref(),
+                        r,
+                        "fetch".as_ref(),
+                        "--filter=blob:none".as_ref(),
+                        "--depth=1".as_ref(),
+                        "--no-tags".as_ref(),
+                        u.as_ref(),
+                        pin.as_ref(),
+                    ])
+                });
+            if !got {
+                say(&format!(
+                    "no remote gives commit {pin} to {}",
+                    repo.display()
+                ));
+                return FAILED;
+            }
+            fetched += 1;
+        }
+        say(&format!(
+            "{} holds the {} pinned commits; {fetched} fetched",
+            repo.display(),
+            pins.len()
+        ));
+    }
+    exec_argv(&os(cmd))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn commit_pins_are_full_commits_each_once() {
+        let a = "a".repeat(40);
+        let b = "B".repeat(40);
+        let list = format!(
+            "# --from-commit=zz\nFoo-1.eb --from-commit={a}\nBar-1.eb --from-commit {b} --rebuild\nBaz-1.eb --from-commit={a}\nQux-1.eb\n"
+        );
+        assert_eq!(
+            super::commit_pins(&list).unwrap(),
+            [a.clone(), "b".repeat(40)]
+        );
+        let e = super::commit_pins("Foo-1.eb --from-commit=abc123\n").unwrap_err();
+        assert!(
+            e.contains("needs a full 40-digit commit, not `abc123`"),
+            "{e}"
+        );
+        let e = super::commit_pins("Foo-1.eb --from-commit\n").unwrap_err();
+        assert!(e.contains("not ``"), "{e}");
+    }
+
     #[test]
     fn a_template_names_its_variables_or_nothing() {
         let var = |k: &str| match k {

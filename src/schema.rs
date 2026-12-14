@@ -440,6 +440,14 @@ doc_struct! {
         #[serde(default)]
         build_robot_paths_from_env: Vec<String> => ("array of string", "[]", false,
             "Unique environment variables whose colon-separated values are EasyBuild's robot paths on the build host, in EasyBuild's order: `stack shard --build-robot-path`, once each, with `easyconfigs_repo`."),
+        easyconfigs_url: Option<String> => ("string", "none", false,
+            "Where `easyconfigs_repo` comes from: before `stack shard` runs, the shard phase clones it from here when it is missing (blobless, `easyconfigs_branch` only) and fetches each commit a `--from-commit` line pins that it lacks, under a lock on `<easyconfigs_repo>.lock`. A pin that is not a full 40-digit commit stops the phase with 78. Needs `easyconfigs_repo`."),
+        #[serde(default)]
+        easyconfigs_fallback_urls: Vec<String> => ("array of string", "[]", false,
+            "Where to fetch a pinned commit that `easyconfigs_url` does not have, in order."),
+        #[serde(default = "d_easyconfigs_branch")]
+        easyconfigs_branch: String => ("string", "develop", false,
+            "The branch a new clone of `easyconfigs_url` takes."),
         #[serde(default)]
         planning_module_dirs: Vec<String> => ("array of string", "[]", false,
             "Installed module trees read in the shard phase's own environment, with its modules loaded: `${NAME}` is the variable's value there. A tree whose variable is unset or empty, or that is not a directory, is left out; an entry that ends in `/modules` stands for its `all` tree."),
@@ -719,6 +727,10 @@ fn d_curl() -> String {
 
 fn d_when() -> String {
     "clean".into()
+}
+
+fn d_easyconfigs_branch() -> String {
+    "develop".into()
 }
 
 /// A `watch.abi_drift.probe` value: a program and its arguments. A string,

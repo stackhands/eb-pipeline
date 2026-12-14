@@ -2246,6 +2246,24 @@ fn the_removed_module_shell_keys_are_refused() {
 }
 
 #[test]
+fn easyconfigs_url_needs_a_repository() {
+    let errs = |extra: &str| {
+        site::validate(
+            &site::parse(&format!("{MINIMAL}\n[shards]\nenabled = false\n{extra}")).unwrap(),
+            None,
+        )
+    };
+    assert_eq!(
+        errs("easyconfigs_url = \"https://m/ec.git\"\n"),
+        ["shards.easyconfigs_url: needs easyconfigs_repo"]
+    );
+    assert_eq!(
+        errs("easyconfigs_fallback_urls = [\"https://u/ec.git\"]\n"),
+        ["shards.easyconfigs_fallback_urls: has no effect without easyconfigs_url"]
+    );
+}
+
+#[test]
 fn an_abi_probe_is_a_program_not_a_shell_line() {
     let with = |probe: &str| {
         format!(

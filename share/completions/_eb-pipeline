@@ -313,6 +313,18 @@ _arguments "${_arguments_options[@]}" : \
 '*::argv -- The command:_default' \
 && ret=0
 ;;
+(commit-pins)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[The bare repository]:REPO:_files' \
+'--url=[Where to clone it from, and fetch a commit from first]:URL:_default' \
+'*--fallback-url=[Where to fetch a commit from that \`--url\` does not have]:FALLBACKS:_default' \
+'--branch=[The branch a new clone takes]:BRANCH:_default' \
+'--list=[The build list]:LIST:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::argv -- The command:_default' \
+&& ret=0
+;;
 (shard-paths)
 _arguments "${_arguments_options[@]}" : \
 '*--modulepath-match=[Pattern for the MODULEPATH entries that are installed trees]:MATCHES:_default' \
@@ -363,6 +375,10 @@ _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
 (job-dir)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(commit-pins)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -506,6 +522,10 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(commit-pins)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (shard-paths)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -625,6 +645,7 @@ _eb-pipeline__subcmd__exec_commands() {
     local commands; commands=(
 'rebuild:A staged rebuild when this node has the line'\''s module file, else plain eb' \
 'job-dir:Resolve and check the job'\''s directory, then run the command' \
+'commit-pins:Give a bare easybuild-easyconfigs repository the commits a list'\''s \`--from-commit\` lines pin, then run the command' \
 'shard-paths:Add the installed module trees and robot paths of this environment to a \`stack shard\` command, then run it' \
 'modules:Load the site'\''s modules through Lmod, then run the command' \
 'env-dump:Write the environment to FILE, NUL-separated' \
@@ -638,6 +659,11 @@ _eb-pipeline__subcmd__exec__subcmd__capture_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline exec capture commands' commands "$@"
 }
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__commit-pins_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__commit-pins_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec commit-pins commands' commands "$@"
+}
 (( $+functions[_eb-pipeline__subcmd__exec__subcmd__env-dump_commands] )) ||
 _eb-pipeline__subcmd__exec__subcmd__env-dump_commands() {
     local commands; commands=()
@@ -648,6 +674,7 @@ _eb-pipeline__subcmd__exec__subcmd__help_commands() {
     local commands; commands=(
 'rebuild:A staged rebuild when this node has the line'\''s module file, else plain eb' \
 'job-dir:Resolve and check the job'\''s directory, then run the command' \
+'commit-pins:Give a bare easybuild-easyconfigs repository the commits a list'\''s \`--from-commit\` lines pin, then run the command' \
 'shard-paths:Add the installed module trees and robot paths of this environment to a \`stack shard\` command, then run it' \
 'modules:Load the site'\''s modules through Lmod, then run the command' \
 'env-dump:Write the environment to FILE, NUL-separated' \
@@ -660,6 +687,11 @@ _eb-pipeline__subcmd__exec__subcmd__help_commands() {
 _eb-pipeline__subcmd__exec__subcmd__help__subcmd__capture_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline exec help capture commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__help__subcmd__commit-pins_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__help__subcmd__commit-pins_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec help commit-pins commands' commands "$@"
 }
 (( $+functions[_eb-pipeline__subcmd__exec__subcmd__help__subcmd__env-dump_commands] )) ||
 _eb-pipeline__subcmd__exec__subcmd__help__subcmd__env-dump_commands() {
@@ -777,6 +809,7 @@ _eb-pipeline__subcmd__help__subcmd__exec_commands() {
     local commands; commands=(
 'rebuild:A staged rebuild when this node has the line'\''s module file, else plain eb' \
 'job-dir:Resolve and check the job'\''s directory, then run the command' \
+'commit-pins:Give a bare easybuild-easyconfigs repository the commits a list'\''s \`--from-commit\` lines pin, then run the command' \
 'shard-paths:Add the installed module trees and robot paths of this environment to a \`stack shard\` command, then run it' \
 'modules:Load the site'\''s modules through Lmod, then run the command' \
 'env-dump:Write the environment to FILE, NUL-separated' \
@@ -788,6 +821,11 @@ _eb-pipeline__subcmd__help__subcmd__exec_commands() {
 _eb-pipeline__subcmd__help__subcmd__exec__subcmd__capture_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline help exec capture commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__help__subcmd__exec__subcmd__commit-pins_commands] )) ||
+_eb-pipeline__subcmd__help__subcmd__exec__subcmd__commit-pins_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline help exec commit-pins commands' commands "$@"
 }
 (( $+functions[_eb-pipeline__subcmd__help__subcmd__exec__subcmd__env-dump_commands] )) ||
 _eb-pipeline__subcmd__help__subcmd__exec__subcmd__env-dump_commands() {

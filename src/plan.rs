@@ -606,6 +606,21 @@ impl<'a> Planner<'a> {
         // The trees and robot paths of the shard phase's own environment
         // are read there, by `exec shard-paths`, which appends them.
         let mut a = Vec::new();
+        if let (Some(url), Some(repo)) = (&s.easyconfigs_url, &s.easyconfigs_repo) {
+            a.extend([
+                crate::util::self_exe(),
+                "exec".into(),
+                "commit-pins".into(),
+                format!("--repo={repo}"),
+                format!("--url={url}"),
+            ]);
+            for f in &s.easyconfigs_fallback_urls {
+                a.push(format!("--fallback-url={f}"));
+            }
+            a.push(format!("--branch={}", s.easyconfigs_branch));
+            a.push(format!("--list={}", self.shard_list()));
+            a.push("--".into());
+        }
         if !s.planning_module_dirs.is_empty()
             || !s.planning_modulepath_match.is_empty()
             || s.planning_robot_paths
