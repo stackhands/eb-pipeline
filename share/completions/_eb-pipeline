@@ -356,6 +356,22 @@ _arguments "${_arguments_options[@]}" : \
 '*::argv -- The command:_default' \
 && ret=0
 ;;
+(licence-apply)
+_arguments "${_arguments_options[@]}" : \
+'--easyconfig=[The easyconfig as the line names it]:EASYCONFIG:_default' \
+'--recipe=[The easyconfig \`eb\` ran, when it is a file]:RECIPE:_files' \
+'--status=[The line'\''s build status]:STATUS:_default' \
+'*--line-option=[An option of the line \`eb\` ran]:OPTIONS:_default' \
+'--log-dir=[The line'\''s log directory]:LOG_DIR:_files' \
+'--stem=[The line'\''s log stem]:STEM:_default' \
+'*--licensed=[A licensed package]:LICENSED:_default' \
+'*--group=[NAME=GROUP\:GID of a package with a group]:GROUP:_default' \
+'*--below=[NAME=VERSION, the version from which NAME enforces its own licence]:BELOW:_default' \
+'--robot-paths-from-eb[Look the recipe up on the robot paths \`eb --show-config\` gives]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
 (modules)
 _arguments "${_arguments_options[@]}" : \
 '-h[Print help]' \
@@ -403,6 +419,10 @@ _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
 (shard-paths)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(licence-apply)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -558,6 +578,10 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(licence-apply)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (modules)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -682,6 +706,7 @@ _eb-pipeline__subcmd__exec_commands() {
 'job-dir:Resolve and check the job'\''s directory, then run the command' \
 'commit-pins:Give a bare easybuild-easyconfigs repository the commits a list'\''s \`--from-commit\` lines pin, then run the command' \
 'shard-paths:Add the installed module trees and robot paths of this environment to a \`stack shard\` command, then run it' \
+'licence-apply:Apply the site'\''s licence permissions to what one line installed' \
 'modules:Load the site'\''s modules through Lmod, then run the command' \
 'env-dump:Write the environment to FILE, NUL-separated' \
 'capture:Run the command with its standard output in FILE' \
@@ -711,6 +736,7 @@ _eb-pipeline__subcmd__exec__subcmd__help_commands() {
 'job-dir:Resolve and check the job'\''s directory, then run the command' \
 'commit-pins:Give a bare easybuild-easyconfigs repository the commits a list'\''s \`--from-commit\` lines pin, then run the command' \
 'shard-paths:Add the installed module trees and robot paths of this environment to a \`stack shard\` command, then run it' \
+'licence-apply:Apply the site'\''s licence permissions to what one line installed' \
 'modules:Load the site'\''s modules through Lmod, then run the command' \
 'env-dump:Write the environment to FILE, NUL-separated' \
 'capture:Run the command with its standard output in FILE' \
@@ -743,6 +769,11 @@ _eb-pipeline__subcmd__exec__subcmd__help__subcmd__job-dir_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline exec help job-dir commands' commands "$@"
 }
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__help__subcmd__licence-apply_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__help__subcmd__licence-apply_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec help licence-apply commands' commands "$@"
+}
 (( $+functions[_eb-pipeline__subcmd__exec__subcmd__help__subcmd__modules_commands] )) ||
 _eb-pipeline__subcmd__exec__subcmd__help__subcmd__modules_commands() {
     local commands; commands=()
@@ -762,6 +793,11 @@ _eb-pipeline__subcmd__exec__subcmd__help__subcmd__shard-paths_commands() {
 _eb-pipeline__subcmd__exec__subcmd__job-dir_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline exec job-dir commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__licence-apply_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__licence-apply_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec licence-apply commands' commands "$@"
 }
 (( $+functions[_eb-pipeline__subcmd__exec__subcmd__modules_commands] )) ||
 _eb-pipeline__subcmd__exec__subcmd__modules_commands() {
@@ -853,6 +889,7 @@ _eb-pipeline__subcmd__help__subcmd__exec_commands() {
 'job-dir:Resolve and check the job'\''s directory, then run the command' \
 'commit-pins:Give a bare easybuild-easyconfigs repository the commits a list'\''s \`--from-commit\` lines pin, then run the command' \
 'shard-paths:Add the installed module trees and robot paths of this environment to a \`stack shard\` command, then run it' \
+'licence-apply:Apply the site'\''s licence permissions to what one line installed' \
 'modules:Load the site'\''s modules through Lmod, then run the command' \
 'env-dump:Write the environment to FILE, NUL-separated' \
 'capture:Run the command with its standard output in FILE' \
@@ -878,6 +915,11 @@ _eb-pipeline__subcmd__help__subcmd__exec__subcmd__env-dump_commands() {
 _eb-pipeline__subcmd__help__subcmd__exec__subcmd__job-dir_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline help exec job-dir commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__help__subcmd__exec__subcmd__licence-apply_commands] )) ||
+_eb-pipeline__subcmd__help__subcmd__exec__subcmd__licence-apply_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline help exec licence-apply commands' commands "$@"
 }
 (( $+functions[_eb-pipeline__subcmd__help__subcmd__exec__subcmd__modules_commands] )) ||
 _eb-pipeline__subcmd__help__subcmd__exec__subcmd__modules_commands() {

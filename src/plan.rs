@@ -1398,24 +1398,33 @@ impl<'a> Planner<'a> {
                 .is_some_and(|r| r.software.contains(&name))
     }
 
-    /// The `licences.apply` command for `line`, logged as `stem`, after its
-    /// build ended as `status` with exit `code`; `None` without the command
-    /// or for a line whose package is not licensed. It runs in the line's
-    /// environment, so EB_PIPELINE_LICENCE_GROUP is there when the package
-    /// has a group at the line's version.
+    /// The licence step for `line`, which `eb` ran as `run`, logged as
+    /// `stem`, after its build ended as `status` with exit `code`: the
+    /// `licences.apply` command, or with `licences.gids` eb-pipeline's own
+    /// `exec licence-apply`; `None` without either or for a line whose
+    /// package is not licensed. It runs in the line's environment, with its
+    /// modules loaded, so EB_PIPELINE_LICENCE_GROUP is there when the
+    /// package has a group at the line's version and EasyBuild's install
+    /// path is the line's.
     pub fn licence_apply_cmd(
         &self,
         line: &ListLine,
+        run: &ListLine,
         stem: &str,
         status: &str,
         code: &str,
     ) -> Result<Option<Cmd>, Fail> {
-        let Some(cmd) = self.site().licences_on().and_then(|l| l.apply.as_ref()) else {
+        let Some(l) = self.site().licences_on() else {
             return Ok(None);
         };
         if !self.is_licensed(line) {
             return Ok(None);
         }
+        let inner = match (&l.apply, l.gids.is_empty()) {
+            (Some(cmd), _) => crate::util::split_args(cmd)?,
+            (None, false) => self.licence_step(l, line, run, stem, status),
+            (None, true) => return Ok(None),
+        };
         let mut env = self.scope.line_env(&line.easyconfig);
         env.insert("EB_PIPELINE_LINE_STATUS".into(), status.to_string());
         env.insert("EB_PIPELINE_LINE_EXIT".into(), code.to_string());
@@ -1423,10 +1432,54 @@ impl<'a> Planner<'a> {
         env.insert("EB_PIPELINE_LINE_OPTIONS".into(), line.args.join(" "));
         Ok(Some(Cmd {
             name: format!("licence-apply:{stem}"),
-            argv: self.wrapped(Role::Short, "licences", crate::util::split_args(cmd)?, true)?,
+            argv: self.wrapped(Role::Short, "licences", inner, true)?,
             env,
             note: Some("runs after every build of a licensed line".into()),
         }))
+    }
+
+    /// `eb-pipeline exec licence-apply` for `line`, which `eb` ran as `run`.
+    fn licence_step(
+        &self,
+        l: &crate::schema::Licences,
+        line: &ListLine,
+        run: &ListLine,
+        stem: &str,
+        status: &str,
+    ) -> Vec<String> {
+        let mut a = vec![
+            crate::util::self_exe(),
+            "exec".into(),
+            "licence-apply".into(),
+            format!("--easyconfig={}", line.easyconfig),
+        ];
+        if run.easyconfig.starts_with('/') {
+            a.push(format!("--recipe={}", run.easyconfig));
+        } else {
+            a.push("--robot-paths-from-eb".into());
+        }
+        a.push(format!("--status={status}"));
+        for o in &run.args {
+            a.push(format!("--line-option={o}"));
+        }
+        a.push(format!("--log-dir={}", self.scope.log_dir()));
+        a.push(format!("--stem={stem}"));
+        let mut licensed: Vec<&String> = l.groups.keys().collect();
+        if let Some(r) = &l.required {
+            licensed.extend(&r.software);
+        }
+        licensed.sort();
+        licensed.dedup();
+        for n in licensed {
+            a.push(format!("--licensed={n}"));
+        }
+        for (n, g) in &l.groups {
+            a.push(format!("--group={n}={g}:{}", l.gids[g]));
+        }
+        for (n, v) in &l.below_version {
+            a.push(format!("--below={n}={v}"));
+        }
+        a
     }
 
     /// `eb-keep-logs rotate` of the log root; with `lock_timeout`, it gives
@@ -1882,7 +1935,9 @@ pub fn build_plan(
             if site.logs_on().is_some_and(|l| l.keep_failed) {
                 cmds.push(p.keep_failed_cmd(s, "<exit-status>")?);
             }
-            if let Some(c) = p.licence_apply_cmd(l, s, "<line-status>", "<exit-status>")? {
+            if let Some(c) =
+                p.licence_apply_cmd(l, u.exec_line(i), s, "<line-status>", "<exit-status>")?
+            {
                 cmds.push(c);
             }
         }

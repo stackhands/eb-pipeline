@@ -223,6 +223,21 @@ With =planning_robot_paths= it runs =eb --show-config=, reads its =robot-paths= 
 =eb --show-config= with no robot path stops the step with 78.
 Then it runs the shard command; no shell runs between.
 
+*** The licence step
+
+With =licences.gids=, the licence step of a licensed line is =eb-pipeline exec licence-apply=, in the line's environment with its modules loaded.
+The package is the file name's first =-= field; the version part is the rest of the file name after the name, as EasyBuild's file names are read.
+A package that is not licensed is left alone; one at or above its =below_version=, compared as =sort -V= compares plain dotted versions (a version that is not plain is never exempt), enforces its own licence; one with a group is restricted to it; one with neither is refused and the line fails.
+The software root is the line's last =--installpath-software=, else =EASYBUILD_INSTALLPATH_SOFTWARE=, else =software= under =EASYBUILD_INSTALLPATH=, as EasyBuild takes it.
+The recipe is the easyconfig =eb= ran when that is a path, as a materialized =--from-commit= line's is, else the file of that name on the robot paths =eb --show-config= gives.
+The installation directory is the name the recipe declares when that holds the line's version and shares the package's group, else the package name; a declared name that is not one plain component, or that has another group, is refused and nothing is touched.
+
+For a restricted package it sets the group of that directory and makes it closed to others, or open to traversal only when a version beside it enforces its own licence; it sets the group of each version directory the decision restricts, and of everything under it without following a link, and takes every permission of others from it.
+A successful line fails when no version directory was restricted, or none of them is the one the recipe composes (=VERSION-TOOLCHAIN-VERSIONSUFFIX=), else the line's version.
+For a package that enforces its own licence it changes nothing but others' traversal of the parent.
+In both cases the =easybuild= log directory of each version is closed to others, and so are the line's logs in the log directory (=STEM.*= and =easybuild-logs/STEM=): they carry the licence number on every compile line.
+It exits 0, 1 when anything counts against the line (each reason on a =licence:= line of its log), or 78 for arguments it cannot use.
+
 *** The staged rebuild step
 
 A line that may be a staged rebuild builds as =eb-pipeline exec rebuild --module BASE --mode-file FILE --staged N -- STAGED... PLAIN...=: on the node that builds it, the =N= words after =--=, the eb-staged-rebuild command, when =BASE.lua= or =BASE= is a file there, else the rest, plain =eb=.

@@ -712,6 +712,9 @@ doc_struct! {
         #[serde(default)]
         env: BTreeMap<String, BTreeMap<String, String>> => ("table of tables", "{}", false,
             "Environment per package name, `[licences.env.<Name>]`."),
+        #[serde(default)]
+        gids: BTreeMap<String, u32> => ("table of integer", "{}", false,
+            "Unix group name to its numeric id, for every group of `groups`. With it and no `apply`, eb-pipeline applies the licence permissions itself after the build of every licensed line (`exec licence-apply`); no group database of the node is read."),
         apply: Option<String> => ("string", "none", false,
             "Command run after the build of every line whose package is in `groups` or `[licences.required]`, whatever the line's result, with EB_PIPELINE_LICENCE_GROUP (absent when the package has no group at that version), EB_PIPELINE_LINE_STATUS, EB_PIPELINE_LINE_EXIT, EB_PIPELINE_EASYCONFIG and EB_PIPELINE_LINE_OPTIONS. It applies the site's permissions to what the line installed. A non-zero status fails the line."),
     }

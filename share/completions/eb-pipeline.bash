@@ -106,6 +106,9 @@ _eb__pipeline() {
             eb__pipeline__subcmd__exec,job-dir)
                 cmd="eb__pipeline__subcmd__exec__subcmd__job__subcmd__dir"
                 ;;
+            eb__pipeline__subcmd__exec,licence-apply)
+                cmd="eb__pipeline__subcmd__exec__subcmd__licence__subcmd__apply"
+                ;;
             eb__pipeline__subcmd__exec,modules)
                 cmd="eb__pipeline__subcmd__exec__subcmd__modules"
                 ;;
@@ -129,6 +132,9 @@ _eb__pipeline() {
                 ;;
             eb__pipeline__subcmd__exec__subcmd__help,job-dir)
                 cmd="eb__pipeline__subcmd__exec__subcmd__help__subcmd__job__subcmd__dir"
+                ;;
+            eb__pipeline__subcmd__exec__subcmd__help,licence-apply)
+                cmd="eb__pipeline__subcmd__exec__subcmd__help__subcmd__licence__subcmd__apply"
                 ;;
             eb__pipeline__subcmd__exec__subcmd__help,modules)
                 cmd="eb__pipeline__subcmd__exec__subcmd__help__subcmd__modules"
@@ -213,6 +219,9 @@ _eb__pipeline() {
                 ;;
             eb__pipeline__subcmd__help__subcmd__exec,job-dir)
                 cmd="eb__pipeline__subcmd__help__subcmd__exec__subcmd__job__subcmd__dir"
+                ;;
+            eb__pipeline__subcmd__help__subcmd__exec,licence-apply)
+                cmd="eb__pipeline__subcmd__help__subcmd__exec__subcmd__licence__subcmd__apply"
                 ;;
             eb__pipeline__subcmd__help__subcmd__exec,modules)
                 cmd="eb__pipeline__subcmd__help__subcmd__exec__subcmd__modules"
@@ -526,7 +535,7 @@ _eb__pipeline() {
             return 0
             ;;
         eb__subcmd__pipeline__subcmd__exec)
-            opts="-h --help rebuild job-dir commit-pins shard-paths modules env-dump capture help"
+            opts="-h --help rebuild job-dir commit-pins shard-paths licence-apply modules env-dump capture help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -606,7 +615,7 @@ _eb__pipeline() {
             return 0
             ;;
         eb__subcmd__pipeline__subcmd__exec__subcmd__help)
-            opts="rebuild job-dir commit-pins shard-paths modules env-dump capture help"
+            opts="rebuild job-dir commit-pins shard-paths licence-apply modules env-dump capture help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -689,6 +698,20 @@ _eb__pipeline() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        eb__subcmd__pipeline__subcmd__exec__subcmd__help__subcmd__licence__subcmd__apply)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         eb__subcmd__pipeline__subcmd__exec__subcmd__help__subcmd__modules)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
@@ -738,6 +761,56 @@ _eb__pipeline() {
                 return 0
             fi
             case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        eb__subcmd__pipeline__subcmd__exec__subcmd__licence__subcmd__apply)
+            opts="-h --easyconfig --recipe --status --line-option --log-dir --stem --licensed --group --below --robot-paths-from-eb --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --easyconfig)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --recipe)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --status)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --line-option)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --log-dir)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --stem)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --licensed)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --group)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --below)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -950,7 +1023,7 @@ _eb__pipeline() {
             return 0
             ;;
         eb__subcmd__pipeline__subcmd__help__subcmd__exec)
-            opts="rebuild job-dir commit-pins shard-paths modules env-dump capture"
+            opts="rebuild job-dir commit-pins shard-paths licence-apply modules env-dump capture"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1006,6 +1079,20 @@ _eb__pipeline() {
             return 0
             ;;
         eb__subcmd__pipeline__subcmd__help__subcmd__exec__subcmd__job__subcmd__dir)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        eb__subcmd__pipeline__subcmd__help__subcmd__exec__subcmd__licence__subcmd__apply)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )

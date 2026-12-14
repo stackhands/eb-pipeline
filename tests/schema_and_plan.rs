@@ -3172,6 +3172,52 @@ fn licence_apply_is_planned_after_each_licensed_line_with_its_group() {
 }
 
 #[test]
+fn with_gids_eb_pipeline_plans_its_own_licence_step() {
+    let site = format!(
+        "{MINIMAL}\n[licences]\nexempt = [\"ANSYS\"]\n[licences.groups]\nVASP6 = \"vasp6\"\n[licences.gids]\nvasp6 = 4242\n[licences.below_version]\nVASP6 = \"6.6.0\"\n[licences.required]\nsoftware = [\"VASP6\", \"ANSYS\"]\n"
+    );
+    let v = plan_of(
+        &site,
+        "VASP6-6.5.1-foss-2025a.eb --installpath-software=/x\nFoo-1.0-foss-2025a.eb\n",
+        "other",
+    );
+    let c = &phase(&v, "build")["commands"];
+    assert_eq!(c[1]["name"], "licence-apply:VASP6-6.5.1-foss-2025a");
+    let a = argv_of(&c[1]);
+    let at = a.iter().position(|w| w == "licence-apply").unwrap();
+    assert_eq!(a[at - 1], "exec");
+    for want in [
+        "--easyconfig=VASP6-6.5.1-foss-2025a.eb",
+        "--robot-paths-from-eb",
+        "--status=<line-status>",
+        "--line-option=--installpath-software=/x",
+        "--stem=VASP6-6.5.1-foss-2025a",
+        "--licensed=ANSYS",
+        "--licensed=VASP6",
+        "--group=VASP6=vasp6:4242",
+        "--below=VASP6=6.6.0",
+    ] {
+        assert!(a.iter().any(|w| w == want), "{want} not in {a:?}");
+    }
+    assert_eq!(c.as_array().unwrap().len(), 3, "Foo is not licensed");
+
+    let errs = |extra: &str| {
+        site::validate(
+            &site::parse(&format!("{MINIMAL}\n[licences]\n{extra}")).unwrap(),
+            None,
+        )
+    };
+    assert!(
+        errs("[licences.groups]\nVASP6 = \"vasp6\"\n[licences.gids]\nother = 1\n")
+            .contains(&"licences.gids: no id for group `vasp6` of `VASP6`".to_string())
+    );
+    assert!(errs(
+        "apply = \"/x\"\n[licences.groups]\nVASP6 = \"vasp6\"\n[licences.gids]\nvasp6 = 1\n"
+    )
+    .contains(&"licences.gids: set gids or apply, not both".to_string()));
+}
+
+#[test]
 fn an_empty_licence_apply_is_refused() {
     let text =
         format!("{MINIMAL}\n[licences]\napply = \"  \"\n[licences.groups]\nVASP6 = \"vasp6\"\n");

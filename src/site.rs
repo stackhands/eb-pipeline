@@ -1666,6 +1666,18 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
         for (package, values) in &l.env {
             validate_env_map(&format!("licences.env.{package}"), values, &mut e);
         }
+        if !l.gids.is_empty() {
+            if l.apply.is_some() {
+                e.push("licences.gids: set gids or apply, not both".into());
+            }
+            for (package, group) in &l.groups {
+                if !l.gids.contains_key(group) {
+                    e.push(format!(
+                        "licences.gids: no id for group `{group}` of `{package}`"
+                    ));
+                }
+            }
+        }
         if let Some(cmd) = &l.apply {
             match split_args(cmd) {
                 Err(err) => e.push(format!("licences.apply: {}", err.msg)),

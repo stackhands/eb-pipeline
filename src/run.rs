@@ -1979,7 +1979,16 @@ pub fn run(planner: &Planner, lines: &[ListLine], opts: &Options<'_>) -> RunResu
             }
             if interrupted().is_none() {
                 apply_licence(
-                    &mut st, p, l, s, &mut lr, &env, &unset_env, &log_dir, &target,
+                    &mut st,
+                    p,
+                    l,
+                    u.exec_line(li),
+                    s,
+                    &mut lr,
+                    &env,
+                    &unset_env,
+                    &log_dir,
+                    &target,
                 );
             }
             st.res.lines.push(lr);
@@ -2247,7 +2256,7 @@ pub fn run(planner: &Planner, lines: &[ListLine], opts: &Options<'_>) -> RunResu
     finish(st, None)
 }
 
-/// Run `licences.apply` after the build of a licensed line, whatever its
+/// Run the licence step after the build of a licensed line, whatever its
 /// result: a failed build can leave an installation behind, and the command
 /// decides who may read it. A command that cannot start or exits non-zero
 /// fails the line, since the permissions it was to set are not in place.
@@ -2256,6 +2265,7 @@ fn apply_licence(
     st: &mut State,
     p: &Planner,
     l: &ListLine,
+    run: &ListLine,
     s: &str,
     lr: &mut LineResult,
     env: &BTreeMap<String, String>,
@@ -2264,7 +2274,7 @@ fn apply_licence(
     target: &str,
 ) {
     let code = lr.exit_code.map_or_else(String::new, |c| c.to_string());
-    let cmd = match p.licence_apply_cmd(l, s, &lr.status, &code) {
+    let cmd = match p.licence_apply_cmd(l, run, s, &lr.status, &code) {
         Ok(Some(c)) => c,
         Ok(None) => return,
         Err(f) => {

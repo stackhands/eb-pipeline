@@ -453,6 +453,39 @@ enum ExecCmd {
         #[arg(last = true, required = true)]
         argv: Vec<String>,
     },
+    /// Apply the site's licence permissions to what one line installed.
+    LicenceApply {
+        /// The easyconfig as the line names it.
+        #[arg(long)]
+        easyconfig: String,
+        /// The easyconfig `eb` ran, when it is a file.
+        #[arg(long)]
+        recipe: Option<PathBuf>,
+        /// The line's build status.
+        #[arg(long)]
+        status: String,
+        /// An option of the line `eb` ran.
+        #[arg(long = "line-option", allow_hyphen_values = true)]
+        options: Vec<String>,
+        /// The line's log directory.
+        #[arg(long)]
+        log_dir: PathBuf,
+        /// The line's log stem.
+        #[arg(long)]
+        stem: String,
+        /// A licensed package.
+        #[arg(long)]
+        licensed: Vec<String>,
+        /// NAME=GROUP:GID of a package with a group.
+        #[arg(long)]
+        group: Vec<String>,
+        /// NAME=VERSION, the version from which NAME enforces its own licence.
+        #[arg(long)]
+        below: Vec<String>,
+        /// Look the recipe up on the robot paths `eb --show-config` gives.
+        #[arg(long)]
+        robot_paths_from_eb: bool,
+    },
     /// Load the site's modules through Lmod, then run the command.
     Modules {
         /// The command.
@@ -510,6 +543,29 @@ fn cmd_exec(step: &ExecCmd) -> i32 {
             build_robot_paths,
             argv,
         } => exec::shard_paths(matches, templates, *robot_paths, *build_robot_paths, argv),
+        ExecCmd::LicenceApply {
+            easyconfig,
+            recipe,
+            status,
+            options,
+            log_dir,
+            stem,
+            licensed,
+            group,
+            below,
+            robot_paths_from_eb,
+        } => eb_pipeline::licence::step(&eb_pipeline::licence::StepArgs {
+            easyconfig: easyconfig.clone(),
+            recipe: recipe.clone(),
+            status: status.clone(),
+            options: options.clone(),
+            log_dir: log_dir.clone(),
+            stem: stem.clone(),
+            licensed: licensed.clone(),
+            groups: group.clone(),
+            below: below.clone(),
+            robot_paths_from_eb: *robot_paths_from_eb,
+        }),
         ExecCmd::Modules { argv } => exec::modules(argv),
         ExecCmd::EnvDump { file } => exec::env_dump(file),
         ExecCmd::Capture { file, argv } => exec::capture(file, argv),

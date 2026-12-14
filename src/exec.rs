@@ -474,6 +474,24 @@ pub fn show_config_robot_paths(text: &str) -> Vec<String> {
     Vec::new()
 }
 
+/// EasyBuild's robot paths in this environment, from `eb --show-config`.
+pub fn eb_robot_paths() -> Result<Vec<String>, String> {
+    let out = Command::new("eb")
+        .arg("--show-config")
+        .stdin(Stdio::null())
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|e| format!("cannot run eb --show-config: {e}"))?;
+    if !out.status.success() {
+        return Err("eb --show-config failed".into());
+    }
+    let paths = show_config_robot_paths(&String::from_utf8_lossy(&out.stdout));
+    if paths.is_empty() {
+        return Err("eb --show-config gave no robot path".into());
+    }
+    Ok(paths)
+}
+
 /// `exec shard-paths`: append the installed module trees of this
 /// environment to `cmd` as `--installed-modules-dir`, and with `robot` the
 /// robot paths `eb --show-config` gives, last first as `--easyconfigs` (the
