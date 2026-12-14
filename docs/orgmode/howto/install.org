@@ -6,8 +6,8 @@
 
 Install the =eb-pipeline= command for the account that runs the builds, from a release or from source.
 
-These pages describe the development branch. The latest release is 0.9.0.
-Release 0.8.1 is older: it has none of the =[list]= policy keys (=allowed_options=, =easyconfig_trees=, =require_module=) and no =[site] env_overrides=, it follows a symbolic link placed where a log or lock file goes, and it accepts a job directory another user owns.
+These pages describe the development branch. The latest release is 0.9.1.
+Release 0.9.0 is older: =run= hands its phases the log root and the site file as written, so a root or site file reached through a link that resolves per node names another file on the node a phase runs on.
 Release 0.8.0 is older: its module wrapper leaves =bootstrap_modulepath= off =MODULEPATH= after =module purge=, so a site EasyBuild module there does not load, and it exports =configs_repo= as =EASYBUILD_CONFIGS_REPOPATH=, which EasyBuild 5 refuses.
 The [[https://github.com/stackhands/eb-pipeline/blob/main/CHANGELOG.md][changelog]] lists the rest.
 
