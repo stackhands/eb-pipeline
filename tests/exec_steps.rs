@@ -400,3 +400,90 @@ fn a_command_that_cannot_run_exits_as_a_shell_would() {
         .unwrap();
     assert_eq!(o.status.code(), Some(126), "{o:?}");
 }
+
+// ------------------------------------------------------------------ shard-paths
+
+#[test]
+fn shard_paths_appends_the_trees_and_robot_paths_of_its_environment() {
+    let d = tempfile::tempdir().unwrap();
+    let bin = d.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let sw = d.path().join("sw/modules/all");
+    let site = d.path().join("site/2026.06/zen4/modules/all");
+    std::fs::create_dir_all(&sw).unwrap();
+    std::fs::create_dir_all(&site).unwrap();
+    write_exec(
+        &bin.join("eb"),
+        "#!/bin/sh\n[ \"$1\" = --show-config ] || exit 9\necho \"robot-paths (E) = /r1, /r2\"\n",
+    );
+    let out = d.path().join("args");
+    write_exec(
+        &bin.join("record"),
+        &format!(
+            "#!/bin/sh\nfor a; do echo \"$a\"; done > {}\n",
+            out.display()
+        ),
+    );
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let o = exec("shard-paths")
+        .args([
+            "--modulepath-match=*/2026.06/*/modules/all",
+            "--module-dir=${SW_ROOT}/modules/all",
+            "--module-dir=${NOT_SET}/modules/all",
+            "--robot-paths",
+            "--build-robot-paths",
+            "--",
+            "record",
+            "stack",
+            "shard",
+        ])
+        .env("PATH", &path)
+        .env("SW_ROOT", d.path().join("sw"))
+        .env_remove("NOT_SET")
+        .env(
+            "MODULEPATH",
+            format!("{}:/elsewhere/modules/all", site.display()),
+        )
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    let args = std::fs::read_to_string(&out).unwrap();
+    assert_eq!(
+        args.lines().collect::<Vec<_>>(),
+        [
+            "stack",
+            "shard",
+            "--installed-modules-dir",
+            &sw.display().to_string(),
+            "--installed-modules-dir",
+            &site.display().to_string(),
+            "--easyconfigs",
+            "/r2",
+            "--easyconfigs",
+            "/r1",
+            "--build-robot-path",
+            "/r1",
+            "--build-robot-path",
+            "/r2",
+        ]
+    );
+
+    // No robot path from eb stops the step with 78, before the command.
+    write_exec(
+        &bin.join("eb"),
+        "#!/bin/sh\necho \"buildpath (D) = /tmp\"\n",
+    );
+    std::fs::remove_file(&out).unwrap();
+    let o = exec("shard-paths")
+        .args(["--robot-paths", "--", "record"])
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(78), "{}", text(&o.stderr));
+    assert!(
+        text(&o.stderr).contains("gave no robot path"),
+        "{}",
+        text(&o.stderr)
+    );
+    assert!(!out.exists());
+}

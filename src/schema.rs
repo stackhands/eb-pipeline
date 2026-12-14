@@ -440,6 +440,15 @@ doc_struct! {
         #[serde(default)]
         build_robot_paths_from_env: Vec<String> => ("array of string", "[]", false,
             "Unique environment variables whose colon-separated values are EasyBuild's robot paths on the build host, in EasyBuild's order: `stack shard --build-robot-path`, once each, with `easyconfigs_repo`."),
+        #[serde(default)]
+        planning_module_dirs: Vec<String> => ("array of string", "[]", false,
+            "Installed module trees read in the shard phase's own environment, with its modules loaded: `${NAME}` is the variable's value there. A tree whose variable is unset or empty, or that is not a directory, is left out; an entry that ends in `/modules` stands for its `all` tree."),
+        #[serde(default)]
+        planning_modulepath_match: Vec<String> => ("array of string", "[]", false,
+            "Patterns, as fnmatch(3) reads them (`*` matches `/` too), for the `MODULEPATH` entries of the shard phase's environment that are installed module trees, as `planning_module_dirs` are."),
+        #[serde(default)]
+        planning_robot_paths: bool => ("boolean", "false", false,
+            "Read EasyBuild's robot paths with `eb --show-config` in the shard phase's environment: appended to `easyconfigs` last first (the last tree wins in `stack shard`, the first in EasyBuild), and with `easyconfigs_repo` given to `--build-robot-path` in EasyBuild's order."),
     }
 }
 

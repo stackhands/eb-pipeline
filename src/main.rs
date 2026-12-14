@@ -384,6 +384,25 @@ enum ExecCmd {
         #[arg(last = true, required = true)]
         argv: Vec<String>,
     },
+    /// Add the installed module trees and robot paths of this environment
+    /// to a `stack shard` command, then run it.
+    ShardPaths {
+        /// Pattern for the MODULEPATH entries that are installed trees.
+        #[arg(long = "modulepath-match")]
+        matches: Vec<String>,
+        /// Installed module tree, with `${NAME}` taken from the environment.
+        #[arg(long = "module-dir")]
+        templates: Vec<String>,
+        /// Add the robot paths `eb --show-config` gives as `--easyconfigs`.
+        #[arg(long)]
+        robot_paths: bool,
+        /// Add them as `--build-robot-path` too.
+        #[arg(long, requires = "robot_paths")]
+        build_robot_paths: bool,
+        /// The command.
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
+    },
     /// Load the site's modules through Lmod, then run the command.
     Modules {
         /// The command.
@@ -425,6 +444,13 @@ fn cmd_exec(step: &ExecCmd) -> i32 {
             exec::rebuild(module, mode_file, s, plain)
         }
         ExecCmd::JobDir { resume, argv } => exec::job_dir(*resume, argv),
+        ExecCmd::ShardPaths {
+            matches,
+            templates,
+            robot_paths,
+            build_robot_paths,
+            argv,
+        } => exec::shard_paths(matches, templates, *robot_paths, *build_robot_paths, argv),
         ExecCmd::Modules { argv } => exec::modules(argv),
         ExecCmd::EnvDump { file } => exec::env_dump(file),
         ExecCmd::Capture { file, argv } => exec::capture(file, argv),

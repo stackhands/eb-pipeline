@@ -103,6 +103,9 @@ _eb__pipeline() {
             eb__pipeline__subcmd__exec,rebuild)
                 cmd="eb__pipeline__subcmd__exec__subcmd__rebuild"
                 ;;
+            eb__pipeline__subcmd__exec,shard-paths)
+                cmd="eb__pipeline__subcmd__exec__subcmd__shard__subcmd__paths"
+                ;;
             eb__pipeline__subcmd__exec__subcmd__help,capture)
                 cmd="eb__pipeline__subcmd__exec__subcmd__help__subcmd__capture"
                 ;;
@@ -120,6 +123,9 @@ _eb__pipeline() {
                 ;;
             eb__pipeline__subcmd__exec__subcmd__help,rebuild)
                 cmd="eb__pipeline__subcmd__exec__subcmd__help__subcmd__rebuild"
+                ;;
+            eb__pipeline__subcmd__exec__subcmd__help,shard-paths)
+                cmd="eb__pipeline__subcmd__exec__subcmd__help__subcmd__shard__subcmd__paths"
                 ;;
             eb__pipeline__subcmd__help,audit)
                 cmd="eb__pipeline__subcmd__help__subcmd__audit"
@@ -192,6 +198,9 @@ _eb__pipeline() {
                 ;;
             eb__pipeline__subcmd__help__subcmd__exec,rebuild)
                 cmd="eb__pipeline__subcmd__help__subcmd__exec__subcmd__rebuild"
+                ;;
+            eb__pipeline__subcmd__help__subcmd__exec,shard-paths)
+                cmd="eb__pipeline__subcmd__help__subcmd__exec__subcmd__shard__subcmd__paths"
                 ;;
             *)
                 ;;
@@ -482,7 +491,7 @@ _eb__pipeline() {
             return 0
             ;;
         eb__subcmd__pipeline__subcmd__exec)
-            opts="-h --help rebuild job-dir modules env-dump capture help"
+            opts="-h --help rebuild job-dir shard-paths modules env-dump capture help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -524,7 +533,7 @@ _eb__pipeline() {
             return 0
             ;;
         eb__subcmd__pipeline__subcmd__exec__subcmd__help)
-            opts="rebuild job-dir modules env-dump capture help"
+            opts="rebuild job-dir shard-paths modules env-dump capture help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -621,6 +630,20 @@ _eb__pipeline() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        eb__subcmd__pipeline__subcmd__exec__subcmd__help__subcmd__shard__subcmd__paths)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         eb__subcmd__pipeline__subcmd__exec__subcmd__job__subcmd__dir)
             opts="-h --resume --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
@@ -665,6 +688,28 @@ _eb__pipeline() {
                     return 0
                     ;;
                 --staged)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        eb__subcmd__pipeline__subcmd__exec__subcmd__shard__subcmd__paths)
+            opts="-h --modulepath-match --module-dir --robot-paths --build-robot-paths --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --modulepath-match)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --module-dir)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -804,7 +849,7 @@ _eb__pipeline() {
             return 0
             ;;
         eb__subcmd__pipeline__subcmd__help__subcmd__exec)
-            opts="rebuild job-dir modules env-dump capture"
+            opts="rebuild job-dir shard-paths modules env-dump capture"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -874,6 +919,20 @@ _eb__pipeline() {
             return 0
             ;;
         eb__subcmd__pipeline__subcmd__help__subcmd__exec__subcmd__rebuild)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        eb__subcmd__pipeline__subcmd__help__subcmd__exec__subcmd__shard__subcmd__paths)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )

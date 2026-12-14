@@ -313,6 +313,17 @@ _arguments "${_arguments_options[@]}" : \
 '*::argv -- The command:_default' \
 && ret=0
 ;;
+(shard-paths)
+_arguments "${_arguments_options[@]}" : \
+'*--modulepath-match=[Pattern for the MODULEPATH entries that are installed trees]:MATCHES:_default' \
+'*--module-dir=[Installed module tree, with \`\${NAME}\` taken from the environment]:TEMPLATES:_default' \
+'--robot-paths[Add the robot paths \`eb --show-config\` gives as \`--easyconfigs\`]' \
+'--build-robot-paths[Add them as \`--build-robot-path\` too]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::argv -- The command:_default' \
+&& ret=0
+;;
 (modules)
 _arguments "${_arguments_options[@]}" : \
 '-h[Print help]' \
@@ -352,6 +363,10 @@ _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
 (job-dir)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(shard-paths)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -491,6 +506,10 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(shard-paths)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (modules)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -606,6 +625,7 @@ _eb-pipeline__subcmd__exec_commands() {
     local commands; commands=(
 'rebuild:A staged rebuild when this node has the line'\''s module file, else plain eb' \
 'job-dir:Resolve and check the job'\''s directory, then run the command' \
+'shard-paths:Add the installed module trees and robot paths of this environment to a \`stack shard\` command, then run it' \
 'modules:Load the site'\''s modules through Lmod, then run the command' \
 'env-dump:Write the environment to FILE, NUL-separated' \
 'capture:Run the command with its standard output in FILE' \
@@ -628,6 +648,7 @@ _eb-pipeline__subcmd__exec__subcmd__help_commands() {
     local commands; commands=(
 'rebuild:A staged rebuild when this node has the line'\''s module file, else plain eb' \
 'job-dir:Resolve and check the job'\''s directory, then run the command' \
+'shard-paths:Add the installed module trees and robot paths of this environment to a \`stack shard\` command, then run it' \
 'modules:Load the site'\''s modules through Lmod, then run the command' \
 'env-dump:Write the environment to FILE, NUL-separated' \
 'capture:Run the command with its standard output in FILE' \
@@ -665,6 +686,11 @@ _eb-pipeline__subcmd__exec__subcmd__help__subcmd__rebuild_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline exec help rebuild commands' commands "$@"
 }
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__help__subcmd__shard-paths_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__help__subcmd__shard-paths_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec help shard-paths commands' commands "$@"
+}
 (( $+functions[_eb-pipeline__subcmd__exec__subcmd__job-dir_commands] )) ||
 _eb-pipeline__subcmd__exec__subcmd__job-dir_commands() {
     local commands; commands=()
@@ -679,6 +705,11 @@ _eb-pipeline__subcmd__exec__subcmd__modules_commands() {
 _eb-pipeline__subcmd__exec__subcmd__rebuild_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline exec rebuild commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__shard-paths_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__shard-paths_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec shard-paths commands' commands "$@"
 }
 (( $+functions[_eb-pipeline__subcmd__explain_commands] )) ||
 _eb-pipeline__subcmd__explain_commands() {
@@ -746,6 +777,7 @@ _eb-pipeline__subcmd__help__subcmd__exec_commands() {
     local commands; commands=(
 'rebuild:A staged rebuild when this node has the line'\''s module file, else plain eb' \
 'job-dir:Resolve and check the job'\''s directory, then run the command' \
+'shard-paths:Add the installed module trees and robot paths of this environment to a \`stack shard\` command, then run it' \
 'modules:Load the site'\''s modules through Lmod, then run the command' \
 'env-dump:Write the environment to FILE, NUL-separated' \
 'capture:Run the command with its standard output in FILE' \
@@ -776,6 +808,11 @@ _eb-pipeline__subcmd__help__subcmd__exec__subcmd__modules_commands() {
 _eb-pipeline__subcmd__help__subcmd__exec__subcmd__rebuild_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline help exec rebuild commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__help__subcmd__exec__subcmd__shard-paths_commands] )) ||
+_eb-pipeline__subcmd__help__subcmd__exec__subcmd__shard-paths_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline help exec shard-paths commands' commands "$@"
 }
 (( $+functions[_eb-pipeline__subcmd__help__subcmd__explain_commands] )) ||
 _eb-pipeline__subcmd__help__subcmd__explain_commands() {

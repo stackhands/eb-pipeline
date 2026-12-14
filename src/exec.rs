@@ -393,8 +393,231 @@ pub fn modules(cmd: &[String]) -> i32 {
     exec_argv(&os(cmd))
 }
 
+// ------------------------------------------------------------------ shard-paths
+
+/// `template` with each `${NAME}` replaced by `var(NAME)`; None when a name
+/// is unset or empty, or a `${` is not closed.
+pub fn expand_vars(template: &str, var: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(i) = rest.find("${") {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 2..];
+        let j = after.find('}')?;
+        out.push_str(&var(&after[..j]).filter(|v| !v.is_empty())?);
+        rest = &after[j + 1..];
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+/// Whether `s` matches the shell pattern `pattern`, as fnmatch(3) reads it
+/// with no flags: `*` matches a `/` too.
+pub fn fnmatch(pattern: &str, s: &str) -> bool {
+    let (Ok(p), Ok(s)) = (CString::new(pattern), CString::new(s)) else {
+        return false;
+    };
+    // SAFETY: two NUL-terminated strings and no flags.
+    unsafe { libc::fnmatch(p.as_ptr(), s.as_ptr(), 0) == 0 }
+}
+
+/// The installed module trees of an environment: the trees `templates`
+/// name, then the MODULEPATH entries a pattern of `matches` takes, an entry
+/// that ends in `/modules` standing for its `all` tree; each once, in that
+/// order, and only the ones that are directories.
+pub fn shard_module_dirs(
+    templates: &[String],
+    matches: &[String],
+    var: &dyn Fn(&str) -> Option<String>,
+) -> Vec<String> {
+    let mut dirs: Vec<String> = templates
+        .iter()
+        .filter_map(|t| expand_vars(t, var))
+        .collect();
+    let modulepath = var("MODULEPATH").unwrap_or_default();
+    for m in modulepath.split(':').filter(|m| !m.is_empty()) {
+        if matches.iter().any(|g| fnmatch(g, m)) {
+            dirs.push(match m.strip_suffix('/') {
+                Some(m) => m.to_string(),
+                None => m.to_string(),
+            });
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    for d in dirs {
+        let d = if d.ends_with("/modules") {
+            format!("{d}/all")
+        } else {
+            d
+        };
+        if !out.contains(&d) && Path::new(&d).is_dir() {
+            out.push(d);
+        }
+    }
+    out
+}
+
+/// EasyBuild's robot paths, in its order, from the `robot-paths (X) = ...`
+/// line of `eb --show-config`.
+pub fn show_config_robot_paths(text: &str) -> Vec<String> {
+    for line in text.lines() {
+        let Some(rest) = line.strip_prefix("robot-paths") else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let Some(rest) = rest.strip_prefix('(') else {
+            continue;
+        };
+        let Some((tag, value)) = rest.split_once(')') else {
+            continue;
+        };
+        if !tag.bytes().all(|b| b.is_ascii_uppercase()) {
+            continue;
+        }
+        let Some(value) = value.trim_start().strip_prefix('=') else {
+            continue;
+        };
+        return value
+            .split(',')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(str::to_string)
+            .collect();
+    }
+    Vec::new()
+}
+
+/// `exec shard-paths`: append the installed module trees of this
+/// environment to `cmd` as `--installed-modules-dir`, and with `robot` the
+/// robot paths `eb --show-config` gives, last first as `--easyconfigs` (the
+/// last tree wins in `stack shard`, the first in EasyBuild) and with
+/// `build_robot` in EasyBuild's order as `--build-robot-path`; then run it.
+pub fn shard_paths(
+    matches: &[String],
+    templates: &[String],
+    robot: bool,
+    build_robot: bool,
+    cmd: &[String],
+) -> i32 {
+    let var = |k: &str| std::env::var(k).ok();
+    let mut argv = cmd.to_vec();
+    for d in shard_module_dirs(templates, matches, &var) {
+        argv.push("--installed-modules-dir".into());
+        argv.push(d);
+    }
+    if robot {
+        let out = match Command::new("eb")
+            .arg("--show-config")
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::inherit())
+            .output()
+        {
+            Ok(o) => o,
+            Err(e) => {
+                say(&format!("cannot run eb --show-config: {e}"));
+                return if e.kind() == std::io::ErrorKind::NotFound {
+                    127
+                } else {
+                    126
+                };
+            }
+        };
+        if !out.status.success() {
+            say("eb --show-config failed, so the shard plan has no robot paths");
+            return out.status.code().unwrap_or(FAILED);
+        }
+        let paths = show_config_robot_paths(&String::from_utf8_lossy(&out.stdout));
+        if paths.is_empty() {
+            say("eb --show-config gave no robot path, which the shard plan needs");
+            return crate::exit::REFUSED;
+        }
+        for p in paths.iter().rev() {
+            argv.push("--easyconfigs".into());
+            argv.push(p.clone());
+        }
+        if build_robot {
+            for p in &paths {
+                argv.push("--build-robot-path".into());
+                argv.push(p.clone());
+            }
+        }
+    }
+    exec_argv(&os(&argv))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_template_names_its_variables_or_nothing() {
+        let var = |k: &str| match k {
+            "A" => Some("/a".to_string()),
+            "E" => Some(String::new()),
+            _ => None,
+        };
+        assert_eq!(
+            super::expand_vars("${A}/modules/all", &var).as_deref(),
+            Some("/a/modules/all")
+        );
+        assert_eq!(super::expand_vars("${E}/x", &var), None);
+        assert_eq!(super::expand_vars("${U}/x", &var), None);
+        assert_eq!(super::expand_vars("${A", &var), None);
+        assert_eq!(
+            super::expand_vars("/plain", &var).as_deref(),
+            Some("/plain")
+        );
+    }
+
+    #[test]
+    fn the_robot_paths_line_of_show_config_reads_in_order() {
+        let text = "#\n# Current EasyBuild configuration\n#\nbuildpath      (E) = /tmp\nrobot-paths    (E) = /a/easyconfigs, /b ,/c\nrobot-paths-x (D) = /no\n";
+        assert_eq!(
+            super::show_config_robot_paths(text),
+            ["/a/easyconfigs", "/b", "/c"]
+        );
+        assert!(super::show_config_robot_paths("robot-paths (e) = /a\n").is_empty());
+        assert!(super::show_config_robot_paths("").is_empty());
+    }
+
+    #[test]
+    fn module_trees_come_from_templates_and_matching_modulepath_entries() {
+        let root = tempfile::tempdir().unwrap();
+        let r = root.path().display().to_string();
+        for d in [
+            "sw/modules/all",
+            "x/2026.06/zen4/modules/all",
+            "y/2026.06/a100/modules/all",
+            "z/2025/modules/all",
+        ] {
+            std::fs::create_dir_all(root.path().join(d)).unwrap();
+        }
+        let mp = format!("{r}/x/2026.06/zen4/modules/all:{r}/y/2026.06/a100/modules:{r}/z/2025/modules/all:{r}/gone/2026.06/q/modules");
+        let var = |k: &str| match k {
+            "MODULEPATH" => Some(mp.clone()),
+            "SW" => Some(format!("{r}/sw")),
+            _ => None,
+        };
+        let dirs = super::shard_module_dirs(
+            &[
+                "${SW}/modules/all".into(),
+                "${UNSET}/modules/all".into(),
+                "${SW}/modules".into(),
+            ],
+            &[
+                "*/2026.06/*/modules/all".into(),
+                "*/2026.06/*/modules".into(),
+            ],
+            &var,
+        );
+        assert_eq!(
+            dirs,
+            [
+                format!("{r}/sw/modules/all"),
+                format!("{r}/x/2026.06/zen4/modules/all"),
+                format!("{r}/y/2026.06/a100/modules/all"),
+            ]
+        );
+    }
+
     #[test]
     fn a_job_dir_with_an_unknown_user_is_refused_not_left_empty() {
         assert_eq!(

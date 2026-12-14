@@ -208,6 +208,14 @@ When =filesystems.job_dir= is set, every command that =run= or =watch= starts wi
 It then replaces itself with the module wrapper, when there is one, or the command.
 It replaces the placeholders as text, without expanding what it puts in, so a space or a =$= in a path reaches the command as written.
 
+*** The shard paths step
+
+With =planning_module_dirs=, =planning_modulepath_match= or =planning_robot_paths= in =[shards]=, the shard command runs =eb-pipeline exec shard-paths= inside the module step, so it sees the environment the target's modules give.
+It expands each =planning_module_dirs= entry from that environment, takes the =MODULEPATH= entries a =planning_modulepath_match= pattern matches, keeps the ones that are directories, and appends each as =--installed-modules-dir=.
+With =planning_robot_paths= it runs =eb --show-config=, reads its =robot-paths= line, and appends those paths, last first, as =--easyconfigs=, and with =easyconfigs_repo= in EasyBuild's order as =--build-robot-path=.
+=eb --show-config= with no robot path stops the step with 78.
+Then it runs the shard command; no shell runs between.
+
 *** The staged rebuild step
 
 A line that may be a staged rebuild builds as =eb-pipeline exec rebuild --module BASE --mode-file FILE --staged N -- STAGED... PLAIN...=: on the node that builds it, the =N= words after =--=, the eb-staged-rebuild command, when =BASE.lua= or =BASE= is a file there, else the rest, plain =eb=.

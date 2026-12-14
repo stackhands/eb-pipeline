@@ -603,7 +603,29 @@ impl<'a> Planner<'a> {
     /// `[shards]` active.
     pub fn shard_cmd(&self) -> Result<Cmd, Fail> {
         let s = self.site().shards_on().expect("shards active");
-        let mut a = vec![
+        // The trees and robot paths of the shard phase's own environment
+        // are read there, by `exec shard-paths`, which appends them.
+        let mut a = Vec::new();
+        if !s.planning_module_dirs.is_empty()
+            || !s.planning_modulepath_match.is_empty()
+            || s.planning_robot_paths
+        {
+            a.extend([crate::util::self_exe(), "exec".into(), "shard-paths".into()]);
+            for g in &s.planning_modulepath_match {
+                a.push(format!("--modulepath-match={g}"));
+            }
+            for d in &s.planning_module_dirs {
+                a.push(format!("--module-dir={d}"));
+            }
+            if s.planning_robot_paths {
+                a.push("--robot-paths".into());
+                if s.easyconfigs_repo.is_some() {
+                    a.push("--build-robot-paths".into());
+                }
+            }
+            a.push("--".into());
+        }
+        a.extend([
             Tool::EbStack.bin(self.site()),
             "stack".into(),
             "shard".into(),
@@ -613,7 +635,7 @@ impl<'a> Planner<'a> {
             s.count.to_string(),
             "--out-dir".into(),
             self.shard_dir(),
-        ];
+        ]);
         for e in self.with_env_values(s.easyconfigs.clone(), &s.easyconfigs_from_env) {
             a.push("--easyconfigs".into());
             a.push(e);

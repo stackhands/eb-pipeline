@@ -275,6 +275,28 @@ fn stack_shard_reads_the_lines_of_an_easystack() {
 }
 
 #[test]
+fn the_shard_phase_reads_its_planning_paths_through_the_shard_paths_step() {
+    let d = tempfile::tempdir().unwrap();
+    let shards = "[shards]\ncount = 2\nplanning_robot_paths = true\nplanning_module_dirs = [\"${SW}/modules/all\"]\nplanning_modulepath_match = [\"*/2026.06/*\"]\n";
+    let s = site(d.path(), "");
+    std::fs::write(&s, std::fs::read_to_string(&s).unwrap() + shards).unwrap();
+    let v = plan_of(&s, &fixture("stack-easystack.yml"));
+    let a = argv(&phase(&v, "shard")["commands"][0]);
+    let at = a.iter().position(|w| *w == "shard-paths").unwrap();
+    assert_eq!(a[at - 1], "exec");
+    let end = a.iter().position(|w| *w == "--").unwrap();
+    assert_eq!(
+        a[at + 1..end],
+        [
+            "--modulepath-match=*/2026.06/*",
+            "--module-dir=${SW}/modules/all",
+            "--robot-paths",
+        ]
+    );
+    assert_eq!(a[end + 2..end + 4], ["stack", "shard"]);
+}
+
+#[test]
 fn the_how_to_shows_what_each_entry_becomes() {
     let page = std::fs::read_to_string(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/orgmode/howto/from-eb-stack.org"),

@@ -1007,18 +1007,35 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
                     "shards.easyconfigs_repo: `{repo}` is not an absolute path"
                 ));
             }
-            if s.build_robot_paths_from_env.is_empty() {
-                e.push("shards.easyconfigs_repo: needs build_robot_paths_from_env, which --materialize requires".into());
+            if s.build_robot_paths_from_env.is_empty() && !s.planning_robot_paths {
+                e.push("shards.easyconfigs_repo: needs build_robot_paths_from_env or planning_robot_paths, which --materialize requires".into());
             }
         } else if !s.build_robot_paths_from_env.is_empty() {
             e.push(
                 "shards.build_robot_paths_from_env: has no effect without easyconfigs_repo".into(),
             );
         }
+        for (i, d) in s.planning_module_dirs.iter().enumerate() {
+            let ok = crate::exec::expand_vars(d, &|n| env_name_ok(n).then(|| "/x".to_string()))
+                .is_some_and(|x| x.starts_with('/'));
+            if !ok {
+                e.push(format!(
+                    "shards.planning_module_dirs[{i}]: `{d}` is not an absolute path whose `${{NAME}}` are variable names"
+                ));
+            }
+        }
+        for (i, g) in s.planning_modulepath_match.iter().enumerate() {
+            if g.trim().is_empty() {
+                e.push(format!(
+                    "shards.planning_modulepath_match[{i}]: must not be empty"
+                ));
+            }
+        }
         if s.enabled
             && s.count >= 2
             && s.easyconfigs.is_empty()
             && s.easyconfigs_from_env.is_empty()
+            && !s.planning_robot_paths
         {
             e.push("shards.easyconfigs: at least one tree is required when count >= 2".into());
         }

@@ -1,0 +1,1 @@
+`[shards]` gains `planning_module_dirs`, `planning_modulepath_match` and `planning_robot_paths`: the shard phase reads its installed module trees and EasyBuild's robot paths in its own environment, through the new `eb-pipeline exec shard-paths` step, so a site needs no script to compute them before the run.
