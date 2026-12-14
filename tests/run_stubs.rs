@@ -2435,6 +2435,51 @@ fn staged_rebuild_gets_the_target_roots() {
 }
 
 #[test]
+fn an_eessi_site_install_stages_into_the_tree_eessi_extend_names() {
+    // EESSI-extend sets EASYBUILD_INSTALLPATH when it loads, for the line's
+    // CPU and accelerator, and that is where the line's module and software
+    // are, not under the target's roots.
+    let env = setup("[rebuild]\nstaged = true\n\n[modules.eessi]\nsite_install = true\n");
+    let r = env.dir.path().display().to_string();
+    let eessi = format!("{r}/eessi/versions/2026.06/software/linux/x86_64/amd/zen4");
+    let lmod = env.dir.path().join("lmod");
+    write_exec(
+        &lmod,
+        &format!(
+            "#!/bin/sh\nshift\necho \"$*\" >> \"$STUB_DIR/module.calls\"\ncase \"$*\" in\n  \"load EESSI-extend/2026.06-easybuild\") echo '{{\"env\":{{\"EASYBUILD_INSTALLPATH\":\"{eessi}\"}},\"unset\":{{}},\"_mlstatus\":true}}' ;;\n  *) echo '{{\"env\":{{}},\"unset\":{{}},\"_mlstatus\":true}}' ;;\nesac\n"
+        ),
+    );
+    let text = std::fs::read_to_string(&env.site).unwrap().replace(
+        "[modules]\ninit = []",
+        &format!(
+            "[modules]\nlmod_cmd = {:?}\ninit = [\"EESSI/2026.06\", \"EESSI-extend/2026.06-easybuild\"]",
+            lmod.display().to_string()
+        ),
+    );
+    std::fs::write(&env.site, text).unwrap();
+
+    // A module under the target's modules root is not the line's.
+    install_module(&env, "Foo/1.0-foss-2025a.lua");
+    let o = go(&env, "Foo-1.0-foss-2025a.eb --rebuild\n", &[]);
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    assert!(calls(&env, "staged.calls").is_empty());
+    assert!(o.stderr.contains("<EASYBUILD_INSTALLPATH>/modules/all/Foo/1.0-foss-2025a"), "{}", o.stderr);
+
+    // One in the EESSI tree is, and the staged rebuild gets that tree.
+    let m = std::path::PathBuf::from(format!("{eessi}/modules/all/Foo"));
+    std::fs::create_dir_all(&m).unwrap();
+    std::fs::create_dir_all(format!("{eessi}/software")).unwrap();
+    std::fs::write(m.join("1.0-foss-2025a.lua"), "-- module\n").unwrap();
+    let o = go(&env, "Foo-1.0-foss-2025a.eb --rebuild\n", &[]);
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    let c = calls(&env, "staged.calls");
+    assert_eq!(c.len(), 1, "{c:?}");
+    let phys = std::fs::canonicalize(&eessi).unwrap().display().to_string();
+    assert!(c[0].contains(&format!("--software {phys}/software ")), "{c:?}");
+    assert!(c[0].contains(&format!("--modules {phys}/modules ")), "{c:?}");
+}
+
+#[test]
 fn target_paths_reach_eb_and_eb_staged_rebuild() {
     let env = setup("[rebuild]\nstaged = true\n");
     let r = env.dir.path().display().to_string();

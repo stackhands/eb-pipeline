@@ -2453,37 +2453,30 @@ fn a_build_wrapper_on_a_staged_rebuild_is_refused() {
 }
 
 #[test]
-fn eessi_site_install_staged_targets_need_both_roots() {
+fn eessi_site_install_refuses_split_install_vars() {
     let errs = |text: &str| -> Vec<String> {
         site::validate(&site::parse(text).unwrap(), None)
             .into_iter()
-            .filter(|e| e.contains("need software_root and modules_root"))
+            .filter(|e| e.starts_with("filesystems.export_install_vars: `split`"))
             .collect()
     };
     let site =
         format!("{MINIMAL}\n[modules.eessi]\nsite_install = true\n[rebuild]\nstaged = true\n");
-    let e = errs(&site);
-    assert_eq!(e.len(), 2, "{e:?}");
-    assert!(e[0].starts_with("targets.cpu: "), "{e:?}");
-    assert!(e[1].starts_with("targets.other: "), "{e:?}");
-
-    let roots = "\nsoftware_root = \"/opt/s\"\nmodules_root = \"/opt/m\"";
-    let fixed = site
-        .replace("name = \"cpu\"", &format!("name = \"cpu\"{roots}"))
-        .replace("name = \"other\"", "name = \"other\"\nstaged = false");
-    assert!(errs(&fixed).is_empty(), "{:?}", errs(&fixed));
-    let half = site.replace(
-        "name = \"cpu\"",
-        "name = \"cpu\"\nmodules_root = \"/opt/m\"",
+    // Staged targets need no roots of their own: the node gives them.
+    let all = site::validate(&site::parse(&site).unwrap(), None);
+    assert!(
+        all.iter()
+            .all(|e| !e.contains("software_root") && !e.contains("export_install_vars")),
+        "{all:?}"
     );
-    assert_eq!(errs(&half).len(), 2);
     let split = site.replace(
         "install_root = \"/opt/eb\"",
         "install_root = \"/opt/eb\"\nexport_install_vars = \"split\"",
     );
-    assert!(errs(&split).is_empty());
-    assert!(errs(&site.replace("staged = true", "staged = false")).is_empty());
-    assert!(errs(&site.replace("site_install = true", "site_install = false")).is_empty());
+    let e = errs(&split);
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(e[0].contains("use `single`"), "{e:?}");
+    assert!(errs(&split.replace("site_install = true", "site_install = false")).is_empty());
 }
 
 #[test]
@@ -3257,12 +3250,12 @@ fn admission_runs_no_shell_command_line() {
             "only read with live_jobs_user",
         ),
         (
-            "mmlsquota = \"/usr/lpp/mmfs/bin/mmlsquota\"\n",
+            "mmlsquota = \"/opt/storage-scale/bin/mmlsquota\"\n",
             "",
             "admission.mmlsquota",
         ),
         (
-            "mmlsquota = \"/usr/lpp/mmfs/bin/mmlsquota\"\n",
+            "mmlsquota = \"/opt/storage-scale/bin/mmlsquota\"\n",
             "mmlsquota = \"mmlsquota\"\n",
             "no program is looked up on PATH",
         ),
@@ -3337,7 +3330,7 @@ fn admit_reads_the_gpfs_quota_and_the_live_jobs_as_programs() {
         "--squeue",
         "/opt/slurm/bin/squeue",
         "--mmlsquota",
-        "/usr/lpp/mmfs/bin/mmlsquota",
+        "/opt/storage-scale/bin/mmlsquota",
     ] {
         assert!(out.contains(want), "{want}: {out}");
     }

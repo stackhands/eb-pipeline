@@ -201,7 +201,8 @@ A run builds for one target, named by =--target=.
 
 With =[modules.eessi]= on and =site_install = true=, EESSI-extend replaces =EASYBUILD_INSTALLPATH= when it loads, with =$EESSI_SITE_SOFTWARE_PREFIX/versions/RELEASE/software/linux/CPU_TARGET=, followed by =/ACCEL_TARGET= for an NVIDIA target when =EESSI_ACCELERATOR_INSTALL= is set. A nonempty =accel_target= makes =eb-pipeline= export =EESSI_ACCELERATOR_INSTALL=1=.
 =explain= names that path as the target's =install_note=.
-A target that then takes staged rebuilds, with =filesystems.export_install_vars = "single"=, sets =software_root= and =modules_root= to the =software= and =modules= directories under it, and =check= refuses the file otherwise.
+That path differs per line, by its accelerator, so a staged rebuild takes the =software= and =modules= trees under it on the node that builds the line, not =software_root= and =modules_root=; see [[file:environment.org::*The staged rebuild step][the staged rebuild step]].
+EasyBuild prefers =EASYBUILD_INSTALLPATH_SOFTWARE= and =EASYBUILD_INSTALLPATH_MODULES= to =EASYBUILD_INSTALLPATH=, so =check= refuses =filesystems.export_install_vars = "split"= with a site install: every install would land outside the EESSI tree, where the install path checks of the EESSI hooks do not apply.
 
 *** =[targets.phases]=
 

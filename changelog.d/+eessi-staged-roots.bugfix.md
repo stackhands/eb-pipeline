@@ -1,0 +1,1 @@
+With `modules.eessi.site_install`, a staged rebuild takes its software and module trees from the build node, under the `EASYBUILD_INSTALLPATH` that EESSI-extend sets for the line, and `check` refuses `filesystems.export_install_vars = "split"`: EasyBuild prefers the split variables to that path, so installs and staged copies landed beside the EESSI tree.

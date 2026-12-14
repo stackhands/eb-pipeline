@@ -393,6 +393,12 @@ enum ExecCmd {
         /// File that gets `staged` or `plain`.
         #[arg(long)]
         mode_file: PathBuf,
+        /// `--module` is `Name/version`, and the software and module trees
+        /// are the ones EasyBuild installs into once the modules are loaded:
+        /// EASYBUILD_INSTALLPATH_SOFTWARE and _MODULES, else `software` and
+        /// `modules` under EASYBUILD_INSTALLPATH.
+        #[arg(long)]
+        roots_from_env: bool,
         /// How many words after `--` are the eb-staged-rebuild command; the rest is plain eb.
         #[arg(long)]
         staged: usize,
@@ -513,6 +519,7 @@ fn cmd_exec(step: &ExecCmd) -> i32 {
         ExecCmd::Rebuild {
             module,
             mode_file,
+            roots_from_env,
             staged,
             argv,
         } => {
@@ -524,7 +531,7 @@ fn cmd_exec(step: &ExecCmd) -> i32 {
                 return exec::SOFTWARE;
             }
             let (s, plain) = argv.split_at(*staged);
-            exec::rebuild(module, mode_file, s, plain)
+            exec::rebuild(module, *roots_from_env, mode_file, s, plain)
         }
         ExecCmd::JobDir { resume, argv } => exec::job_dir(*resume, argv),
         ExecCmd::CommitPins {

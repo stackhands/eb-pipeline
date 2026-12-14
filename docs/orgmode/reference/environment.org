@@ -242,7 +242,9 @@ It exits 0, 1 when anything counts against the line (each reason on a =licence:=
 
 A line that may be a staged rebuild builds as =eb-pipeline exec rebuild --module BASE --mode-file FILE --staged N -- STAGED... PLAIN...=: on the node that builds it, the =N= words after =--=, the eb-staged-rebuild command, when =BASE.lua= or =BASE= is a file there, else the rest, plain =eb=.
 It writes =staged= or =plain= to =FILE= first, and gives the staged command the physical paths, on that node, of its =--software=, =--modules= and =--state-root=, since eb-staged-rebuild refuses a root under a symbolic link.
-It exits 70 when it cannot write =FILE= or resolve a root.
+With =modules.eessi.site_install= the plan adds =--roots-from-env= and gives =BASE= as =NAME/VERSION=: the trees are then the ones EasyBuild installs into once the modules are loaded, =EASYBUILD_INSTALLPATH_SOFTWARE= and =EASYBUILD_INSTALLPATH_MODULES=, else =software= and =modules= under =EASYBUILD_INSTALLPATH=, which EESSI-extend sets for the line.
+The module file is looked for under =MODULES/all=, and the values of =--software= and =--modules=, which the plan shows as =<EASYBUILD_INSTALLPATH>/software= and =<EASYBUILD_INSTALLPATH>/modules=, are replaced by the two trees.
+It exits 70 when it cannot write =FILE= or resolve a root, and with =--roots-from-env= when neither variable of a tree is set, or a tree is not an absolute path.
 
 A command that cannot start exits 127 when it is not found, else 126, as a shell's would.
 

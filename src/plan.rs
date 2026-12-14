@@ -113,6 +113,14 @@ pub const PHASES: [&str; 10] = [
     "logs",
 ];
 
+/// The software tree of a staged rebuild whose trees come from the build
+/// node, as the plan shows it; `exec rebuild --roots-from-env` puts the
+/// node's tree in its place.
+pub const NODE_SOFTWARE: &str = "<EASYBUILD_INSTALLPATH>/software";
+
+/// The module tree counterpart of [`NODE_SOFTWARE`].
+pub const NODE_MODULES: &str = "<EASYBUILD_INSTALLPATH>/modules";
+
 /// A build unit: the whole list, or one shard list.
 #[derive(Debug, Clone)]
 pub struct Unit {
@@ -1172,10 +1180,40 @@ impl<'a> Planner<'a> {
         self.staged_enabled() && wants_rebuild(line) && module_rel(&line.easyconfig).is_some()
     }
 
+    /// Whether a staged rebuild takes its trees from the node that builds
+    /// the line: with `modules.eessi.site_install`, EESSI-extend sets
+    /// EasyBuild's install path when it loads, for that line's CPU and
+    /// accelerator, so no path the site file names is the one EasyBuild
+    /// writes. `exec rebuild --roots-from-env` reads it there.
+    pub fn staged_roots_from_node(&self) -> bool {
+        self.site().eessi_on().is_some_and(|e| e.site_install)
+    }
+
+    /// The software tree of a staged rebuild: the target's software root, or
+    /// [`NODE_SOFTWARE`] when [`Planner::staged_roots_from_node`].
+    fn staged_software_root(&self) -> String {
+        if self.staged_roots_from_node() {
+            NODE_SOFTWARE.into()
+        } else {
+            self.scope.software_root()
+        }
+    }
+
+    /// The module tree of a staged rebuild: the target's modules root, or
+    /// [`NODE_MODULES`] when [`Planner::staged_roots_from_node`].
+    fn staged_modules_root(&self) -> String {
+        if self.staged_roots_from_node() {
+            NODE_MODULES.into()
+        } else {
+            self.scope.modules_root()
+        }
+    }
+
     /// `<modules root>/all/<Name>/<version>`, the module file, without its
     /// `.lua`, that decides between a staged rebuild and plain `eb`.
     pub fn module_base(&self, line: &ListLine) -> Option<String> {
-        module_rel(&line.easyconfig).map(|rel| format!("{}/all/{rel}", self.scope.modules_root()))
+        module_rel(&line.easyconfig)
+            .map(|rel| format!("{}/all/{rel}", self.staged_modules_root()))
     }
 
     /// `<log_dir>/<stem>.rebuild-mode`, where the build of a line that
@@ -1202,7 +1240,7 @@ impl<'a> Planner<'a> {
             .or_else(|| env_root.filter(|r| !r.is_empty()).map(str::to_string))
             .map(PathBuf::from)
             .unwrap_or_else(|| {
-                let software = PathBuf::from(self.scope.software_root());
+                let software = PathBuf::from(self.staged_software_root());
                 let parent = software.parent().unwrap_or(Path::new("/"));
                 parent.join(".eb-staged-rebuild")
             });
@@ -1217,7 +1255,7 @@ impl<'a> Planner<'a> {
         }
         Some(format!(
             "no module file {}/all/<Name>/<version>[.lua] to look for; the rebuild runs as plain eb",
-            self.scope.modules_root()
+            self.staged_modules_root()
         ))
     }
 
@@ -1262,9 +1300,9 @@ impl<'a> Planner<'a> {
                 Tool::EbStagedRebuild.bin(self.site()),
                 "run".into(),
                 "--software".into(),
-                self.scope.software_root(),
+                self.staged_software_root(),
                 "--modules".into(),
-                self.scope.modules_root(),
+                self.staged_modules_root(),
                 "--backend".into(),
                 r.backend.clone(),
                 "--run-id".into(),
@@ -1320,19 +1358,29 @@ impl<'a> Planner<'a> {
             // On the node that builds the line: a staged rebuild when the
             // module file is there, with the physical roots there, else plain
             // eb; see `crate::exec::rebuild`.
+            let node = self.staged_roots_from_node();
+            let module = if node {
+                module_rel(&line.easyconfig)
+            } else {
+                self.module_base(line)
+            };
             inner = vec![
                 crate::util::self_exe(),
                 "exec".into(),
                 "rebuild".into(),
                 "--module".into(),
-                self.module_base(line)
-                    .expect("a staged line has a module path"),
+                module.expect("a staged line has a module path"),
                 "--mode-file".into(),
                 self.rebuild_mode_file(stem).display().to_string(),
+            ];
+            if node {
+                inner.push("--roots-from-env".into());
+            }
+            inner.extend([
                 "--staged".into(),
                 staged.len().to_string(),
                 "--".into(),
-            ];
+            ]);
             inner.extend(staged);
             inner.extend(plain);
         }

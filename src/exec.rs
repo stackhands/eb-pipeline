@@ -86,11 +86,76 @@ pub fn physical(path: &Path) -> std::io::Result<PathBuf> {
 /// physical path on the node: it refuses a root under a symbolic link.
 const ROOT_OPTIONS: [&str; 3] = ["--software", "--modules", "--state-root"];
 
+/// The software and module trees EasyBuild installs into under `var`, as
+/// EasyBuild reads them: EASYBUILD_INSTALLPATH_SOFTWARE and
+/// EASYBUILD_INSTALLPATH_MODULES, else `software` and `modules` under
+/// EASYBUILD_INSTALLPATH. An unset or relative path is refused, not
+/// replaced by EasyBuild's default under the home directory.
+pub fn easybuild_roots(var: &dyn Fn(&str) -> Option<String>) -> Result<(PathBuf, PathBuf), String> {
+    let set = |k: &str| var(k).filter(|v| !v.is_empty());
+    let base = set("EASYBUILD_INSTALLPATH");
+    let pick = |k: &str, sub: &str| -> Result<PathBuf, String> {
+        let p = match (set(k), &base) {
+            (Some(v), _) => PathBuf::from(v),
+            (None, Some(b)) => Path::new(b).join(sub),
+            (None, None) => {
+                return Err(format!(
+                    "neither {k} nor EASYBUILD_INSTALLPATH is set once the modules are loaded"
+                ))
+            }
+        };
+        if p.is_absolute() {
+            Ok(p)
+        } else {
+            Err(format!("{} is not an absolute path", p.display()))
+        }
+    };
+    Ok((
+        pick("EASYBUILD_INSTALLPATH_SOFTWARE", "software")?,
+        pick("EASYBUILD_INSTALLPATH_MODULES", "modules")?,
+    ))
+}
+
 /// `exec rebuild`: a staged rebuild when this node has the line's module
 /// file (`<module>.lua` or `<module>`), else the plain `eb` line. `staged` is
 /// the eb-staged-rebuild argv, `plain` the plain one. The choice is written
 /// to `mode_file` before anything runs, `staged` or `plain`.
-pub fn rebuild(module: &Path, mode_file: &Path, staged: &[String], plain: &[String]) -> i32 {
+///
+/// With `roots_from_env`, `module` is `Name/version` and the trees are the
+/// ones EasyBuild installs into here ([`easybuild_roots`]): the module file
+/// is looked for under `<modules>/all`, and the values of `--software` and
+/// `--modules` in `staged` are replaced by the two trees. A module such as
+/// EESSI-extend sets that path when it loads, per line.
+pub fn rebuild(
+    module: &Path,
+    roots_from_env: bool,
+    mode_file: &Path,
+    staged: &[String],
+    plain: &[String],
+) -> i32 {
+    let mut roots: Option<(PathBuf, PathBuf)> = None;
+    let module = if roots_from_env {
+        if module.is_absolute() {
+            say(&format!(
+                "exec rebuild: --module {} must be Name/version with --roots-from-env",
+                module.display()
+            ));
+            return SOFTWARE;
+        }
+        match easybuild_roots(&|k| std::env::var(k).ok()) {
+            Ok((s, m)) => {
+                let base = m.join("all").join(module);
+                roots = Some((s, m));
+                base
+            }
+            Err(e) => {
+                say(&format!("exec rebuild: {e}"));
+                return SOFTWARE;
+            }
+        }
+    } else {
+        module.to_path_buf()
+    };
     let mut lua = module.as_os_str().to_os_string();
     lua.push(".lua");
     let has_module = Path::new(&lua).is_file() || module.is_file();
@@ -108,10 +173,15 @@ pub fn rebuild(module: &Path, mode_file: &Path, staged: &[String], plain: &[Stri
     for a in staged {
         let mut v = OsString::from(a);
         if !ended && prev.is_some_and(|p| ROOT_OPTIONS.contains(&p)) {
-            match physical(Path::new(a)) {
+            let given = match (&roots, prev) {
+                (Some((s, _)), Some("--software")) => s.as_path(),
+                (Some((_, m)), Some("--modules")) => m.as_path(),
+                _ => Path::new(a),
+            };
+            match physical(given) {
                 Ok(p) => v = p.into_os_string(),
                 Err(e) => {
-                    say(&format!("cannot resolve {a} on this node: {e}"));
+                    say(&format!("cannot resolve {} on this node: {e}", given.display()));
                     return SOFTWARE;
                 }
             }
@@ -747,6 +817,48 @@ pub fn commit_pins_step(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn easybuild_roots_follow_easybuild_precedence() {
+        use std::path::PathBuf;
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        let base = env(&[("EASYBUILD_INSTALLPATH", "/eessi/zen4")]);
+        assert_eq!(
+            super::easybuild_roots(&base).unwrap(),
+            (
+                PathBuf::from("/eessi/zen4/software"),
+                PathBuf::from("/eessi/zen4/modules")
+            )
+        );
+        let split = env(&[
+            ("EASYBUILD_INSTALLPATH", "/eessi/zen4"),
+            ("EASYBUILD_INSTALLPATH_SOFTWARE", "/split/sw"),
+            ("EASYBUILD_INSTALLPATH_MODULES", ""),
+        ]);
+        assert_eq!(
+            super::easybuild_roots(&split).unwrap(),
+            (
+                PathBuf::from("/split/sw"),
+                PathBuf::from("/eessi/zen4/modules")
+            )
+        );
+        let none = env(&[("EASYBUILD_INSTALLPATH_SOFTWARE", "/split/sw")]);
+        let e = super::easybuild_roots(&none).unwrap_err();
+        assert!(
+            e.contains("neither EASYBUILD_INSTALLPATH_MODULES nor EASYBUILD_INSTALLPATH"),
+            "{e}"
+        );
+        let relative = env(&[("EASYBUILD_INSTALLPATH", "eessi")]);
+        let e = super::easybuild_roots(&relative).unwrap_err();
+        assert!(e.contains("eessi/software is not an absolute path"), "{e}");
+    }
+
     #[test]
     fn commit_pins_are_full_commits_each_once() {
         let a = "a".repeat(40);
