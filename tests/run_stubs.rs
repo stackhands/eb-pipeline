@@ -1053,15 +1053,16 @@ fn one_failed_line_exits_one_never_a_sum() {
     assert!(k[0].starts_with("failed 1 Foo-1.0-foss-2025a "), "{k:?}");
 }
 
-/// Replace the site's `[modules]` table: source `init`, then load `modules`.
-fn with_modules(env: &Env, init: &str, modules: &[&str]) {
-    let path = env.dir.path().join("init.sh");
-    std::fs::write(&path, init).unwrap();
+/// Replace the site's `[modules]` table: `lmod_cmd` is a stub that runs
+/// `checks`, then [`LMOD_STUB`]; `init` is `modules`.
+fn with_modules(env: &Env, checks: &str, modules: &[&str]) {
+    let path = env.dir.path().join("lmod");
+    write_exec(&path, &format!("#!/bin/sh\n{checks}\n{LMOD_STUB}"));
     let list: Vec<String> = modules.iter().map(|m| format!("{m:?}")).collect();
     let text = std::fs::read_to_string(&env.site).unwrap().replace(
         "[modules]\ninit = []",
         &format!(
-            "[modules]\nshell_init = {:?}\ninit = [{}]",
+            "[modules]\nlmod_cmd = {:?}\ninit = [{}]",
             path.display().to_string(),
             list.join(", ")
         ),
@@ -1069,23 +1070,20 @@ fn with_modules(env: &Env, init: &str, modules: &[&str]) {
     std::fs::write(&env.site, text).unwrap();
 }
 
-/// `module` for the stub inits: it records each call, and `Missing/1.0` does
-/// not load.
-const MODULE_FN: &str = r#"module() {
-    echo "$*" >> "$STUB_DIR/module.calls"
-    [ "$*" != "load Missing/1.0" ]
-}
+/// Lmod's JSON interface for the stub: `lmod json CMD ARGS...` records
+/// `CMD ARGS...`, and `Missing/1.0` does not load.
+const LMOD_STUB: &str = r#"shift
+echo "$*" >> "$STUB_DIR/module.calls"
+if [ "$*" = "load Missing/1.0" ]; then echo '{"_mlstatus":false}'; exit 1; fi
+echo '{"alias":{},"shellFunc":{},"env":{},"unset":{},"_mlstatus":true}'
 "#;
 
 #[test]
-fn the_module_wrapper_sources_an_init_that_reads_unset_variables() {
-    // EESSI 2026.06's init/lmod/bash reads EESSI_NO_MODULE_PURGE_ON_INIT
-    // without a default.
+fn the_module_wrapper_purges_then_loads_each_init_module_in_order() {
     let env = setup("");
-    let init = format!("if [ -z \"$EESSI_NO_MODULE_PURGE_ON_INIT\" ]; then :; fi\n{MODULE_FN}");
     with_modules(
         &env,
-        &init,
+        "",
         &["EESSI/2026.06", "EESSI-extend/2026.06-easybuild"],
     );
     let o = go(&env, LIST, &[]);
@@ -1104,16 +1102,13 @@ fn the_module_wrapper_sources_an_init_that_reads_unset_variables() {
 #[test]
 fn eessi_commands_do_not_inherit_another_install_mode_or_cpu_override() {
     let env = setup("\n[modules.eessi]\nsite_install = true\n");
-    let init = format!(
-        r#"
-[ -z "${{EESSI_CVMFS_INSTALL+x}}" ] || exit 17
-[ -z "${{EESSI_SOFTWARE_SUBDIR_OVERRIDE+x}}" ] || exit 18
-[ "${{EESSI_SITE_INSTALL:-}}" = 1 ] || exit 19
-{MODULE_FN}"#
-    );
+    let init = r#"
+[ -z "${EESSI_CVMFS_INSTALL+x}" ] || exit 17
+[ -z "${EESSI_SOFTWARE_SUBDIR_OVERRIDE+x}" ] || exit 18
+[ "${EESSI_SITE_INSTALL:-}" = 1 ] || exit 19"#;
     with_modules(
         &env,
-        &init,
+        init,
         &["EESSI/2026.06", "EESSI-extend/2026.06-easybuild"],
     );
 
@@ -1134,15 +1129,12 @@ fn eessi_commands_do_not_inherit_default_or_custom_target_overrides() {
     let env = setup(
         "\n[modules.eessi]\nsite_install = true\ncpu_override_var = \"SITE_CPU_OVERRIDE\"\naccel_override_var = \"SITE_ACCEL_OVERRIDE\"\n",
     );
-    let init = format!(
-        r#"
-[ -z "${{EESSI_SOFTWARE_SUBDIR_OVERRIDE+x}}" ] || exit 17
-[ -z "${{EESSI_ACCELERATOR_TARGET_OVERRIDE+x}}" ] || exit 18
-[ -z "${{SITE_CPU_OVERRIDE+x}}" ] || exit 19
-[ -z "${{SITE_ACCEL_OVERRIDE+x}}" ] || exit 20
-{MODULE_FN}"#
-    );
-    with_modules(&env, &init, &["EESSI/2026.06"]);
+    let init = r#"
+[ -z "${EESSI_SOFTWARE_SUBDIR_OVERRIDE+x}" ] || exit 17
+[ -z "${EESSI_ACCELERATOR_TARGET_OVERRIDE+x}" ] || exit 18
+[ -z "${SITE_CPU_OVERRIDE+x}" ] || exit 19
+[ -z "${SITE_ACCEL_OVERRIDE+x}" ] || exit 20"#;
+    with_modules(&env, init, &["EESSI/2026.06"]);
 
     let o = go(
         &env,
@@ -1159,19 +1151,9 @@ fn eessi_commands_do_not_inherit_default_or_custom_target_overrides() {
 }
 
 #[test]
-fn the_module_wrapper_sources_an_init_whose_last_test_is_false() {
-    let env = setup("");
-    let init = format!("{MODULE_FN}[ -n \"${{EESSI_MODULE_DEBUG_INIT:-}}\" ] && echo debug\n");
-    with_modules(&env, &init, &["EESSI/2026.06"]);
-    let o = go(&env, LIST, &[]);
-    assert_eq!(o.code, 0, "{}", o.stderr);
-    assert_eq!(calls(&env, "eb.calls").len(), 2);
-}
-
-#[test]
 fn the_module_wrapper_uses_the_bootstrap_modulepath_before_the_init_modules() {
     let env = setup("\n[modules.eessi]\nbootstrap_modulepath = \"/sw/noarch/modulefiles/all\"\n");
-    with_modules(&env, MODULE_FN, &["EESSI/2026.06", "EasyBuild/5.4.2"]);
+    with_modules(&env, "", &["EESSI/2026.06", "EasyBuild/5.4.2"]);
     let o = go(&env, LIST, &[]);
     assert_eq!(o.code, 0, "{}", o.stderr);
     assert_eq!(
@@ -1188,7 +1170,7 @@ fn the_module_wrapper_uses_the_bootstrap_modulepath_before_the_init_modules() {
 #[test]
 fn a_module_that_does_not_load_fails_the_line() {
     let env = setup("");
-    with_modules(&env, MODULE_FN, &["Missing/1.0"]);
+    with_modules(&env, "", &["Missing/1.0"]);
     let o = go(&env, "Foo-1.0-foss-2025a.eb\n", &[]);
     assert_eq!(o.code, 1, "{}", o.stderr);
     assert!(calls(&env, "eb.calls").is_empty());
@@ -1515,9 +1497,12 @@ fn a_held_lock_at_a_state_root_a_module_sets_names_lock_timeout() {
     let r = env.dir.path().display().to_string();
     install_module(&env, "Foo/1.0-foss-2025a.lua");
     let root = format!("{r}/module-state");
+    // Lmod's JSON for `load StateRoot/1.0` sets the state root.
     let init = format!(
-        "module() {{\n    echo \"$*\" >> \"$STUB_DIR/module.calls\"\n    \
-         [ \"$*\" != \"load StateRoot/1.0\" ] || export EB_STAGED_REBUILD_STATE_ROOT=\"{root}\"\n}}\n"
+        "if [ \"$2 $3\" = \"load StateRoot/1.0\" ]; then\n    \
+         echo \"load StateRoot/1.0\" >> \"$STUB_DIR/module.calls\"\n    \
+         echo '{{\"env\":{{\"EB_STAGED_REBUILD_STATE_ROOT\":\"{root}\"}},\"unset\":{{}},\"_mlstatus\":true}}'\n    \
+         exit 0\nfi"
     );
     with_modules(&env, &init, &["StateRoot/1.0"]);
     std::fs::create_dir(&root).unwrap();
@@ -1666,27 +1651,32 @@ fn sharded_plan_admits_each_unit_with_its_footprint() {
     assert!(admits[1].contains("--footprint 222"));
 }
 
-/// A `module` function: EESSI-extend sets EASYBUILD_FILTER_DEPS when it loads.
-const MODULE_INIT: &str = r#"module() {
-  case "$1" in
-    purge) unset EASYBUILD_FILTER_DEPS ;;
-    load)
-      echo "$2" >> "$STUB_DIR/module.loads"
-      if [ "$2" = EESSI-extend ]; then EASYBUILD_FILTER_DEPS=M4,Bison; export EASYBUILD_FILTER_DEPS; fi ;;
-  esac
-}
+/// Lmod's JSON interface: purge unsets EASYBUILD_FILTER_DEPS, and
+/// EESSI-extend sets it when it loads.
+const MODULE_INIT: &str = r#"#!/bin/sh
+shift
+case "$1" in
+  purge) echo '{"env":{},"unset":["EASYBUILD_FILTER_DEPS"],"_mlstatus":true}' ;;
+  load)
+    echo "$2" >> "$STUB_DIR/module.loads"
+    if [ "$2" = EESSI-extend ]; then
+      echo '{"env":{"EASYBUILD_FILTER_DEPS":"M4,Bison"},"unset":{},"_mlstatus":true}'
+    else
+      echo '{"env":{},"unset":{},"_mlstatus":true}'
+    fi ;;
+esac
 "#;
 
 #[test]
 fn shard_planner_runs_inside_the_module_wrapper() {
     let env = setup("[shards]\ncount = 2\neasyconfigs = [\"/opt/ec\"]\n");
-    let init = env.dir.path().join("module-init.sh");
-    std::fs::write(&init, MODULE_INIT).unwrap();
+    let lmod = env.dir.path().join("lmod");
+    write_exec(&lmod, MODULE_INIT);
     let text = std::fs::read_to_string(&env.site).unwrap().replace(
         "init = []",
         &format!(
-            "init = [\"EESSI/2026.06\", \"EESSI-extend\"]\nshell_init = \"{}\"",
-            init.display()
+            "init = [\"EESSI/2026.06\", \"EESSI-extend\"]\nlmod_cmd = \"{}\"",
+            lmod.display()
         ),
     );
     std::fs::write(&env.site, text).unwrap();
@@ -3406,52 +3396,27 @@ fn a_command_that_runs_eb_pipeline_reads_the_site_file_of_the_run() {
 }
 
 /// The module wrapper gives each name of `modules.init` to `module load` as
-/// written, in bash and in sh: a name with a `*` is not matched against the
-/// files it would name.
+/// written: a name with a `*` is not matched against the files it would name.
 #[test]
 fn the_module_wrapper_loads_each_name_as_written() {
-    // Each shell `modules.shell` may name, of those installed.
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let shells: Vec<&str> = eb_pipeline::resolve::MODULE_SHELLS
-        .iter()
-        .copied()
-        .filter(|s| std::env::split_paths(&path).any(|d| d.join(s).is_file()))
-        .collect();
-    assert!(
-        shells.contains(&"bash") && shells.contains(&"sh"),
-        "{shells:?}"
+    let env = setup("");
+    let root = env.dir.path();
+    let r = root.display().to_string();
+    std::fs::create_dir(root.join("mods")).unwrap();
+    std::fs::write(root.join("mods/Example-1.0.lua"), "").unwrap();
+    let pattern = format!("{r}/mods/Example*");
+    with_modules(&env, "", &[pattern.as_str(), "Other/2.0"]);
+    let o = go(&env, "Foo-1.0-foss-2025a.eb\n", &[]);
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    assert_eq!(
+        calls(&env, "module.calls"),
+        [
+            "purge".to_string(),
+            format!("load {r}/mods/Example*"),
+            "load Other/2.0".to_string()
+        ]
     );
-    for shell in shells {
-        let env = setup("");
-        let root = env.dir.path();
-        let r = root.display().to_string();
-        std::fs::create_dir(root.join("mods")).unwrap();
-        std::fs::write(root.join("mods/Example-1.0.lua"), "").unwrap();
-        std::fs::write(
-            root.join("module.sh"),
-            "module() { echo \"$*\" >> \"$STUB_DIR/module.calls\"; }\n",
-        )
-        .unwrap();
-        let text = std::fs::read_to_string(&env.site).unwrap().replace(
-            "[modules]\ninit = []",
-            &format!(
-                "[modules]\ninit = [\"{r}/mods/Example*\", \"Other/2.0\"]\nshell = \"{shell}\"\nshell_init = \"{r}/module.sh\""
-            ),
-        );
-        std::fs::write(&env.site, text).unwrap();
-        let o = go(&env, "Foo-1.0-foss-2025a.eb\n", &[]);
-        assert_eq!(o.code, 0, "{shell}: {}", o.stderr);
-        assert_eq!(
-            calls(&env, "module.calls"),
-            [
-                "purge".to_string(),
-                format!("load {r}/mods/Example*"),
-                "load Other/2.0".to_string()
-            ],
-            "{shell}"
-        );
-        assert_eq!(calls(&env, "eb.calls").len(), 1, "{shell}");
-    }
+    assert_eq!(calls(&env, "eb.calls").len(), 1);
 }
 
 #[test]

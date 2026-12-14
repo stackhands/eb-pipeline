@@ -204,11 +204,12 @@ fn probe_target_env(
     work: &Path,
 ) -> Result<(Probe, BTreeMap<String, String>), Fail> {
     let out = work.join("target.env");
-    let inner = ["sh", "-c", "env -0 > \"$1\"", "sh"]
-        .into_iter()
-        .map(String::from)
-        .chain([out.display().to_string()])
-        .collect();
+    let inner = vec![
+        crate::util::self_exe(),
+        "exec".into(),
+        "env-dump".into(),
+        out.display().to_string(),
+    ];
     let cmd = planner.plan_role_cmd(PHASE, inner)?;
     let log_path = work.join("probe.log");
     let code = exec_logged(

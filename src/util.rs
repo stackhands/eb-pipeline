@@ -2507,3 +2507,13 @@ mod tests {
         }
     }
 }
+
+/// The path of this eb-pipeline program, which a planned command runs as
+/// `eb-pipeline exec ...` on the node that runs it: the same path must name
+/// the same program there, as a site's tool paths must.
+pub fn self_exe() -> String {
+    std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "eb-pipeline".into())
+}

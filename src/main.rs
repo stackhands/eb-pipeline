@@ -349,6 +349,86 @@ enum Cmd {
         #[arg(long)]
         out_dir: PathBuf,
     },
+    /// The steps a planned command runs on its node before the command
+    /// itself; eb-pipeline writes these into the commands it plans.
+    #[command(hide = true)]
+    Exec {
+        #[command(subcommand)]
+        step: ExecCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum ExecCmd {
+    /// A staged rebuild when this node has the line's module file, else plain eb.
+    Rebuild {
+        /// The module file without `.lua`.
+        #[arg(long)]
+        module: PathBuf,
+        /// File that gets `staged` or `plain`.
+        #[arg(long)]
+        mode_file: PathBuf,
+        /// How many words after `--` are the eb-staged-rebuild command; the rest is plain eb.
+        #[arg(long)]
+        staged: usize,
+        /// The eb-staged-rebuild command, then the plain command.
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
+    },
+    /// Resolve and check the job's directory, then run the command.
+    JobDir {
+        /// Use a workspace of its own for a requeued job.
+        #[arg(long)]
+        resume: bool,
+        /// The command.
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
+    },
+    /// Load the site's modules through Lmod, then run the command.
+    Modules {
+        /// The command.
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
+    },
+    /// Write the environment to FILE, NUL-separated.
+    EnvDump {
+        /// Output file.
+        file: PathBuf,
+    },
+    /// Run the command with its standard output in FILE.
+    Capture {
+        /// Output file.
+        file: PathBuf,
+        /// The command.
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
+    },
+}
+
+fn cmd_exec(step: &ExecCmd) -> i32 {
+    use eb_pipeline::exec;
+    match step {
+        ExecCmd::Rebuild {
+            module,
+            mode_file,
+            staged,
+            argv,
+        } => {
+            if *staged > argv.len() {
+                eprintln!(
+                    "eb-pipeline: exec rebuild: --staged {staged} is more than the {} words given",
+                    argv.len()
+                );
+                return exec::SOFTWARE;
+            }
+            let (s, plain) = argv.split_at(*staged);
+            exec::rebuild(module, mode_file, s, plain)
+        }
+        ExecCmd::JobDir { resume, argv } => exec::job_dir(*resume, argv),
+        ExecCmd::Modules { argv } => exec::modules(argv),
+        ExecCmd::EnvDump { file } => exec::env_dump(file),
+        ExecCmd::Capture { file, argv } => exec::capture(file, argv),
+    }
 }
 
 #[derive(Subcommand)]
@@ -612,7 +692,7 @@ fn cmd_check(
                 "check",
                 &s.site.name,
                 &format!(
-                    "modules.unuse_path clears MODULEPATH after shell_init, so `{first}` has no path to load from; load it by absolute path or drop unuse_path"
+                    "modules.unuse_path clears MODULEPATH before the purge, so `{first}` has no path to load from; load it by absolute path or drop unuse_path"
                 ),
             );
         }
@@ -2160,6 +2240,7 @@ fn main() {
         Cmd::Closure { command } => cmd_closure(command),
         Cmd::Completions { shell, out_dir } => cmd_completions(*shell, out_dir),
         Cmd::Man { out_dir } => cmd_man(out_dir),
+        Cmd::Exec { step } => Ok(cmd_exec(step)),
     };
     let code = match r {
         Ok(c) => c,

@@ -6,6 +6,7 @@ pub mod classify;
 pub mod closure;
 pub mod easystack;
 pub mod eessi;
+pub mod exec;
 pub mod exit;
 pub mod from_commit;
 pub mod gap;

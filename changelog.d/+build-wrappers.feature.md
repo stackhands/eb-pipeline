@@ -1,0 +1,1 @@
+`[build_wrappers]` names, by easyconfig file name, a command that runs one line's build in place of `eb`. Source fetches and probes still run `eb` itself, and `plan` refuses a wrapper on a staged rebuild.

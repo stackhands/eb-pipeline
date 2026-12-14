@@ -85,7 +85,7 @@ fn a_site_without_modules_loads_nothing() {
     assert!(MINIMAL.contains(cut));
     let s = site::parse(&MINIMAL.replace(cut, "")).expect("[modules] is optional");
     assert!(s.modules.init.is_empty());
-    assert!(s.modules.shell_init.is_none());
+    assert!(s.modules.lmod_cmd.is_none());
     assert!(site::validate(&s, None).is_empty());
 }
 
@@ -1766,14 +1766,10 @@ fn shard_command_runs_inside_the_module_wrapper() {
     let v = plan_of(&site, "Foo-1.0.eb\n", "other");
     let a = argv_of(&phase(&v, "shard")["commands"][0]);
     let i = a
-        .iter()
-        .position(|x| x == resolve::MODULE_SCRIPT)
+        .windows(3)
+        .position(|w| w == ["exec", "modules", "--"])
         .unwrap_or_else(|| panic!("no module wrapper in {a:?}"));
-    assert_eq!(a[i - 2..i], ["bash", "-c"]);
-    assert_eq!(
-        a[i + 1..i + 5],
-        ["eb-pipeline", "eb-stack", "stack", "shard"]
-    );
+    assert_eq!(a[i + 3..i + 6], ["eb-stack", "stack", "shard"]);
 }
 
 #[test]
@@ -2000,20 +1996,19 @@ fn a_job_dir_is_resolved_inside_each_job_before_the_command() {
     for c in phase(&v, "build")["commands"].as_array().unwrap() {
         let a = argv_of(c);
         let i = a
-            .iter()
-            .position(|x| x == resolve::JOB_DIR_SCRIPT)
+            .windows(2)
+            .position(|w| w == ["exec", "job-dir"])
             .unwrap_or_else(|| panic!("no job directory wrapper in {a:?}"));
         assert_eq!(a[..2], ["srun", "--job-name=t-production-build"], "{a:?}");
-        assert_eq!(a[i - 2..i], ["bash", "-c"]);
-        assert_eq!(a[i + 1], "eb-pipeline");
-        assert_eq!(a[i + 4], resolve::MODULE_SCRIPT, "{a:?}");
+        assert_eq!(a[i + 2], "--", "{a:?}");
+        assert_eq!(a[i + 4..i + 7], ["exec", "modules", "--"], "{a:?}");
     }
     let without = plan_of(MINIMAL, "Foo-1.0-foss-2025a.eb\n", "other");
     assert!(phase(&without, "build")["env"]
         .get("EB_PIPELINE_JOB_DIR")
         .is_none());
     let a = argv_of(&phase(&without, "build")["commands"][0]);
-    assert!(!a.iter().any(|x| x == resolve::JOB_DIR_SCRIPT), "{a:?}");
+    assert!(!a.iter().any(|x| x == "job-dir"), "{a:?}");
 }
 
 #[test]
@@ -2225,54 +2220,86 @@ fn an_init_entry_is_one_module_name() {
 }
 
 #[test]
-fn the_module_shell_splits_the_names_of_init() {
-    let with_shell =
-        |shell: &str| MINIMAL.replace("init = []", &format!("init = []\nshell = {shell:?}"));
-    let errs = |shell: &str| site::validate(&site::parse(&with_shell(shell)).unwrap(), None);
-    for ok in [
-        "bash",
-        "sh",
-        "/bin/sh",
-        "/usr/local/bin/bash",
-        "dash",
-        "ksh",
-        "mksh",
-    ] {
-        assert!(errs(ok).is_empty(), "{ok}: {:?}", errs(ok));
-    }
-    let refusal = |shell: &str| {
-        format!("modules.shell: expected a POSIX shell that runs the module wrapper, one of sh, bash, dash, ash, ksh, ksh93, mksh or yash, by name or by path, found `{shell}`")
-    };
-    for bad in ["zsh", "/usr/bin/zsh", "fish", "csh", "tcsh", "bash -l", ""] {
-        assert_eq!(errs(bad), [refusal(bad)]);
-    }
+fn the_removed_module_shell_keys_are_refused() {
+    let with = |key: &str| MINIMAL.replace("init = []", &format!("init = []\n{key} = \"bash\""));
+    let errs = |key: &str| site::validate(&site::parse(&with(key)).unwrap(), None);
+    assert_eq!(
+        errs("shell"),
+        ["modules.shell: removed in 0.11.0; eb-pipeline runs no shell around a step, and loads modules through Lmod's JSON interface: drop the key, and set modules.lmod_cmd if a job has no LMOD_CMD"]
+    );
+    assert_eq!(
+        errs("shell_init"),
+        ["modules.shell_init: removed in 0.11.0; nothing sources a file before a step: set modules.lmod_cmd if a job has no LMOD_CMD, and build_wrappers for a command that wraps one line's build"]
+    );
+    assert!(errs("lmod_cmd").is_empty());
     let d = tempfile::tempdir().unwrap();
     let path = d.path().join("site.toml");
-    std::fs::write(&path, with_shell("zsh")).unwrap();
+    std::fs::write(&path, with("shell_init")).unwrap();
+    let o = bin().args(["check", "--site"]).arg(&path).output().unwrap();
+    let err = String::from_utf8(o.stderr).unwrap();
+    assert_eq!(o.status.code(), Some(2), "{err}");
+    assert!(
+        err.lines()
+            .any(|l| l.starts_with("ERROR [check] t: modules.shell_init: removed in 0.11.0")),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_build_wrapper_runs_one_line_and_not_the_others() {
+    let site = format!("{MINIMAL}\n[build_wrappers]\n\"Foo-1.0.eb\" = [\"bash\", \"wrap.sh\"]\n");
+    assert!(site::validate(&site::parse(&site).unwrap(), None).is_empty());
+    let v = plan_of(&site, "Foo-1.0.eb\nBar-1.0.eb\n", "other");
+    let cmds = phase(&v, "build")["commands"].clone();
+    let foo = argv_of(&cmds[0]);
+    let at = foo.iter().position(|w| w == "bash").unwrap();
+    assert_eq!(
+        foo[at..at + 4],
+        ["bash", "wrap.sh", "eb", "Foo-1.0.eb"],
+        "{foo:?}"
+    );
+    let bar = argv_of(&cmds[1]);
+    assert!(!bar.iter().any(|w| w == "wrap.sh"), "{bar:?}");
+    let bad = format!("{MINIMAL}\n[build_wrappers]\n\"sub/Foo.eb\" = []\n");
+    let e = site::validate(&site::parse(&bad).unwrap(), None);
+    assert!(
+        e.iter()
+            .any(|e| e.contains("is not an easyconfig file name")),
+        "{e:?}"
+    );
+    assert!(e.iter().any(|e| e.contains("names no command")), "{e:?}");
+}
+
+#[test]
+fn a_build_wrapper_on_a_staged_rebuild_is_refused() {
+    let site = format!(
+        "{MINIMAL}\n[rebuild]\nstaged = true\n[build_wrappers]\n\"Foo-1.0.eb\" = [\"bash\", \"wrap.sh\"]\n"
+    );
+    let d = tempfile::tempdir().unwrap();
     let list = d.path().join("l.txt");
-    std::fs::write(&list, "Foo-1.0-foss-2025a.eb\n").unwrap();
-    for args in [
-        vec!["check", "--site"],
-        vec![
+    std::fs::write(&list, "Foo-1.0.eb --rebuild\n").unwrap();
+    let path = d.path().join("site.toml");
+    std::fs::write(&path, &site).unwrap();
+    let o = bin()
+        .args([
             "plan",
             "--target",
-            "cpu",
+            "other",
             "--build-type",
             "production",
             "--list",
-            list.to_str().unwrap(),
-            "--site",
-        ],
-    ] {
-        let o = bin().args(&args).arg(&path).output().unwrap();
-        let err = String::from_utf8(o.stderr).unwrap();
-        assert_eq!(o.status.code(), Some(2), "{args:?}: {err}");
-        assert!(
-            err.lines()
-                .any(|l| l == format!("ERROR [check] t: {}", refusal("zsh"))),
-            "{args:?}: {err}"
-        );
-    }
+        ])
+        .arg(&list)
+        .arg("--site")
+        .arg(&path)
+        .output()
+        .unwrap();
+    let err = String::from_utf8(o.stderr).unwrap();
+    assert_ne!(o.status.code(), Some(0), "{err}");
+    assert!(
+        err.contains("build_wrappers names a wrapper for a line that is a staged rebuild"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -2395,9 +2422,10 @@ fn plan_leaves_a_rebuild_line_to_the_build_node_to_decide() {
     let v = plan_of(&site, "Foo-1.0.eb --rebuild\nBar-1.0.eb\n", "other");
     let cmds = phase(&v, "build")["commands"].clone();
     let a = argv_of(&cmds[0]);
-    let at = a.iter().position(|w| w == "sh").unwrap();
-    assert_eq!(a[at + 1], "-c");
-    assert_eq!(a[at + 4], "/opt/eb/modules/all/Foo/1.0");
+    let at = a.windows(2).position(|w| w == ["exec", "rebuild"]).unwrap();
+    assert_eq!(a[at + 2], "--module");
+    assert_eq!(a[at + 3], "/opt/eb/modules/all/Foo/1.0");
+    assert_eq!(a[at + 4], "--mode-file");
     assert!(a[at + 5].ends_with("/Foo-1.0.rebuild-mode"), "{a:?}");
     assert_eq!(a.iter().filter(|w| *w == "eb").count(), 1);
     assert!(cmds[0]["note"]
@@ -3002,85 +3030,5 @@ fn an_empty_licence_apply_is_refused() {
     assert!(
         errs.iter().any(|e| e.starts_with("licences.apply")),
         "{errs:?}"
-    );
-}
-
-#[test]
-fn the_rebuild_dispatch_picks_staged_or_plain_by_the_module_file_where_it_runs() {
-    // A modules root under a link that resolves per node names another tree
-    // on the node that runs eb-pipeline, so the build node decides.
-    let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().join("all/Foo/1.0");
-    let mode = dir.path().join("Foo-1.0.rebuild-mode");
-    let run = || {
-        let o = std::process::Command::new("sh")
-            .arg("-c")
-            .arg(eb_pipeline::plan::REBUILD_DISPATCH)
-            .arg("eb-pipeline-rebuild")
-            .arg(&base)
-            .arg(&mode)
-            .arg("3")
-            .args(["printf", "%s|", "staged arg"])
-            .args(["printf", "%s|", "plain arg"])
-            .output()
-            .unwrap();
-        assert!(o.status.success(), "{o:?}");
-        (
-            String::from_utf8(o.stdout).unwrap(),
-            std::fs::read_to_string(&mode).unwrap(),
-        )
-    };
-    assert_eq!(run(), ("plain arg|".to_string(), "plain\n".to_string()));
-    std::fs::create_dir_all(base.parent().unwrap()).unwrap();
-    std::fs::write(base.with_extension("0.lua"), "-- module\n").unwrap();
-    assert_eq!(run(), ("staged arg|".to_string(), "staged\n".to_string()));
-}
-
-#[test]
-fn the_rebuild_dispatch_hands_eb_staged_rebuild_the_physical_roots() {
-    // eb-staged-rebuild refuses a root under a symbolic link; /sw/arch on
-    // Snellius is a link that resolves per node.
-    let dir = tempfile::tempdir().unwrap();
-    let real = dir.path().join("arch/ZEN4/2026");
-    std::fs::create_dir_all(real.join("all/Foo")).unwrap();
-    std::fs::write(real.join("all/Foo/1.0.lua"), "-- module\n").unwrap();
-    let link = dir.path().join("sw");
-    std::os::unix::fs::symlink(dir.path().join("arch/ZEN4"), &link).unwrap();
-    let logical = link.join("2026");
-    let mode = dir.path().join("Foo-1.0.rebuild-mode");
-    let staged = [
-        "printf".to_string(),
-        "%s|".into(),
-        "--software".into(),
-        logical.display().to_string(),
-        "--modules".into(),
-        logical.display().to_string(),
-        "--state-root".into(),
-        link.join("state").display().to_string(),
-        "--".into(),
-        "--software".into(),
-        "Foo-1.0.eb".into(),
-    ];
-    let o = std::process::Command::new("sh")
-        .arg("-c")
-        .arg(eb_pipeline::plan::REBUILD_DISPATCH)
-        .arg("eb-pipeline-rebuild")
-        .arg(logical.join("all/Foo/1.0"))
-        .arg(&mode)
-        .arg(staged.len().to_string())
-        .args(&staged)
-        .args(["printf", "plain"])
-        .output()
-        .unwrap();
-    assert!(o.status.success(), "{o:?}");
-    let physical = std::fs::canonicalize(&real).unwrap();
-    let arch = std::fs::canonicalize(dir.path().join("arch/ZEN4")).unwrap();
-    assert_eq!(
-        String::from_utf8(o.stdout).unwrap(),
-        format!(
-            "--software|{p}|--modules|{p}|--state-root|{s}/state|--|--software|Foo-1.0.eb|",
-            p = physical.display(),
-            s = arch.display()
-        )
     );
 }

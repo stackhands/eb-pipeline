@@ -1,0 +1,415 @@
+//! `eb-pipeline exec`: the steps a planned command runs on the node that runs
+//! it, before it replaces itself with the command it wraps.
+//!
+//! A plan is computed on the host that runs eb-pipeline; some decisions need
+//! the node a step runs on: whether a module file is there, what a path
+//! resolves to there, which directory a Slurm job owns, what a module load
+//! does to the environment. Each subcommand makes that decision with system
+//! calls, then `execvp`s the command, so the command keeps the process, its
+//! environment and its exit status. No shell runs between them.
+
+use std::ffi::{CString, OsStr, OsString};
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::io::AsRawFd;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// Exit status of a step that could not do its own work, as `sysexits.h`
+/// EX_SOFTWARE: the staged-rebuild decision when its mode file or a physical
+/// root cannot be written.
+pub const SOFTWARE: i32 = 70;
+/// Exit status of a refused job directory and of a module load that fails,
+/// what the shell wrappers these steps replace exited with.
+pub const FAILED: i32 = 1;
+/// Exit status when the command cannot be started, as a shell reports it.
+pub const NOT_FOUND: i32 = 127;
+/// Exit status when the command exists but cannot be executed.
+pub const NOT_EXECUTABLE: i32 = 126;
+
+fn say(msg: &str) {
+    let _ = writeln!(std::io::stderr(), "eb-pipeline: {msg}");
+}
+
+/// Replace this process with `argv`; return only the status to exit with
+/// when that fails.
+pub fn exec_argv(argv: &[OsString]) -> i32 {
+    let Some((prog, rest)) = argv.split_first() else {
+        say("exec: no command to run");
+        return FAILED;
+    };
+    let err = Command::new(prog).args(rest).exec();
+    say(&format!("cannot run {}: {err}", Path::new(prog).display()));
+    match err.kind() {
+        std::io::ErrorKind::NotFound => NOT_FOUND,
+        _ => NOT_EXECUTABLE,
+    }
+}
+
+fn os(v: &[String]) -> Vec<OsString> {
+    v.iter().map(OsString::from).collect()
+}
+
+// ------------------------------------------------------------------ rebuild
+
+/// `path` with every symbolic link of its longest existing directory
+/// ancestor resolved, and the components below that ancestor kept as
+/// written: what `realpath` gives for a path that does not exist yet.
+pub fn physical(path: &Path) -> std::io::Result<PathBuf> {
+    let mut base = path.to_path_buf();
+    let mut rest: Vec<OsString> = Vec::new();
+    while !base.is_dir() {
+        match (base.file_name(), base.parent()) {
+            (Some(name), Some(parent)) => {
+                rest.push(name.to_os_string());
+                base = parent.to_path_buf();
+            }
+            _ => break,
+        }
+    }
+    let mut out = std::fs::canonicalize(if base.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        &base
+    })?;
+    for c in rest.iter().rev() {
+        out.push(c);
+    }
+    Ok(out)
+}
+
+/// Options of eb-staged-rebuild whose value is a root that must be the
+/// physical path on the node: it refuses a root under a symbolic link.
+const ROOT_OPTIONS: [&str; 3] = ["--software", "--modules", "--state-root"];
+
+/// `exec rebuild`: a staged rebuild when this node has the line's module
+/// file (`<module>.lua` or `<module>`), else the plain `eb` line. `staged` is
+/// the eb-staged-rebuild argv, `plain` the plain one. The choice is written
+/// to `mode_file` before anything runs, `staged` or `plain`.
+pub fn rebuild(module: &Path, mode_file: &Path, staged: &[String], plain: &[String]) -> i32 {
+    let mut lua = module.as_os_str().to_os_string();
+    lua.push(".lua");
+    let has_module = Path::new(&lua).is_file() || module.is_file();
+    let mode = if has_module { "staged\n" } else { "plain\n" };
+    if let Err(e) = crate::util::write_atomic(mode_file, mode.as_bytes()) {
+        say(&format!("cannot write {}: {e}", mode_file.display()));
+        return SOFTWARE;
+    }
+    if !has_module {
+        return exec_argv(&os(plain));
+    }
+    let mut argv: Vec<OsString> = Vec::with_capacity(staged.len());
+    let mut prev: Option<&str> = None;
+    let mut ended = false;
+    for a in staged {
+        let mut v = OsString::from(a);
+        if !ended && prev.is_some_and(|p| ROOT_OPTIONS.contains(&p)) {
+            match physical(Path::new(a)) {
+                Ok(p) => v = p.into_os_string(),
+                Err(e) => {
+                    say(&format!("cannot resolve {a} on this node: {e}"));
+                    return SOFTWARE;
+                }
+            }
+        }
+        if !ended && a == "--" {
+            ended = true;
+        }
+        prev = Some(a.as_str());
+        argv.push(v);
+    }
+    exec_argv(&argv)
+}
+
+// ------------------------------------------------------------------ job-dir
+
+fn job_dir_refused(job: &str, d: &Path, why: &str) -> i32 {
+    say(&format!(
+        "job {job} has no directory {} that it can write to, which filesystems.job_dir names{why}",
+        d.display()
+    ));
+    FAILED
+}
+
+/// The user name of the effective user, from the password database.
+fn effective_user() -> Option<String> {
+    // SAFETY: getpwuid returns a pointer into static storage or null; the
+    // name is copied before any other call that could overwrite it.
+    unsafe {
+        let pw = libc::getpwuid(libc::geteuid());
+        if pw.is_null() || (*pw).pw_name.is_null() {
+            return None;
+        }
+        Some(
+            std::ffi::CStr::from_ptr((*pw).pw_name)
+                .to_string_lossy()
+                .into_owned(),
+        )
+    }
+}
+
+fn writable(p: &Path) -> bool {
+    let Ok(c) = CString::new(p.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: a NUL-terminated path and a mode constant.
+    unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 }
+}
+
+/// Why `d` is not a directory this job owns and can write to, or None.
+fn owned_dir_problem(d: &Path) -> Option<&'static str> {
+    match std::fs::symlink_metadata(d) {
+        Ok(m) if m.file_type().is_symlink() => Some(": it is a symbolic link"),
+        Ok(m) if !m.is_dir() => Some(""),
+        // SAFETY: geteuid cannot fail.
+        Ok(m) if m.uid() != unsafe { libc::geteuid() } => Some(": another user owns it"),
+        Ok(_) if !writable(d) => Some(""),
+        Ok(_) => None,
+        Err(_) => Some(""),
+    }
+}
+
+/// `exec job-dir`: replace `{job}` and `{user}` of EB_PIPELINE_JOB_DIR with
+/// the Slurm job id and the job's user, refuse a directory that is a link,
+/// that another user owns or that the job cannot write to, then replace
+/// `{job_dir}` of EASYBUILD_BUILDPATH and EASYBUILD_TMPDIR with it. With
+/// `resume`, a requeued job (SLURM_RESTART_COUNT not 0) with
+/// EB_PIPELINE_WORKSPACE_REPO set gets `<job_dir>/<repo>.r<count>`.
+pub fn job_dir(resume: bool, cmd: &[String]) -> i32 {
+    let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let Some(job) = var("SLURM_JOB_ID") else {
+        say("SLURM_JOB_ID is not set, so filesystems.job_dir names no directory");
+        return FAILED;
+    };
+    let user = var("SLURM_JOB_USER")
+        .or_else(effective_user)
+        .unwrap_or_default();
+    let template = std::env::var("EB_PIPELINE_JOB_DIR").unwrap_or_default();
+    let mut d = PathBuf::from(template.replace("{job}", &job).replace("{user}", &user));
+    if let Some(why) = owned_dir_problem(&d) {
+        return job_dir_refused(&job, &d, why);
+    }
+    if resume {
+        let count = std::env::var("SLURM_RESTART_COUNT").unwrap_or_default();
+        if !count.is_empty() && count != "0" {
+            if let Some(repo) = var("EB_PIPELINE_WORKSPACE_REPO") {
+                d = d.join(format!("{repo}.r{count}"));
+                if let Err(e) = std::fs::create_dir_all(&d) {
+                    say(&format!(
+                        "job {job} cannot create {}, which filesystems.job_dir names for a requeued job: {e}",
+                        d.display()
+                    ));
+                    return FAILED;
+                }
+                if owned_dir_problem(&d).is_some() {
+                    return job_dir_refused(&job, &d, "");
+                }
+            }
+        }
+    }
+    let dir = d.to_string_lossy().into_owned();
+    std::env::set_var("EB_PIPELINE_JOB_DIR", &d);
+    for k in ["EASYBUILD_BUILDPATH", "EASYBUILD_TMPDIR"] {
+        if let Ok(v) = std::env::var(k) {
+            std::env::set_var(k, v.replace("{job_dir}", &dir));
+        }
+    }
+    exec_argv(&os(cmd))
+}
+
+// ------------------------------------------------------------------ env-dump, capture
+
+/// `exec env-dump FILE`: write this process's environment to FILE as
+/// `NAME=VALUE` entries, each ended by a NUL byte, as `env -0` prints it.
+pub fn env_dump(file: &Path) -> i32 {
+    let mut out = Vec::new();
+    for (k, v) in std::env::vars_os() {
+        out.extend_from_slice(k.as_bytes());
+        out.push(b'=');
+        out.extend_from_slice(v.as_bytes());
+        out.push(0);
+    }
+    match crate::util::write_atomic(file, &out) {
+        Ok(()) => 0,
+        Err(e) => {
+            say(&format!("cannot write {}: {e}", file.display()));
+            FAILED
+        }
+    }
+}
+
+/// `exec capture FILE -- CMD...`: run CMD with its standard output in FILE,
+/// created or truncated.
+pub fn capture(file: &Path, cmd: &[String]) -> i32 {
+    let f = match OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o666)
+        .open(file)
+    {
+        Ok(f) => f,
+        Err(e) => {
+            say(&format!("cannot write {}: {e}", file.display()));
+            return FAILED;
+        }
+    };
+    // SAFETY: both descriptors are open; dup2 replaces standard output.
+    if unsafe { libc::dup2(f.as_raw_fd(), libc::STDOUT_FILENO) } < 0 {
+        say(&format!(
+            "cannot redirect standard output to {}: {}",
+            file.display(),
+            std::io::Error::last_os_error()
+        ));
+        return FAILED;
+    }
+    drop(f);
+    exec_argv(&os(cmd))
+}
+
+// ------------------------------------------------------------------ modules
+
+/// What one `lmod json` call asks of the environment.
+#[derive(Debug, Default, PartialEq)]
+pub struct LmodChange {
+    /// Variables to set, with their values.
+    pub env: Vec<(String, String)>,
+    /// Variables to remove.
+    pub unset: Vec<String>,
+}
+
+/// Parse the output of `$LMOD_CMD json ...`: `{"env": {NAME: VALUE},
+/// "unset": [NAME], "_mlstatus": true}`. Lmod's JSON encoder writes an empty
+/// `unset` as `{}`. Err when Lmod reports a failure or the text is not that.
+pub fn parse_lmod_json(text: &str) -> Result<LmodChange, String> {
+    let v: serde_json::Value = serde_json::from_str(text.trim())
+        .map_err(|e| format!("Lmod printed no JSON result ({e})"))?;
+    if v["_mlstatus"] != serde_json::Value::Bool(true) {
+        return Err("Lmod reported a failure".into());
+    }
+    let mut c = LmodChange::default();
+    if let Some(env) = v["env"].as_object() {
+        for (k, val) in env {
+            let Some(s) = val.as_str() else {
+                return Err(format!("Lmod set {k} to a value that is not text"));
+            };
+            c.env.push((k.clone(), s.to_string()));
+        }
+    }
+    let names: Vec<&serde_json::Value> = match &v["unset"] {
+        serde_json::Value::Array(a) => a.iter().collect(),
+        serde_json::Value::Object(o) => o.values().collect(),
+        _ => Vec::new(),
+    };
+    for n in names {
+        match n.as_str() {
+            Some(s) => c.unset.push(s.to_string()),
+            None => return Err("Lmod named a variable to unset that is not text".into()),
+        }
+    }
+    Ok(c)
+}
+
+/// Run `lmod json ARGS...` in this process's environment and apply what it
+/// prints to that environment. Lmod's messages reach standard error.
+fn lmod(cmd: &OsStr, args: &[&OsStr]) -> Result<(), String> {
+    let what = args
+        .iter()
+        .map(|a| a.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let out = Command::new(cmd)
+        .arg("json")
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|e| format!("cannot run {}: {e}", Path::new(cmd).display()))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let change = parse_lmod_json(&text).map_err(|e| format!("module {what}: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("module {what}: Lmod exited {}", out.status));
+    }
+    for (k, v) in change.env {
+        std::env::set_var(k, v);
+    }
+    for k in change.unset {
+        std::env::remove_var(k);
+    }
+    Ok(())
+}
+
+/// `exec modules -- CMD...`: what the module wrapper did, through Lmod's JSON
+/// interface: clear MODULEPATH when EB_PIPELINE_UNUSE_PATH is set, `module
+/// purge`, `module use` EESSI_SITE_BOOTSTRAP_MODULEPATH when set, `module
+/// load` each name of EB_PIPELINE_MODULES in order, then run CMD. The Lmod
+/// command is EB_PIPELINE_LMOD_CMD (`modules.lmod_cmd`), else LMOD_CMD.
+pub fn modules(cmd: &[String]) -> i32 {
+    let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
+    let Some(lmod_cmd) = var("EB_PIPELINE_LMOD_CMD").or_else(|| var("LMOD_CMD")) else {
+        say("no Lmod command: set modules.lmod_cmd in the site file, or LMOD_CMD in the environment of the job");
+        return FAILED;
+    };
+    if var("EB_PIPELINE_UNUSE_PATH").is_some() {
+        std::env::set_var("MODULEPATH", "");
+    }
+    let mut steps: Vec<Vec<OsString>> = vec![vec!["purge".into()]];
+    if let Some(b) = var("EESSI_SITE_BOOTSTRAP_MODULEPATH") {
+        steps.push(vec!["use".into(), b]);
+    }
+    let names = std::env::var_os("EB_PIPELINE_MODULES").unwrap_or_default();
+    for m in names
+        .as_bytes()
+        .split(|b| b.is_ascii_whitespace())
+        .filter(|m| !m.is_empty())
+    {
+        steps.push(vec!["load".into(), OsString::from_vec(m.to_vec())]);
+    }
+    for s in &steps {
+        let args: Vec<&OsStr> = s.iter().map(OsString::as_os_str).collect();
+        if let Err(e) = lmod(&lmod_cmd, &args) {
+            say(&e);
+            return FAILED;
+        }
+    }
+    exec_argv(&os(cmd))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lmod_json_with_an_empty_unset_object() {
+        let c =
+            parse_lmod_json(r#"{"alias":{},"_mlstatus":true,"unset":{},"env":{"A":"1"}}"#).unwrap();
+        assert_eq!(c.env, vec![("A".to_string(), "1".to_string())]);
+        assert!(c.unset.is_empty());
+    }
+
+    #[test]
+    fn lmod_json_with_an_unset_array() {
+        let c = parse_lmod_json(r#"{"_mlstatus":true,"unset":["B","C"],"env":{}}"#).unwrap();
+        assert_eq!(c.unset, vec!["B".to_string(), "C".to_string()]);
+    }
+
+    #[test]
+    fn lmod_json_failure_and_garbage_are_errors() {
+        assert!(parse_lmod_json(r#"{"_mlstatus":false}"#).is_err());
+        assert!(parse_lmod_json("Lmod has detected the following error").is_err());
+    }
+
+    #[test]
+    fn physical_keeps_missing_components() {
+        let d = tempfile::tempdir().unwrap();
+        let real = d.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = d.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let got = physical(&link.join("a/b")).unwrap();
+        assert_eq!(got, std::fs::canonicalize(&real).unwrap().join("a/b"));
+    }
+}

@@ -42,21 +42,23 @@ eessi_module() {
     printf 'help([==[%s]==])\nlocal root = "%s"\n' "$1" "$root" >"$eessi/modules/all/$1/$2.lua"
 }
 
-# The Lmod init of EESSI VERSION and its empty module tree.
+# The Lmod of EESSI VERSION and its empty module tree.
 eessi_init() {
     local tree=$repo/versions/$1/software/linux/x86_64/amd/zen4/modules/all
-    mkdir -p "$repo/versions/$1/init/lmod" "$tree"
-    cat >"$repo/versions/$1/init/lmod/bash" <<EOF
-module() {
-    case "\$1 \${2:-}" in
-        "purge ") ;;
-        "load EESSI/$1")
-            export EESSI_CVMFS_REPO=$repo EESSI_VERSION=$1 EESSI_SOFTWARE_SUBDIR=x86_64/amd/zen4
-            export EESSI_MODULEPATH=$tree ;;
-        *) echo "module \$*: not in the stand-in" >&2; return 1 ;;
-    esac
-}
+    local libexec=$repo/versions/$1/compat/linux/x86_64/usr/share/Lmod/libexec
+    mkdir -p "$libexec" "$tree"
+    # A stand-in for Lmod's JSON interface, lmod json CMD [NAME].
+    cat >"$libexec/lmod" <<EOF
+#!/bin/sh
+shift
+case "\$1 \${2:-}" in
+    "purge ") echo '{"env":{},"unset":{},"_mlstatus":true}' ;;
+    "load EESSI/$1")
+        echo '{"env":{"EESSI_CVMFS_REPO":"$repo","EESSI_VERSION":"$1","EESSI_SOFTWARE_SUBDIR":"x86_64/amd/zen4","EESSI_MODULEPATH":"$tree"},"unset":{},"_mlstatus":true}' ;;
+    *) echo "module \$*: not in the stand-in" >&2; echo '{"_mlstatus":false}'; exit 1 ;;
+esac
 EOF
+    chmod +x "$libexec/lmod"
 }
 
 revision() {
@@ -126,7 +128,7 @@ export PATH=$WORK/bin:$PATH
 sed -e 's/^kind = "slurm"/kind = "local"/' \
     -e "s#/opt/site#$WORK/site#g" \
     -e "s#/scratch/alice#$WORK/scratch#g" \
-    -e "s#^init = \[\"EasyBuild\"\]#shell_init = \"$repo/versions/2023.06/init/lmod/bash\"\ninit = [\"EESSI/2023.06\"]#" \
+    -e "s#^init = \[\"EasyBuild\"\]#lmod_cmd = \"$repo/versions/2023.06/compat/linux/x86_64/usr/share/Lmod/libexec/lmod\"\ninit = [\"EESSI/2023.06\"]#" \
     "$pages/howto/build-from-ci/site.toml" >site.toml
 printf '\n[watch]\n' >>site.toml
 printf '%s\n' hiredis-1.2.0-GCCcore-13.2.0.eb tmux-3.4-GCCcore-13.2.0.eb >zen4.list
@@ -150,7 +152,7 @@ run 'eb-pipeline run --site site.toml --list zen4.list --target zen4 --build-typ
 expect_status 0
 expect_line 'INFO [watch] zen4: 2 line(s) left their install as it was and are not recorded again'
 
-sed -e '/^shell_init = /d' -e 's#^init = \["EESSI/2023.06"\]#init = []#' site.toml >no-eessi.toml
+sed -e '/^lmod_cmd = /d' -e 's#^init = \["EESSI/2023.06"\]#init = []#' site.toml >no-eessi.toml
 echo Zip-3.0-GCCcore-13.2.0.eb >zip.list
 run 'eb-pipeline run --site no-eessi.toml --list zip.list --target zen4 --build-type production --log-stamp 20261117_110000'
 expect_status 0

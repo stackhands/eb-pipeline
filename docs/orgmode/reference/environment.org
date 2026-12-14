@@ -51,7 +51,7 @@ Every command that reads a site file applies these variables.
 
 The result is checked like the file itself, so an unknown key or a value of the wrong type exits 2 with =invalid site file after environment overrides:= and the reason.
 
-A variable can set any value of the file, among them =modules.shell_init=, which the module wrapper sources, the =bin= of a tool, and the install roots.
+A variable can set any value of the file, among them =modules.lmod_cmd=, which the module wrapper runs, the =bin= of a tool, and the install roots.
 Whoever sets the environment of the command so decides what it runs and where it writes.
 =site.env_overrides= in the site file limits that, and is read from the file before any variable applies:
 
@@ -82,7 +82,7 @@ The site file names these variables.
 
 ** Read from the module environment
 
-With =[watch]= on, a run that records its installs, and =watch=, run =env -0= in the module environment of the target, as a run starts its other commands, and read these variables from what it writes, which EESSI and EasyBuild set as they load:
+With =[watch]= on, a run that records its installs, and =watch=, write the environment, as =env -0= prints it, in the module environment of the target, as a run starts its other commands, and read these variables from what it writes, which EESSI and EasyBuild set as they load:
 
 | Variable                 | Use                                                                                                              |
 |--------------------------+------------------------------------------------------------------------------------------------------------------|
@@ -131,7 +131,7 @@ The keys of =[scheduler.env]= come first, and a variable of the table below with
 | =EB_PIPELINE_DEFAULT_GROUP=                                                                         | =site.default_group=                                                                                    | it is set                                            |
 | =EB_PIPELINE_MODULES=                                                                               | the entries of =modules.init=, joined with spaces                                                       | =modules.init= is not empty                          |
 | =EB_PIPELINE_UNUSE_PATH=                                                                            | =1=                                                                                                     | =modules.unuse_path= is =true=                       |
-| =EB_PIPELINE_SHELL_INIT=                                                                            | =modules.shell_init=                                                                                    | it is set                                            |
+| =EB_PIPELINE_LMOD_CMD=                                                                              | =modules.lmod_cmd=                                                                                      | it is set                                            |
 | =EESSI_SITE_INSTALL=                                                                                | =1=                                                                                                     | =[modules.eessi]= is on and =site_install= is =true= |
 | =EESSI_SITE_BOOTSTRAP_MODULEPATH=                                                                   | =modules.eessi.bootstrap_modulepath=                                                                    | =[modules.eessi]= is on and it is set                |
 | the one named by =modules.eessi.cpu_override_var=, =EESSI_SOFTWARE_SUBDIR_OVERRIDE= by default      | the target's =cpu_target=                                                                               | =[modules.eessi]= is on and =cpu_target= is set      |
@@ -182,27 +182,39 @@ Some commands get more variables, set over those above.
 
 *** The module wrapper
 
-When =modules.init= is not empty, =modules.unuse_path= is =true= or =modules.shell_init= is set, the shard, prefetch, build, keep-failed, licence-apply and cache commands, and the commands of a record of =[watch]= and of =watch=, start through =modules.shell=, which reads three of the variables above:
+When =modules.init= is not empty or =modules.unuse_path= is =true=, the shard, prefetch, build, keep-failed, licence-apply and cache commands, the pip and R checks of a package, and the commands of a record of =[watch]= and of =watch=, start as =eb-pipeline exec modules -- COMMAND=.
+No shell runs: that step calls Lmod's JSON interface, =LMOD json ARGS=, and sets and unsets in its own environment what Lmod prints, then replaces itself with the command, which so keeps the process, its environment and its exit status.
+=LMOD= is =EB_PIPELINE_LMOD_CMD=, which =modules.lmod_cmd= sets, else the job's =LMOD_CMD=, which Lmod's init sets on a node that has Lmod; the step exits 1 when neither is set.
+It reads four of the variables above:
 
-1. =EB_PIPELINE_SHELL_INIT=: the file it sources first, when set.
-2. =EB_PIPELINE_UNUSE_PATH=: when set, it empties =MODULEPATH=.
-3. =EB_PIPELINE_MODULES=: it runs =module purge=, then =module use= of =EESSI_SITE_BOOTSTRAP_MODULEPATH= when that is set, then =module load= for each name in it, in order, then the command.
-   It splits the variable at white space, which =check= refuses in an entry of =modules.init=, and gives each name to =module load= as written: a name with a pattern in it, such as =GCC/*=, is not matched against file names.
+1. =EB_PIPELINE_UNUSE_PATH=: when set, it empties =MODULEPATH= first.
+2. It runs =purge=.
+3. =EESSI_SITE_BOOTSTRAP_MODULEPATH=: when set, =use= of it.
+4. =EB_PIPELINE_MODULES=: =load= for each name in it, in order.
+   It splits the variable at white space, which =check= refuses in an entry of =modules.init=, and gives each name to Lmod as written: a name with a pattern in it, such as =GCC/*=, is not matched against file names.
 
-The wrapper is a script for a POSIX shell: =check= accepts =sh=, =bash=, =dash=, =ash=, =ksh=, =ksh93=, =mksh= and =yash= as =modules.shell=, by name or by path, and refuses any other.
-zsh would load the names of =EB_PIPELINE_MODULES= as one, since it does not split an unquoted variable, and csh, tcsh and fish cannot parse the script.
+A call that Lmod reports as failed, or that prints no JSON, stops the step with exit 1 and =eb-pipeline: module load NAME: ...=; what Lmod says goes to standard error, as =module= shows it.
 The admit and rotate commands start without it.
 
 *** The job directory wrapper
 
-When =filesystems.job_dir= is set, every command that =run= or =watch= starts with =scheduler.launch= starts first, inside its job, through =modules.shell= with a script that reads three of the variables above:
+When =filesystems.job_dir= is set, every command that =run= or =watch= starts with =scheduler.launch= starts first, inside its job, as =eb-pipeline exec job-dir -- COMMAND=, or =exec job-dir --resume= with =[resume]= on, which reads three of the variables above:
 
-1. =EB_PIPELINE_JOB_DIR=: it replaces ={job}= with =SLURM_JOB_ID=, and ={user}= with =SLURM_JOB_USER=, else with what =id -un= prints, and exits 1 unless the result is a directory, not a symbolic link to one, that the job's user owns and can write to.
+1. =EB_PIPELINE_JOB_DIR=: it replaces ={job}= with =SLURM_JOB_ID=, and ={user}= with =SLURM_JOB_USER=, else with the name of the effective user in the password database, and exits 1 unless the result is a directory, not a symbolic link to one, that the job's user owns and can write to.
+   With =--resume=, a requeued job, =SLURM_RESTART_COUNT= not =0=, with =EB_PIPELINE_WORKSPACE_REPO= set uses =DIR/REPO.rCOUNT= instead, which it creates.
    It then sets the variable to that directory.
 2. =EASYBUILD_BUILDPATH= and =EASYBUILD_TMPDIR=: it replaces ={job_dir}= in them with that directory.
 
-It then starts the module wrapper, when there is one, or the command.
+It then replaces itself with the module wrapper, when there is one, or the command.
 It replaces the placeholders as text, without expanding what it puts in, so a space or a =$= in a path reaches the command as written.
+
+*** The staged rebuild step
+
+A line that may be a staged rebuild builds as =eb-pipeline exec rebuild --module BASE --mode-file FILE --staged N -- STAGED... PLAIN...=: on the node that builds it, the =N= words after =--=, the eb-staged-rebuild command, when =BASE.lua= or =BASE= is a file there, else the rest, plain =eb=.
+It writes =staged= or =plain= to =FILE= first, and gives the staged command the physical paths, on that node, of its =--software=, =--modules= and =--state-root=, since eb-staged-rebuild refuses a root under a symbolic link.
+It exits 70 when it cannot write =FILE= or resolve a root.
+
+A command that cannot start exits 127 when it is not found, else 126, as a shell's would.
 
 ** Tests
 

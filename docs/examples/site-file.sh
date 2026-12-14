@@ -60,10 +60,10 @@ run 'eb-pipeline check --site init.toml'
 expect_status 2
 expect_line 'ERROR [check] example: modules.init: `module load EasyBuild` has white space; an entry is one module name, so give each module its own entry'
 
-sed '/^init = /a shell = "zsh"' site.toml >zsh.toml
-run 'eb-pipeline check --site zsh.toml'
+sed '/^init = /a shell_init = "/etc/profile.d/lmod.sh"' site.toml >shell-init.toml
+run 'eb-pipeline check --site shell-init.toml'
 expect_status 2
-expect_line 'ERROR [check] example: modules.shell: expected a POSIX shell that runs the module wrapper, one of sh, bash, dash, ash, ksh, ksh93, mksh or yash, by name or by path, found `zsh`'
+expect_line "ERROR [check] example: modules.shell_init: removed in 0.11.0; nothing sources a file before a step: set modules.lmod_cmd if a job has no LMOD_CMD, and build_wrappers for a command that wraps one line's build"
 
 sed 's/^compress_after_days = 30/compress_after_days = 400/' site.toml >rotate.toml
 run 'eb-pipeline check --site rotate.toml'

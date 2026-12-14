@@ -37,12 +37,11 @@ fn fixture(origin: &str, package: &str, recipe: &str) -> Fixture {
         &stubs.join("Rscript"),
         "#!/bin/sh\necho \"$*\" >> \"$STUB_DIR/r.calls\"\n",
     );
-    let shell_init = root.path().join("modules.sh");
-    std::fs::write(
-        &shell_init,
-        "module() { printf '%s\\n' \"$*\" >> \"$STUB_DIR/module.calls\"; }\n",
-    )
-    .unwrap();
+    let lmod = root.path().join("lmod");
+    executable(
+        &lmod,
+        "#!/bin/sh\nshift\nprintf '%s\\n' \"$*\" >> \"$STUB_DIR/module.calls\"\necho '{\"env\":{},\"unset\":{},\"_mlstatus\":true}'\n",
+    );
     let manifest =
         format!(r#"{{"schema_version":1,"origin":"{origin}","package":{{"name":"{package}"}}}}"#);
     std::fs::write(bundle.join("package.plan.json"), &manifest).unwrap();
@@ -68,10 +67,10 @@ install_root = "{root}/install"
 log_root = "{root}/logs"
 [modules]
 init = []
-shell_init = "{shell_init}"
+lmod_cmd = "{lmod}"
 "#,
             root = root.path().display(),
-            shell_init = shell_init.display()
+            lmod = lmod.display()
         ),
     )
     .unwrap();
@@ -253,12 +252,17 @@ fn default_list_plan_is_byte_identical_to_main() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(0));
+    // A planned command runs this eb-pipeline's `exec` steps by its path.
+    let exe = std::fs::canonicalize(env!("CARGO_BIN_EXE_eb-pipeline")).unwrap();
     let normalized = String::from_utf8(output.stdout)
         .unwrap()
+        .replace(exe.to_str().unwrap(), "/usr/bin/eb-pipeline")
         .replace(root.path().to_str().unwrap(), "/tmp/eb-pipeline-default");
     assert_eq!(
         eb_pipeline::util::hex_lower(&Sha256::digest(normalized.as_bytes())),
-        "73c808eda82662bc3c3c5b6fd48b2e991143c7ffb3f7294aa842c80504ecab67",
+        // 0.11.0: the module, job directory and staged rebuild wrappers are
+        // `eb-pipeline exec` steps, no longer shell scripts.
+        "2ac5a4d1d16370e8547cb7d4c74eb96abbc7a853d10b56dc116940359e62f83f",
         "ordinary --list plan bytes changed from main"
     );
 }

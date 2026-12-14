@@ -89,9 +89,6 @@ fn d_one() -> u32 {
 fn d_unsharded() -> i32 {
     3
 }
-fn d_shell() -> String {
-    "bash".into()
-}
 fn d_backend() -> String {
     "auto".into()
 }
@@ -531,12 +528,13 @@ doc_struct! {
         init: Vec<String> => ("array of string", "[]", false,
             "Modules loaded, in order, after `module purge` in every EasyBuild phase and around `stack shard`, one name per entry, without white space. May be empty."),
         #[serde(default)]
-        unuse_path: bool => ("boolean", "false", false, "Clears MODULEPATH after `shell_init` and before loading `init`, so the first `init` module needs an absolute path."),
-        #[serde(default = "d_shell")]
-        shell: String => ("string", "bash", false,
-            "POSIX shell that runs the module wrapper, by name or by path: `sh`, `bash`, `dash`, `ash`, `ksh`, `ksh93`, `mksh` or `yash`."),
+        unuse_path: bool => ("boolean", "false", false, "Clears MODULEPATH before the purge and before loading `init`, so the first `init` module needs an absolute path."),
+        lmod_cmd: Option<String> => ("string", "none", false,
+            "Lmod command, its `libexec/lmod`, that loads `init` on the node that runs a step, through Lmod's JSON interface (`lmod json load ...`); without it, the step's LMOD_CMD. Lmod 8.4 or later."),
+        shell: Option<String> => ("string", "none", false,
+            "Removed in 0.11.0 and refused: eb-pipeline runs no shell around a step; modules load through `lmod_cmd`."),
         shell_init: Option<String> => ("string", "none", false,
-            "File sourced before `module` is called, for shells that do not define it. It is sourced without `set -e` or `set -u`; a `module` call that fails still stops the step."),
+            "Removed in 0.11.0 and refused: nothing sources a file before a step. Set `lmod_cmd` for a job without LMOD_CMD, and `build_wrappers` for a command that wraps one line's build."),
         eessi: Option<Eessi> => ("table", "none", false, "EESSI site layer."),
         #[serde(default)]
         package_env: BTreeMap<String, BTreeMap<String, String>> => ("table of tables", "{}", false,
@@ -550,7 +548,8 @@ impl Default for Modules {
         Modules {
             init: Vec::new(),
             unuse_path: false,
-            shell: d_shell(),
+            lmod_cmd: None,
+            shell: None,
             shell_init: None,
             eessi: None,
             package_env: BTreeMap::new(),
@@ -870,6 +869,9 @@ doc_struct! {
             "After a clean build, `eb-stack stack sbom --lock` writes `sbom.cdx.json` beside `summary.json`."),
         watch: Option<Watch> => ("table", "none", false, "Records what each install was built against in EESSI, for `watch`; none without the table."),
         closure: Option<Closure> => ("table", "none", false, "Signed relocatable closure publication and verification, for `closure publish` and `closure verify`; none without the table."),
+        #[serde(default)]
+        build_wrappers: BTreeMap<String, Vec<String>> => ("table of arrays", "{}", false,
+            "A command that runs one line's build in place of `eb`, by easyconfig file name: `\"X.eb\" = [\"bash\", \"wrap.sh\"]` builds X.eb as `bash wrap.sh eb X.eb ...`. Only the build: source fetches and probes run `eb` itself. Refused for a staged rebuild, which runs `eb` through eb-staged-rebuild."),
     }
 }
 
@@ -1089,8 +1091,9 @@ mod tests {
         let s: Site = toml::from_str(text).expect("a site without [modules] parses");
         assert_eq!(s.modules, Modules::default());
         assert!(s.modules.init.is_empty());
-        assert_eq!(s.modules.shell, "bash");
-        let m: Modules = toml::from_str("shell = \"sh\"").expect("[modules] without init parses");
+        assert!(s.modules.lmod_cmd.is_none());
+        let m: Modules =
+            toml::from_str("lmod_cmd = \"/usr/bin/lmod\"").expect("[modules] without init parses");
         assert!(m.init.is_empty());
     }
 }

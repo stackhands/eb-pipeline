@@ -18,7 +18,7 @@ const MODULE_TOOLS: [(&str, &str, &str); 3] = [
 
 /// Problems a `local` site would hit on this host, one sentence each.
 /// Empty for another scheduler kind, and when the site's module wrapper
-/// (`modules.shell_init` or `modules.init`) sets up the environment, since
+/// (`modules.init` or `modules.unuse_path`) sets up the environment, since
 /// what that provides is only known after it runs.
 pub fn local_problems(
     site: &Site,
@@ -26,7 +26,7 @@ pub fn local_problems(
     on_path: &dyn Fn(&str) -> bool,
 ) -> Vec<String> {
     let m = &site.modules;
-    if site.scheduler.kind != "local" || m.shell_init.is_some() || !m.init.is_empty() {
+    if site.scheduler.kind != "local" || m.unuse_path || !m.init.is_empty() {
         return Vec::new();
     }
     let mut out = Vec::new();
@@ -51,7 +51,7 @@ pub fn local_problems(
                 "EASYBUILD_MODULES_TOOL is unset, so EasyBuild uses"
             };
             out.push(format!(
-                "{why} {tool} and this host has no {how}; set modules.shell_init to the module tool's init (EESSI's init/lmod/bash provides Lmod), or install one and set EASYBUILD_MODULES_TOOL"
+                "{why} {tool} and this host has no {how}; install a module tool, or set EASYBUILD_MODULES_TOOL to the one this host has"
             ));
         }
     }
@@ -66,11 +66,7 @@ pub fn local_problems(
 /// on PATH, which [`local_problems`] reports.
 pub fn eb_problem(site: &Site) -> Option<String> {
     let m = &site.modules;
-    if site.scheduler.kind != "local"
-        || m.shell_init.is_some()
-        || !m.init.is_empty()
-        || !on_path("eb")
-    {
+    if site.scheduler.kind != "local" || m.unuse_path || !m.init.is_empty() || !on_path("eb") {
         return None;
     }
     let out = std::process::Command::new("eb")
@@ -122,9 +118,9 @@ pub fn on_path(prog: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn site(kind: &str, init: &[&str], shell_init: Option<&str>) -> Site {
-        let modules = match shell_init {
-            Some(f) => format!("init = {init:?}\nshell_init = \"{f}\""),
+    fn site(kind: &str, init: &[&str], unuse_path: Option<bool>) -> Site {
+        let modules = match unuse_path {
+            Some(u) => format!("init = {init:?}\nunuse_path = {u}"),
             None => format!("init = {init:?}"),
         };
         let text = format!(
@@ -194,11 +190,7 @@ mod tests {
         let none = |_: &str| false;
         assert!(local_problems(&site("slurm", &[], None), &env(&[]), &none).is_empty());
         assert!(local_problems(&site("local", &["EasyBuild"], None), &env(&[]), &none).is_empty());
-        let s = site(
-            "local",
-            &[],
-            Some("/cvmfs/software.eessi.io/versions/2023.06/init/lmod/bash"),
-        );
+        let s = site("local", &[], Some(true));
         assert!(local_problems(&s, &env(&[]), &none).is_empty());
     }
 }

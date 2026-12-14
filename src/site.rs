@@ -1,7 +1,7 @@
 //! Loading and validating site files.
 
 use crate::exit::Fail;
-use crate::resolve::{Scope, MODULE_SHELLS};
+use crate::resolve::Scope;
 use crate::schema::*;
 use crate::util::{parse_version, read_text_file, split_args};
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
@@ -1099,16 +1099,27 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
             }
         }
     }
-    let shell = &site.modules.shell;
-    let shell_name = Path::new(shell).file_name().and_then(|n| n.to_str());
-    if !shell_name.is_some_and(|n| MODULE_SHELLS.contains(&n)) {
-        let (last, rest) = MODULE_SHELLS
-            .split_last()
-            .expect("MODULE_SHELLS is not empty");
-        e.push(format!(
-            "modules.shell: expected a POSIX shell that runs the module wrapper, one of {} or {last}, by name or by path, found `{shell}`",
-            rest.join(", ")
-        ));
+    if site.modules.shell.is_some() {
+        e.push("modules.shell: removed in 0.11.0; eb-pipeline runs no shell around a step, and loads modules through Lmod's JSON interface: drop the key, and set modules.lmod_cmd if a job has no LMOD_CMD".into());
+    }
+    if site.modules.shell_init.is_some() {
+        e.push("modules.shell_init: removed in 0.11.0; nothing sources a file before a step: set modules.lmod_cmd if a job has no LMOD_CMD, and build_wrappers for a command that wraps one line's build".into());
+    }
+    if site.modules.lmod_cmd.as_deref().is_some_and(str::is_empty) {
+        e.push(
+            "modules.lmod_cmd: empty; name the Lmod command, or drop the key to use LMOD_CMD"
+                .into(),
+        );
+    }
+    for (name, argv) in &site.build_wrappers {
+        if name.contains('/') || !name.ends_with(".eb") {
+            e.push(format!(
+                "build_wrappers: `{name}` is not an easyconfig file name, such as `X-1.0.eb`"
+            ));
+        }
+        if argv.first().is_none_or(|a| a.is_empty()) {
+            e.push(format!("build_wrappers.\"{name}\": names no command"));
+        }
     }
     // eb-staged-rebuild copies the one `target` of a ledger configuration into
     // every record it writes.
@@ -1412,6 +1423,12 @@ impl Site {
     pub fn logs_on(&self) -> Option<&Logs> {
         self.logs.as_ref().filter(|l| l.enabled)
     }
+    /// The `build_wrappers` command of the line building `easyconfig`, by
+    /// its file name.
+    pub fn build_wrapper(&self, easyconfig: &str) -> Option<&[String]> {
+        let name = Path::new(easyconfig).file_name()?.to_str()?;
+        self.build_wrappers.get(name).map(Vec::as_slice)
+    }
     /// Rebuild section when active and `staged` is set in it or on a target.
     pub fn rebuild_on(&self) -> Option<&Rebuild> {
         self.rebuild.as_ref().filter(|r| {
@@ -1529,15 +1546,15 @@ mod override_tests {
         );
         let s = set_over(
             "\"all\"",
-            &[("EB_PIPELINE__MODULES__SHELL_INIT", "/tmp/init.sh")],
+            &[("EB_PIPELINE__MODULES__LMOD_CMD", "/tmp/lmod")],
         )
         .unwrap();
-        assert_eq!(s.modules.shell_init.as_deref(), Some("/tmp/init.sh"));
+        assert_eq!(s.modules.lmod_cmd.as_deref(), Some("/tmp/lmod"));
 
         // Without a variable the file loads as it is.
         assert!(set_over("\"none\"", &[]).is_ok());
         for name in [
-            "EB_PIPELINE__MODULES__SHELL_INIT",
+            "EB_PIPELINE__MODULES__LMOD_CMD",
             "EB_PIPELINE__SITE__TOOLS__EB_STACK__BIN",
             "EB_PIPELINE__FILESYSTEMS__INSTALL_ROOT",
             "EB_PIPELINE__SITE__NAME",
@@ -1569,14 +1586,14 @@ mod override_tests {
             list,
             &[
                 ("EB_PIPELINE__FILESYSTEMS__SCRATCH", "/scratch/x"),
-                ("EB_PIPELINE__MODULES__SHELL_INIT", "/tmp/init.sh"),
+                ("EB_PIPELINE__MODULES__LMOD_CMD", "/tmp/init.sh"),
             ],
         )
         .unwrap_err();
         assert_eq!(err.code, 2);
         assert_eq!(
             err.msg,
-            "EB_PIPELINE__MODULES__SHELL_INIT: site.env_overrides in the site file does not list `modules.shell_init`; unset the variable or list the key"
+            "EB_PIPELINE__MODULES__LMOD_CMD: site.env_overrides in the site file does not list `modules.lmod_cmd`; unset the variable or list the key"
         );
         // A key is matched whole: a listed table does not allow its keys.
         assert!(set_over(

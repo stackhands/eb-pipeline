@@ -27,7 +27,7 @@ Its target =zen4= installs hiredis, which builds with the CMake of EESSI and lin
 
    #+begin_example
    [modules]
-   shell_init = "$WORK/cvmfs/software.eessi.io/versions/2023.06/init/lmod/bash"
+   lmod_cmd = "$WORK/cvmfs/software.eessi.io/versions/2023.06/compat/linux/x86_64/usr/share/Lmod/libexec/lmod"
    init = ["EESSI/2023.06"]
 
    [watch]

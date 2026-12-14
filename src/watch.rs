@@ -490,11 +490,12 @@ pub fn probe(p: &Planner, work: &Path) -> Result<(Probe, BTreeMap<String, String
     let w = p.scope.site.watch_on().expect("[watch] is on");
     let target = &p.scope.target.name;
     let out = work.join("eessi.env");
-    let inner = ["sh", "-c", "env -0 > \"$1\"", "sh"]
-        .into_iter()
-        .map(String::from)
-        .chain([out.display().to_string()])
-        .collect();
+    let inner = vec![
+        crate::util::self_exe(),
+        "exec".into(),
+        "env-dump".into(),
+        out.display().to_string(),
+    ];
     let cmd = p.plan_role_cmd("watch", inner)?;
     let log_path = work.join("eessi-probe.log");
     let code = exec_logged(&cmd, &p.scope.env(), &p.scope.eessi_unset_env(), &log_path)?;
@@ -1222,13 +1223,16 @@ pub fn abi_baseline(p: &Planner, work: &Path, conf: &AbiDrift) -> Result<AbiBase
     let mut fields = BTreeMap::new();
     for (field, cmd_text) in &conf.probe {
         let out = work.join(format!("abi-{field}.txt"));
+        // The probe is a command line of the site file, which `sh` runs.
         let argv = vec![
+            crate::util::self_exe(),
+            "exec".into(),
+            "capture".into(),
+            out.display().to_string(),
+            "--".into(),
             "sh".into(),
             "-c".into(),
-            "sh -c \"$1\" > \"$2\"".into(),
-            "sh".into(),
             cmd_text.clone(),
-            out.display().to_string(),
         ];
         let cmd = p.plan_role_cmd("watch", argv)?;
         let log_path = work.join(format!("abi-{field}.log"));

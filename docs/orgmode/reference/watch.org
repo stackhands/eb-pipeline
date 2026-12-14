@@ -38,7 +38,7 @@ sed -n "/^\[modules\]/,\$p" site.toml
 
 #+begin_example
 [modules]
-shell_init = "$WORK/cvmfs/software.eessi.io/versions/2023.06/init/lmod/bash"
+lmod_cmd = "$WORK/cvmfs/software.eessi.io/versions/2023.06/compat/linux/x86_64/usr/share/Lmod/libexec/lmod"
 init = ["EESSI/2023.06"]
 
 [watch]
@@ -64,7 +64,7 @@ INFO [summary] zen4: summary.json and summary.html written in $WORK/site/logs/20
 To record, eb-pipeline:
 
 1. checks for eb-stack, as =[site.tools.eb_stack]= names it, and its =min_version=;
-2. runs =env -0= in the module environment of the target, as it runs =stack shard=: with the launch arguments of the =plan= role, through the module wrapper; it reads the variables that [[file:environment.org][Environment variables]] lists from what =env -0= writes, and deletes that file once it has read it, as it holds the whole environment, secrets among it;
+2. writes its environment, as =env -0= prints it, in the module environment of the target, as it runs =stack shard=: with the launch arguments of the =plan= role, through the module wrapper; it reads the variables that [[file:environment.org][Environment variables]] lists from what it writes, and deletes that file once it has read it, as it holds the whole environment, secrets among it;
 3. reads the revision of the repository, its =user.revision= attribute;
 4. scans the EESSI module trees and =MODULES_ROOT/all=: for each =NAME/VERSION= or =NAME/VERSION.lua=, the =root= that its module file sets, and the easyconfig in =ROOT/easybuild/=;
 5. links each easyconfig into =SCRATCH/eb-pipeline-watch/TARGET/LOG_STAMP/record/easyconfigs/=, the ones of EESSI under =eessi/= and the ones of the target under =local/=, and runs =eb-stack rebuild-set= over the two trees, the target's last, so that an easyconfig of the target wins over the one of EESSI with the same name;
@@ -93,7 +93,7 @@ INFO [summary] zen4: summary.json and summary.html written in $WORK/site/logs/20
 ** When a record fails
 
 A record that fails is a =WARN= line that names the installs it left out, and the run exits as it would have without =[watch]=.
-Here the module environment of =no-eessi.toml=, the same site file without =shell_init= and with no module in =init=, loads no EESSI:
+Here the module environment of =no-eessi.toml=, the same site file without =lmod_cmd= and with no module in =init=, loads no EESSI:
 
 #+begin_src bash
 eb-pipeline run --site no-eessi.toml --list zip.list --target zen4 --build-type production --log-stamp 20261117_110000
@@ -106,7 +106,7 @@ WARN [watch] zen4: Zip/3.0-GCCcore-13.2.0 not recorded: no EESSI in the module e
 INFO [summary] zen4: summary.json and summary.html written in $WORK/site/logs/20261117_110000
 #+end_example
 
-Its work directory stays for a look: =eessi-probe.log= holds what the module environment printed as it loaded, without the variables, which =env -0= writes to a file that is deleted once read:
+Its work directory stays for a look: =eessi-probe.log= holds what the module environment printed as it loaded, without the variables, which go to a file that is deleted once read:
 
 #+begin_src bash
 find scratch/eb-pipeline-watch -type f
@@ -119,7 +119,7 @@ scratch/eb-pipeline-watch/zen4/20261117_110000/record/eessi-probe.log
 | Reason                                                                                  | Cause                                                                                            |
 |-----------------------------------------------------------------------------------------+--------------------------------------------------------------------------------------------------|
 | =eb-stack tells what an install depends on, and cannot run `eb-stack --version`: ERROR= | eb-stack is not on =PATH=, or not where =[site.tools.eb_stack]= names it.                        |
-| =the module environment of target TARGET did not load (exit N); its output is in PATH=  | The module wrapper or the job directory wrapper failed, or =env -0= wrote nothing.               |
+| =the module environment of target TARGET did not load (exit N); its output is in PATH=  | The module wrapper or the job directory wrapper failed, or the environment it wrote was empty.               |
 | =no EESSI in the module environment of target TARGET: NAME is unset=                    | The module environment sets no =EESSI_VERSION=, =EESSI_SOFTWARE_SUBDIR= or =EESSI_MODULEPATH=.   |
 | =cannot read the revision of REPOSITORY: ERROR=                                         | The repository is not there, as when CVMFS is not mounted.                                       |
 | =eb-stack rebuild-set exited N; its output is in PATH=                                  | eb-stack or the job directory wrapper failed; =PATH= is =rebuild-set.log= in the work directory. |

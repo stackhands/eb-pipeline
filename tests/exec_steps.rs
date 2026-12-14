@@ -1,0 +1,402 @@
+//! `eb-pipeline exec`: the steps planned commands run on their node.
+#![allow(clippy::disallowed_methods)]
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn exec(step: &str) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"));
+    c.args(["exec", step]);
+    c
+}
+
+fn text(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).into_owned()
+}
+
+fn write_exec(path: &Path, body: &str) {
+    std::fs::write(path, body).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+// ------------------------------------------------------------------ job-dir
+
+#[test]
+fn the_first_refusal_of_the_job_directory_step_is_found_trimmed() {
+    let log = "srun: error: node01: task 0: Exited with exit code 1\n  eb-pipeline: job 6 has no directory /local/alice.6 that it can write to, which filesystems.job_dir names \r\neb-pipeline: SLURM_JOB_ID is not set, so filesystems.job_dir names no directory\n";
+    assert_eq!(
+        eb_pipeline::resolve::job_dir_refusal(log),
+        Some("eb-pipeline: job 6 has no directory /local/alice.6 that it can write to, which filesystems.job_dir names")
+    );
+    assert_eq!(
+        eb_pipeline::resolve::job_dir_refusal(
+            "srun: error: node01: task 0: Exited with exit code 1\n"
+        ),
+        None
+    );
+    let o = exec("job-dir")
+        .args(["--", "true"])
+        .env_remove("SLURM_JOB_ID")
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(
+        eb_pipeline::resolve::job_dir_refusal(&text(&o.stderr)),
+        Some("eb-pipeline: SLURM_JOB_ID is not set, so filesystems.job_dir names no directory")
+    );
+}
+
+fn job_dir_run(resume: bool, job_dir: &str, restart: Option<&str>, cmd: &[&str]) -> Output {
+    let mut c = exec("job-dir");
+    if resume {
+        c.arg("--resume");
+    }
+    c.arg("--")
+        .args(cmd)
+        .env("SLURM_JOB_ID", "9")
+        .env("SLURM_JOB_USER", "alice")
+        .env("EB_PIPELINE_JOB_DIR", job_dir)
+        .env("EB_PIPELINE_WORKSPACE_REPO", "opt_easyconfigs")
+        .env("EASYBUILD_BUILDPATH", "{job_dir}/build")
+        .env("EASYBUILD_TMPDIR", "{job_dir}/tmp");
+    match restart {
+        Some(r) => c.env("SLURM_RESTART_COUNT", r),
+        None => c.env_remove("SLURM_RESTART_COUNT"),
+    };
+    c.output().unwrap()
+}
+
+#[test]
+fn a_requeued_job_uses_a_repository_qualified_workspace() {
+    let root = tempfile::tempdir().unwrap();
+    let parent = root.path().join("alice.9");
+    std::fs::create_dir(&parent).unwrap();
+    let template = format!("{}/{{user}}.{{job}}", root.path().display());
+    let printenv = ["printenv", "EASYBUILD_BUILDPATH", "EASYBUILD_TMPDIR"];
+    let first = job_dir_run(true, &template, Some("0"), &printenv);
+    assert_eq!(first.status.code(), Some(0), "{}", text(&first.stderr));
+    assert_eq!(
+        text(&first.stdout),
+        format!("{p}/build\n{p}/tmp\n", p = parent.display())
+    );
+    assert!(!parent.join("opt_easyconfigs.r0").exists());
+    let second = job_dir_run(true, &template, Some("2"), &printenv);
+    assert_eq!(second.status.code(), Some(0), "{}", text(&second.stderr));
+    let qualified = parent.join("opt_easyconfigs.r2");
+    assert!(qualified.is_dir(), "{}", qualified.display());
+    assert_eq!(
+        text(&second.stdout),
+        format!("{q}/build\n{q}/tmp\n", q = qualified.display())
+    );
+    // Without --resume a requeued job keeps the directory itself.
+    let plain = job_dir_run(false, &template, Some("2"), &printenv);
+    assert_eq!(
+        text(&plain.stdout),
+        format!("{p}/build\n{p}/tmp\n", p = parent.display())
+    );
+}
+
+#[test]
+fn the_job_directory_step_refuses_a_symbolic_link_and_a_directory_of_another_user() {
+    let root = tempfile::tempdir().unwrap();
+    let real = root.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, root.path().join("alice.9")).unwrap();
+    for resume in [false, true] {
+        let out = job_dir_run(
+            resume,
+            &format!("{}/{{user}}.{{job}}", root.path().display()),
+            None,
+            &["echo", "started"],
+        );
+        let err = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{err}");
+        assert_eq!(text(&out.stdout), "");
+        assert_eq!(
+            eb_pipeline::resolve::job_dir_refusal(&err),
+            Some(
+                format!(
+                    "eb-pipeline: job 9 has no directory {}/alice.9 that it can write to, which filesystems.job_dir names: it is a symbolic link",
+                    root.path().display()
+                )
+                .as_str()
+            )
+        );
+        let out = job_dir_run(
+            resume,
+            &real.display().to_string(),
+            None,
+            &["echo", "started"],
+        );
+        assert_eq!(text(&out.stdout), "started\n");
+        // SAFETY: `geteuid` reads the process credentials and cannot fail.
+        if unsafe { libc::geteuid() } != 0 {
+            // The root directory belongs to root.
+            let out = job_dir_run(resume, "/", None, &["echo", "started"]);
+            let err = text(&out.stderr);
+            assert_eq!(out.status.code(), Some(1), "{err}");
+            assert_eq!(
+                eb_pipeline::resolve::job_dir_refusal(&err),
+                Some("eb-pipeline: job 9 has no directory / that it can write to, which filesystems.job_dir names: another user owns it")
+            );
+        }
+    }
+}
+
+// ------------------------------------------------------------------ rebuild
+
+fn rebuild(module: &Path, mode: &Path, staged: &[String], plain: &[&str]) -> Output {
+    exec("rebuild")
+        .arg("--module")
+        .arg(module)
+        .arg("--mode-file")
+        .arg(mode)
+        .arg("--staged")
+        .arg(staged.len().to_string())
+        .arg("--")
+        .args(staged)
+        .args(plain)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn the_rebuild_step_picks_staged_or_plain_by_the_module_file_where_it_runs() {
+    // A modules root under a link that resolves per node names another tree
+    // on the node that runs eb-pipeline, so the build node decides.
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("all/Foo/1.0");
+    let mode = dir.path().join("Foo-1.0.rebuild-mode");
+    let staged: Vec<String> = ["printf", "%s|", "staged arg"].map(String::from).to_vec();
+    let run = || {
+        let o = rebuild(&base, &mode, &staged, &["printf", "%s|", "plain arg"]);
+        assert!(o.status.success(), "{o:?}");
+        (text(&o.stdout), std::fs::read_to_string(&mode).unwrap())
+    };
+    assert_eq!(run(), ("plain arg|".to_string(), "plain\n".to_string()));
+    std::fs::create_dir_all(base.parent().unwrap()).unwrap();
+    std::fs::write(base.with_extension("0.lua"), "-- module\n").unwrap();
+    assert_eq!(run(), ("staged arg|".to_string(), "staged\n".to_string()));
+}
+
+#[test]
+fn the_rebuild_step_hands_eb_staged_rebuild_the_physical_roots() {
+    // eb-staged-rebuild refuses a root under a symbolic link; /sw/arch on
+    // Snellius is a link that resolves per node.
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("arch/ZEN4/2026");
+    std::fs::create_dir_all(real.join("all/Foo")).unwrap();
+    std::fs::write(real.join("all/Foo/1.0.lua"), "-- module\n").unwrap();
+    let link = dir.path().join("sw");
+    std::os::unix::fs::symlink(dir.path().join("arch/ZEN4"), &link).unwrap();
+    let logical = link.join("2026");
+    let mode = dir.path().join("Foo-1.0.rebuild-mode");
+    let staged = [
+        "printf".to_string(),
+        "%s|".into(),
+        "--software".into(),
+        logical.display().to_string(),
+        "--modules".into(),
+        logical.display().to_string(),
+        "--state-root".into(),
+        link.join("state").display().to_string(),
+        "--".into(),
+        "--software".into(),
+        "Foo-1.0.eb".into(),
+    ];
+    let o = rebuild(
+        &logical.join("all/Foo/1.0"),
+        &mode,
+        &staged,
+        &["printf", "plain"],
+    );
+    assert!(o.status.success(), "{o:?}");
+    let physical = std::fs::canonicalize(&real).unwrap();
+    let arch = std::fs::canonicalize(dir.path().join("arch/ZEN4")).unwrap();
+    assert_eq!(
+        text(&o.stdout),
+        format!(
+            "--software|{p}|--modules|{p}|--state-root|{s}/state|--|--software|Foo-1.0.eb|",
+            p = physical.display(),
+            s = arch.display()
+        )
+    );
+}
+
+#[test]
+fn the_rebuild_step_exits_70_when_it_cannot_record_its_choice() {
+    let dir = tempfile::tempdir().unwrap();
+    let o = rebuild(
+        &dir.path().join("all/Foo/1.0"),
+        &dir.path().join("missing/mode"),
+        &["true".to_string()],
+        &["true"],
+    );
+    assert_eq!(o.status.code(), Some(70), "{o:?}");
+}
+
+// ------------------------------------------------------------------ modules
+
+/// Lmod's JSON interface: records each call; `load A` sets A_LOADED,
+/// `purge` unsets STALE, `load Missing` fails.
+const LMOD: &str = r#"#!/bin/sh
+shift
+echo "$*" >> "$CALLS"
+case "$*" in
+  purge) echo '{"alias":{},"env":{},"unset":["STALE"],"_mlstatus":true}' ;;
+  "load A") echo '{"env":{"A_LOADED":"yes","MODULEPATH":"/m"},"unset":{},"_mlstatus":true}' ;;
+  "load Missing") echo 'Lmod has detected the following error' >&2; echo '{"_mlstatus":false}'; exit 1 ;;
+  *) echo '{"env":{},"unset":{},"_mlstatus":true}' ;;
+esac
+"#;
+
+fn modules_run(dir: &Path, names: &str, extra: &[(&str, &str)]) -> Output {
+    let lmod = dir.join("lmod");
+    write_exec(&lmod, LMOD);
+    let mut c = exec("modules");
+    c.args(["--", "printenv", "A_LOADED", "MODULEPATH", "STALE"])
+        .env("CALLS", dir.join("calls"))
+        .env("EB_PIPELINE_LMOD_CMD", &lmod)
+        .env("EB_PIPELINE_MODULES", names)
+        .env("STALE", "1")
+        .env_remove("EB_PIPELINE_UNUSE_PATH")
+        .env_remove("EESSI_SITE_BOOTSTRAP_MODULEPATH");
+    for (k, v) in extra {
+        c.env(k, v);
+    }
+    c.output().unwrap()
+}
+
+fn calls(dir: &Path) -> Vec<String> {
+    std::fs::read_to_string(dir.join("calls"))
+        .unwrap_or_default()
+        .lines()
+        .map(String::from)
+        .collect()
+}
+
+#[test]
+fn the_modules_step_applies_what_lmod_sets_and_unsets() {
+    let d = tempfile::tempdir().unwrap();
+    let o = modules_run(
+        d.path(),
+        " A  B/1.0 ",
+        &[("EESSI_SITE_BOOTSTRAP_MODULEPATH", "/boot")],
+    );
+    // printenv exits 1 for the unset STALE, after printing the others.
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o.stderr));
+    assert_eq!(text(&o.stdout), "yes\n/m\n");
+    assert_eq!(
+        calls(d.path()),
+        ["purge", "use /boot", "load A", "load B/1.0"]
+    );
+}
+
+#[test]
+fn a_module_that_does_not_load_stops_the_command() {
+    let d = tempfile::tempdir().unwrap();
+    let o = modules_run(d.path(), "Missing A", &[]);
+    let err = text(&o.stderr);
+    assert_eq!(o.status.code(), Some(1), "{err}");
+    assert_eq!(text(&o.stdout), "");
+    assert!(
+        err.contains("Lmod has detected the following error"),
+        "{err}"
+    );
+    assert!(
+        err.contains("eb-pipeline: module load Missing: Lmod reported a failure"),
+        "{err}"
+    );
+    assert_eq!(calls(d.path()), ["purge", "load Missing"]);
+}
+
+#[test]
+fn the_modules_step_names_a_missing_lmod_command() {
+    let o = exec("modules")
+        .args(["--", "true"])
+        .env_remove("EB_PIPELINE_LMOD_CMD")
+        .env_remove("LMOD_CMD")
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    assert!(text(&o.stderr).contains("set modules.lmod_cmd"), "{o:?}");
+}
+
+#[test]
+fn unuse_path_clears_modulepath_before_the_purge() {
+    let d = tempfile::tempdir().unwrap();
+    let lmod = d.path().join("lmod");
+    write_exec(
+        &lmod,
+        "#!/bin/sh\necho \"[$MODULEPATH]\" >> \"$CALLS\"\necho '{\"env\":{},\"unset\":{},\"_mlstatus\":true}'\n",
+    );
+    let o = exec("modules")
+        .args(["--", "true"])
+        .env("CALLS", d.path().join("calls"))
+        .env("EB_PIPELINE_LMOD_CMD", &lmod)
+        .env("EB_PIPELINE_UNUSE_PATH", "1")
+        .env("MODULEPATH", "/site/modules")
+        .env_remove("EB_PIPELINE_MODULES")
+        .env_remove("EESSI_SITE_BOOTSTRAP_MODULEPATH")
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{o:?}");
+    assert_eq!(calls(d.path()), ["[]"]);
+}
+
+// ------------------------------------------------------------------ env-dump, capture, exec
+
+#[test]
+fn env_dump_writes_nul_separated_entries() {
+    let d = tempfile::tempdir().unwrap();
+    let f = d.path().join("env");
+    let o = exec("env-dump")
+        .arg(&f)
+        .env("EB_TEST_VALUE", "a b\nc")
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{o:?}");
+    let bytes = std::fs::read(&f).unwrap();
+    assert_eq!(bytes.last(), Some(&0));
+    assert!(bytes
+        .split(|b| *b == 0)
+        .any(|e| e == b"EB_TEST_VALUE=a b\nc"));
+}
+
+#[test]
+fn capture_puts_standard_output_in_the_file_and_keeps_the_status() {
+    let d = tempfile::tempdir().unwrap();
+    let f = d.path().join("out");
+    std::fs::write(&f, "old content that is longer\n").unwrap();
+    let o = exec("capture")
+        .arg(&f)
+        .args(["--", "sh", "-c", "echo probe; echo note >&2; exit 3"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(3));
+    assert_eq!(text(&o.stdout), "");
+    assert_eq!(text(&o.stderr), "note\n");
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "probe\n");
+}
+
+#[test]
+fn a_command_that_cannot_run_exits_as_a_shell_would() {
+    let d = tempfile::tempdir().unwrap();
+    let o = exec("capture")
+        .arg(d.path().join("out"))
+        .args(["--", "/nonexistent/eb"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(127), "{o:?}");
+    assert!(text(&o.stderr).contains("eb-pipeline: cannot run /nonexistent/eb"));
+    let plain = d.path().join("plain");
+    std::fs::write(&plain, "not a program").unwrap();
+    let o = exec("capture")
+        .arg(d.path().join("out"))
+        .arg("--")
+        .arg(&plain)
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(126), "{o:?}");
+}
