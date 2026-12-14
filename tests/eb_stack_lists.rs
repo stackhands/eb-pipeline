@@ -115,9 +115,15 @@ fn builds(v: &Value) -> Vec<(String, Vec<String>)> {
         .map(|c| {
             let a = argv(c);
             let at = a.iter().position(|w| w.ends_with(".eb")).unwrap();
+            // A line that may be a staged rebuild carries both commands; the
+            // plain `eb` one follows the staged one.
+            let end = a[at..]
+                .iter()
+                .position(|w| *w == "eb")
+                .map_or(a.len(), |i| at + i);
             (
                 c["name"].as_str().unwrap().to_string(),
-                a[at..].iter().map(|w| w.to_string()).collect(),
+                a[at..end].iter().map(|w| w.to_string()).collect(),
             )
         })
         .collect()
@@ -141,7 +147,8 @@ fn a_rebuild_set_easystack_rebuilds_its_easyconfig_through_eb_staged_rebuild() {
         )]
     );
     let a = argv(&phase(&v, "build")["commands"][0]);
-    assert_eq!(a[..2], ["eb-staged-rebuild", "run"], "{a:?}");
+    assert_eq!(a[..2], ["sh", "-c"], "{a:?}");
+    assert_eq!(a[7..9], ["eb-staged-rebuild", "run"], "{a:?}");
 }
 
 #[test]
@@ -162,14 +169,17 @@ fn a_lock_easystack_keeps_its_entries_in_order_with_their_options() {
         w.extend((!option.is_empty()).then(|| option.to_string()));
         assert_eq!(*words, w, "{name}");
     }
-    // pigz is not installed, so its rebuild builds in place with plain eb.
+    // Whether pigz is installed is decided on the build node, which runs
+    // plain eb when it is not.
     let pigz = phase(&v, "build")["commands"]
         .as_array()
         .unwrap()
         .iter()
         .find(|c| c["name"] == "build:pigz-2.8-GCCcore-15.2.0")
         .unwrap();
-    assert_eq!(argv(pigz)[0], "eb");
+    let a = argv(pigz);
+    assert_eq!(a[..2], ["sh", "-c"], "{a:?}");
+    assert!(a.contains(&"eb"), "{a:?}");
 }
 
 #[test]
@@ -204,7 +214,7 @@ fn a_plain_one_that_eb_stack_writes_gives_the_bare_option_as_in_easybuild() {
         .find(|c| c["name"] == "build:pigz-2.8-GCCcore-15.2.0")
         .unwrap();
     let a = argv(pigz);
-    assert_eq!(a[..2], ["eb-staged-rebuild", "run"], "{a:?}");
+    assert_eq!(a[7..9], ["eb-staged-rebuild", "run"], "{a:?}");
     // eb refuses `--parallel` without a value, as with `eb --easystack`.
     assert_eq!(
         a[a.len() - 3..],

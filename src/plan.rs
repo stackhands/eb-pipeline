@@ -335,6 +335,30 @@ pub fn line_forces(line: &ListLine) -> bool {
         .any(|a| a.starts_with("--rebuild") || a == "--force" || a == "-f")
 }
 
+/// The build command of a line that may be a staged rebuild, run as
+/// `sh -c REBUILD_DISPATCH eb-pipeline-rebuild MODULE MODE N STAGED... PLAIN...`
+/// on the node that builds the line: the first `N` words after `N`, the
+/// eb-staged-rebuild command, when `MODULE.lua` or `MODULE` is a file there,
+/// else the rest, plain `eb`. It writes `staged` or `plain` to the file
+/// `MODE` first, and exits 70 when it cannot.
+pub const REBUILD_DISPATCH: &str = r#"m=$1 mode=$2 n=$3
+shift 3
+c=$#
+if [ -f "$m.lua" ] || [ -f "$m" ]; then
+  k=staged
+  i=0
+  for a do
+    i=$((i + 1))
+    if [ "$i" -le "$n" ]; then set -- "$@" "$a"; fi
+  done
+  shift "$c"
+else
+  k=plain
+  shift "$n"
+fi
+printf '%s\n' "$k" > "$mode" || exit 70
+exec "$@""#;
+
 /// A scheduler job id: digits only, positive, no leading zero.
 pub fn valid_job_id(s: &str) -> bool {
     !s.is_empty() && !s.starts_with('0') && s.chars().all(|c| c.is_ascii_digit())
@@ -1080,10 +1104,26 @@ impl<'a> Planner<'a> {
         ))
     }
 
-    /// Staged rebuild applies when it is enabled for the target, the line
-    /// carries a whole rebuild option, and the module is already installed.
+    /// Whether the build of `line` may be a staged rebuild: staged rebuild
+    /// is enabled for the target, the line carries a whole rebuild option and
+    /// its file name gives a `Name/version`. Whether the module is installed
+    /// is decided on the node that builds the line, by [`REBUILD_DISPATCH`]:
+    /// a modules root under a node-local link names another tree on the
+    /// node that runs eb-pipeline.
     pub fn is_staged(&self, line: &ListLine) -> bool {
-        self.staged_enabled() && wants_rebuild(line) && self.installed(line)
+        self.staged_enabled() && wants_rebuild(line) && module_rel(&line.easyconfig).is_some()
+    }
+
+    /// `<modules root>/all/<Name>/<version>`, the module file, without its
+    /// `.lua`, that decides between a staged rebuild and plain `eb`.
+    pub fn module_base(&self, line: &ListLine) -> Option<String> {
+        module_rel(&line.easyconfig).map(|rel| format!("{}/all/{rel}", self.scope.modules_root()))
+    }
+
+    /// `<log_dir>/<stem>.rebuild-mode`, where the build of a line that
+    /// [`Planner::is_staged`] writes `staged` or `plain`.
+    pub fn rebuild_mode_file(&self, stem: &str) -> PathBuf {
+        PathBuf::from(format!("{}/{stem}.rebuild-mode", self.scope.log_dir()))
     }
 
     /// eb-staged-rebuild run id of one line. That tool refuses a run id it
@@ -1111,17 +1151,25 @@ impl<'a> Planner<'a> {
         root.join(".lock")
     }
 
-    /// Why a rebuild line on a staged target builds with plain `eb`: no
-    /// module file under the modules root.
+    /// Why a rebuild line on a staged target builds with plain `eb` before
+    /// it runs: its file name gives no `Name/version` to look for.
     pub fn in_place_reason(&self, line: &ListLine) -> Option<String> {
-        if !self.staged_enabled() || !wants_rebuild(line) || self.installed(line) {
+        if !self.staged_enabled() || !wants_rebuild(line) || self.is_staged(line) {
             return None;
         }
-        let rel = module_rel(&line.easyconfig).unwrap_or_else(|| "<Name>/<version>".into());
         Some(format!(
-            "no module file {}/all/{rel}[.lua]; the rebuild runs as plain eb",
+            "no module file {}/all/<Name>/<version>[.lua] to look for; the rebuild runs as plain eb",
             self.scope.modules_root()
         ))
+    }
+
+    /// Why the build of a staged line ran as plain `eb`, when the node that
+    /// built it found no module file.
+    pub fn plain_rebuild_reason(&self, line: &ListLine) -> String {
+        format!(
+            "no module file {}[.lua] on the node that built it; the rebuild ran as plain eb",
+            self.module_base(line).unwrap_or_default()
+        )
     }
 
     /// `<log_dir>/<stem>.stdout.log`, the output of the line's build.
@@ -1140,11 +1188,11 @@ impl<'a> Planner<'a> {
     /// rebuild.
     pub fn build_cmd(&self, role: Role, line: &ListLine, stem: &str) -> Result<Cmd, Fail> {
         self.check_line(line)?;
-        let mut inner: Vec<String>;
-        let note;
+        let mut staged: Vec<String> = Vec::new();
+        let mut note = self.in_place_reason(line);
         if self.is_staged(line) {
             let r = self.site().rebuild_on().expect("rebuild active");
-            inner = vec![
+            staged = vec![
                 Tool::EbStagedRebuild.bin(self.site()),
                 "run".into(),
                 "--software".into(),
@@ -1157,28 +1205,29 @@ impl<'a> Planner<'a> {
                 self.staged_run_id(stem),
             ];
             if let Some(s) = self.scope.state_root() {
-                inner.push("--state-root".into());
-                inner.push(s);
+                staged.push("--state-root".into());
+                staged.push(s);
             }
-            inner.push("--lock-timeout".into());
-            inner.push(r.lock_timeout.to_string());
+            staged.push("--lock-timeout".into());
+            staged.push(r.lock_timeout.to_string());
             if let Some(g) = r.grace_hours {
-                inner.push("--grace-hours".into());
-                inner.push(g.to_string());
+                staged.push("--grace-hours".into());
+                staged.push(g.to_string());
             }
             if let Some(p) = &r.prepare {
-                inner.push("--prepare".into());
-                inner.push(p.clone());
+                staged.push("--prepare".into());
+                staged.push(p.clone());
             }
             if let Some(c) = self.scope.ledger_config() {
-                inner.push("--ledger-config".into());
-                inner.push(c);
+                staged.push("--ledger-config".into());
+                staged.push(c);
             }
-            inner.push("--".into());
-            note = Some("staged rebuild: exit 2 is a refusal, 75 is pending".to_string());
-        } else {
-            inner = vec!["eb".into()];
-            note = self.in_place_reason(line);
+            staged.push("--".into());
+            note = Some(
+                "a staged rebuild when the build node has the module file, else plain eb; \
+                 a staged rebuild's exit 2 is a refusal, 75 is pending"
+                    .to_string(),
+            );
         }
         let mut options = line.args.clone();
         if self.site().logs_on().is_some_and(|l| l.keep_failed) {
@@ -1186,7 +1235,24 @@ impl<'a> Planner<'a> {
         }
         let mut env = self.scope.line_env(&line.easyconfig);
         let options = self.with_hooks_chain(options, &mut env);
-        push_eb_line(&mut inner, &line.easyconfig, options);
+        let mut inner: Vec<String> = vec!["eb".into()];
+        push_eb_line(&mut inner, &line.easyconfig, options.clone());
+        if !staged.is_empty() {
+            push_eb_line(&mut staged, &line.easyconfig, options);
+            let plain = std::mem::take(&mut inner);
+            inner = vec![
+                "sh".into(),
+                "-c".into(),
+                REBUILD_DISPATCH.into(),
+                "eb-pipeline-rebuild".into(),
+                self.module_base(line)
+                    .expect("a staged line has a module path"),
+                self.rebuild_mode_file(stem).display().to_string(),
+                staged.len().to_string(),
+            ];
+            inner.extend(staged);
+            inner.extend(plain);
+        }
         env.extend(self.scope.hardware_env(role));
         env.extend(self.route_env(role, "build"));
         Ok(Cmd {

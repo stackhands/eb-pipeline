@@ -1585,7 +1585,7 @@ fn rebuild_line_without_installed_module_warns_and_runs_plain_eb() {
     let o = go(&env, "Foo-1.0-foss-2025a.eb --rebuild\n", &[]);
     assert_eq!(o.code, 0, "{}", o.stderr);
     let warn = format!(
-        "WARN [build] cpu: Foo-1.0-foss-2025a: no module file {}/install/modules/all/Foo/1.0-foss-2025a[.lua]; the rebuild runs as plain eb",
+        "WARN [build] cpu: Foo-1.0-foss-2025a: no module file {}/install/modules/all/Foo/1.0-foss-2025a[.lua] on the node that built it; the rebuild ran as plain eb",
         env.dir.path().display()
     );
     assert!(o.stderr.contains(&warn), "{}", o.stderr);

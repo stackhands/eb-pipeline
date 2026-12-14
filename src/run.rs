@@ -1843,8 +1843,13 @@ pub fn run(planner: &Planner, lines: &[ListLine], opts: &Options<'_>) -> RunResu
                 break;
             }
             make_route_dirs(p, u.role, "build");
-            // Before the build, which may install the module file it looks for.
-            let staged = p.is_staged(l);
+            // A line that may be staged decides on the build node, and says
+            // which it ran in this file.
+            let dispatched = p.is_staged(l);
+            let mode_file = p.rebuild_mode_file(s);
+            if dispatched {
+                let _ = std::fs::remove_file(&mode_file);
+            }
             let cmd = match p.build_cmd(u.role, l, s) {
                 Ok(c) => c,
                 Err(f) => {
@@ -1863,6 +1868,19 @@ pub fn run(planner: &Planner, lines: &[ListLine], opts: &Options<'_>) -> RunResu
                     return finish(st, Some(f.code));
                 }
             };
+            let staged = dispatched
+                && std::fs::read_to_string(&mode_file).is_ok_and(|m| m.trim() == "staged");
+            if dispatched {
+                let _ = std::fs::remove_file(&mode_file);
+                if !staged {
+                    log(
+                        "WARN",
+                        "build",
+                        &target,
+                        &format!("{s}: {}", p.plain_rebuild_reason(l)),
+                    );
+                }
+            }
             let mut lr = LineResult {
                 easyconfig: l.easyconfig.clone(),
                 unit: u.name.clone(),

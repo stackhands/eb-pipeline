@@ -2326,15 +2326,22 @@ fn eessi_template_targets_have_a_build_path_and_a_state_root_each() {
 }
 
 #[test]
-fn plan_notes_a_rebuild_line_that_runs_in_place() {
+fn plan_leaves_a_rebuild_line_to_the_build_node_to_decide() {
+    // The modules root may be under a link that resolves per node, so the
+    // planner does not look for the module file: the build command does.
     let site = format!("{MINIMAL}\n[rebuild]\nstaged = true\n");
     let v = plan_of(&site, "Foo-1.0.eb --rebuild\nBar-1.0.eb\n", "other");
     let cmds = phase(&v, "build")["commands"].clone();
-    assert_eq!(argv_of(&cmds[0]).iter().filter(|a| *a == "eb").count(), 1);
-    assert_eq!(
-        cmds[0]["note"],
-        "no module file /opt/eb/modules/all/Foo/1.0[.lua]; the rebuild runs as plain eb"
-    );
+    let a = argv_of(&cmds[0]);
+    let at = a.iter().position(|w| w == "sh").unwrap();
+    assert_eq!(a[at + 1], "-c");
+    assert_eq!(a[at + 4], "/opt/eb/modules/all/Foo/1.0");
+    assert!(a[at + 5].ends_with("/Foo-1.0.rebuild-mode"), "{a:?}");
+    assert_eq!(a.iter().filter(|w| *w == "eb").count(), 1);
+    assert!(cmds[0]["note"]
+        .as_str()
+        .unwrap()
+        .starts_with("a staged rebuild when the build node has the module file"));
     assert!(cmds[1].get("note").is_none());
     let off = plan_of(MINIMAL, "Foo-1.0.eb --rebuild\n", "other");
     assert!(phase(&off, "build")["commands"][0].get("note").is_none());
@@ -2934,4 +2941,35 @@ fn an_empty_licence_apply_is_refused() {
         errs.iter().any(|e| e.starts_with("licences.apply")),
         "{errs:?}"
     );
+}
+
+#[test]
+fn the_rebuild_dispatch_picks_staged_or_plain_by_the_module_file_where_it_runs() {
+    // A modules root under a link that resolves per node names another tree
+    // on the node that runs eb-pipeline, so the build node decides.
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("all/Foo/1.0");
+    let mode = dir.path().join("Foo-1.0.rebuild-mode");
+    let run = || {
+        let o = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(eb_pipeline::plan::REBUILD_DISPATCH)
+            .arg("eb-pipeline-rebuild")
+            .arg(&base)
+            .arg(&mode)
+            .arg("3")
+            .args(["printf", "%s|", "staged arg"])
+            .args(["printf", "%s|", "plain arg"])
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{o:?}");
+        (
+            String::from_utf8(o.stdout).unwrap(),
+            std::fs::read_to_string(&mode).unwrap(),
+        )
+    };
+    assert_eq!(run(), ("plain arg|".to_string(), "plain\n".to_string()));
+    std::fs::create_dir_all(base.parent().unwrap()).unwrap();
+    std::fs::write(base.with_extension("0.lua"), "-- module\n").unwrap();
+    assert_eq!(run(), ("staged arg|".to_string(), "staged\n".to_string()));
 }
