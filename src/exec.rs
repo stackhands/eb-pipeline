@@ -135,23 +135,6 @@ fn job_dir_refused(job: &str, d: &Path, why: &str) -> i32 {
     FAILED
 }
 
-/// The user name of the effective user, from the password database.
-fn effective_user() -> Option<String> {
-    // SAFETY: getpwuid returns a pointer into static storage or null; the
-    // name is copied before any other call that could overwrite it.
-    unsafe {
-        let pw = libc::getpwuid(libc::geteuid());
-        if pw.is_null() || (*pw).pw_name.is_null() {
-            return None;
-        }
-        Some(
-            std::ffi::CStr::from_ptr((*pw).pw_name)
-                .to_string_lossy()
-                .into_owned(),
-        )
-    }
-}
-
 fn writable(p: &Path) -> bool {
     let Ok(c) = CString::new(p.as_os_str().as_bytes()) else {
         return false;
@@ -197,10 +180,13 @@ pub fn job_dir(resume: bool, cmd: &[String]) -> i32 {
         return FAILED;
     };
     let template = std::env::var("EB_PIPELINE_JOB_DIR").unwrap_or_default();
-    let user = var("SLURM_JOB_USER").or_else(effective_user);
+    // The job's user is what Slurm tells the job; no user database of the
+    // node is read, so a static build and a node without the site's
+    // directory service name the same directory.
+    let user = var("SLURM_JOB_USER");
     let Some(filled) = fill_job_dir(&template, &job, user.as_deref()) else {
         say(&format!(
-            "filesystems.job_dir names {{user}}, and neither SLURM_JOB_USER nor the user database gives the user of job {job}"
+            "filesystems.job_dir names {{user}}, and SLURM_JOB_USER does not give the user of job {job}"
         ));
         return FAILED;
     };

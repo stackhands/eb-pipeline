@@ -11,7 +11,7 @@ default_group = "alice"
 
 [scheduler]
 kind = "slurm"
-launch = "srun"
+launch = "/opt/slurm/bin/srun"
 job_name_template = "{project}-{build}-{phase}-{target}"
 
 [phase_defaults]

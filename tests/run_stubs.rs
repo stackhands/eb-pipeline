@@ -3238,17 +3238,11 @@ fn with_job_dirs(env: &Env) -> PathBuf {
 fn each_job_builds_in_its_own_directory() {
     let env = setup("");
     let local = with_job_dirs(&env);
-    let user = Command::new("id").arg("-un").output().unwrap().stdout;
-    let user = String::from_utf8(user).unwrap();
-    // The job's user, else the user the job runs as.
-    for (stem, job_user, owner) in [
-        ("Foo-1.0-foss-2025a", None, "alice"),
-        ("Baz-3.0-foss-2025a", Some(""), user.trim()),
-    ] {
+    // The job's user is the one Slurm names.
+    for (stem, owner) in [("Foo-1.0-foss-2025a", "alice")] {
         let dir = local.join(format!("{owner}.4242"));
         std::fs::create_dir_all(&dir).unwrap();
-        let vars: Vec<(&str, &str)> = job_user.map(|u| ("STUB_JOB_USER", u)).into_iter().collect();
-        let o = go(&env, &format!("{stem}.eb\n"), &vars);
+        let o = go(&env, &format!("{stem}.eb\n"), &[]);
         assert_eq!(o.code, 0, "{}", o.stderr);
         let e = file_text(&env, &format!("env.build.{stem}"));
         let d = dir.display();
@@ -3260,6 +3254,18 @@ fn each_job_builds_in_its_own_directory() {
             assert!(e.lines().any(|l| l == want), "{want} not in\n{e}");
         }
     }
+
+    // Without SLURM_JOB_USER no user database is read in its place: the
+    // job starts no command.
+    let o = go(&env, "Baz-3.0-foss-2025a.eb\n", &[("STUB_JOB_USER", "")]);
+    assert_eq!(o.code, 1, "{}", o.stderr);
+    assert!(file_text(&env, "env.build.Baz-3.0-foss-2025a").is_empty());
+    let log = file_text(
+        &env,
+        "logs/20260101_000000/cpu/Baz-3.0-foss-2025a.stdout.log",
+    );
+    let want = "eb-pipeline: filesystems.job_dir names {user}, and SLURM_JOB_USER does not give the user of job 4242";
+    assert!(log.lines().any(|l| l == want), "{want} not in\n{log}");
 
     // A job without its directory starts no command.
     let o = go(&env, "Bar-2.0-foss-2025a.eb\n", &[("STUB_JOB_ID", "4343")]);

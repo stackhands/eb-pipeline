@@ -49,7 +49,7 @@ It is one file in Tom's Obvious Minimal Language (TOML), named by =--site=.
 | ={shares_rw}=    | the same for =targets.route.shares_rw=                                                                |
 | ={job_dir}=      | =filesystems.job_dir=, with ={job}= and ={user}= replaced inside each job                             |
 | ={job}=          | the Slurm job id, =SLURM_JOB_ID= inside the job                                                       |
-| ={user}=         | the job's user, =SLURM_JOB_USER= inside the job, else =id -un=                                        |
+| ={user}=         | the job's user, =SLURM_JOB_USER= inside the job; no user database is read                             |
 
 *** {target} in paths
 
@@ -146,7 +146,7 @@ So every job that a run or =watch= starts needs the directory, whatever its phas
 | Key                 | Type            | Default                     | Meaning                                                                                                                                                 |
 |---------------------+-----------------+-----------------------------+---------------------------------------------------------------------------------------------------------------------------------------------------------|
 | =kind=              | string          | required                    | =slurm= starts each command through =launch=, with the launch arguments of its role; =local= starts it as it is, and the launch arguments are not used. |
-| =launch=            | string          | =srun=                      | The launch command of =slurm=; not empty.                                                                                                               |
+| =launch=            | string          | none                        | The launch command of =slurm=, its program by absolute path; required with =slurm=. No program is looked up on PATH.                                    |
 | =common_args=       | array of string | =[]=                        | Arguments of every launch line, after =launch= and before =--job-name=.                                                                                 |
 | =env=               | table of string | ={}=                        | Variables set for every command; a variable that =eb-pipeline= sets itself replaces one of the same name.                                               |
 | =job_name_template= | string          | ={project}-{build}-{phase}= | The job name each launch line passes as =--job-name=.                                                                                                   |

@@ -22,7 +22,7 @@ bin = "/opt/eb-tools/bin/eb-staged-rebuild"
 [scheduler]
 squeue = "/opt/slurm/bin/squeue"
 kind = "slurm"
-launch = "srun"
+launch = "/opt/slurm/bin/srun"
 common_args = ["--mpi=none"]
 job_name_template = "{project}-{build}-{phase}"
 

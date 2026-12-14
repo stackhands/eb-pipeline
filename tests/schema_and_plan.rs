@@ -23,6 +23,7 @@ kind = "site"
 name = "t"
 [scheduler]
 kind = "slurm"
+launch = "/opt/slurm/bin/srun"
 [phase_defaults]
 build = "-p batch -c 4"
 short = "-p batch -c 1"
@@ -74,7 +75,7 @@ fn unknown_keys_are_rejected() {
 
 #[test]
 fn missing_required_sections_are_rejected() {
-    let cut = "[scheduler]\nkind = \"slurm\"\n";
+    let cut = "[scheduler]\nkind = \"slurm\"\nlaunch = \"/opt/slurm/bin/srun\"\n";
     assert!(MINIMAL.contains(cut));
     assert!(site::parse(&MINIMAL.replace(cut, "")).is_err(), "{cut}");
 }
@@ -113,7 +114,7 @@ fn defaults_and_overrides_resolve() {
     assert_eq!(
         launch,
         [
-            "srun",
+            "/opt/slurm/bin/srun",
             "--job-name=t-production-build",
             "-p",
             "batch",
@@ -603,7 +604,7 @@ fn workstation_template_plans_no_scheduler_command() {
             assert!(
                 !argv
                     .iter()
-                    .any(|a| a == "srun" || a == "sbatch" || a == "salloc"),
+                    .any(|a| a.ends_with("srun") || a == "sbatch" || a == "salloc"),
                 "{}: {argv:?}",
                 p["name"]
             );
@@ -1290,7 +1291,7 @@ fn route_renders_args_env_and_separator() {
         ]
     );
     // the phase command follows the separator
-    assert_eq!(a[sep + 1], "srun");
+    assert_eq!(a[sep + 1], "/opt/slurm/bin/srun");
     assert!(a.contains(&"eb".to_string()));
     assert_eq!(pre["env"]["MARK"], format!("{log}/build"));
     assert_eq!(pre["env"]["EB_PIPELINE_ROUTE_RUNTIME_ROOT"], "/opt/rt");
@@ -1301,7 +1302,7 @@ fn route_renders_args_env_and_separator() {
     assert_eq!(pre["env"]["EB_PIPELINE_ROUTE_RECEIPT_DIGEST"], "${DIGEST}");
     // a non CPU-role command is not routed
     let foo = cmds.iter().find(|c| c["name"] == "build:Foo-1.0").unwrap();
-    assert_eq!(argv_of(foo)[0], "srun");
+    assert_eq!(argv_of(foo)[0], "/opt/slurm/bin/srun");
     assert!(foo.get("env").is_none());
 }
 
@@ -1351,14 +1352,20 @@ fn route_phases_select_what_is_routed() {
     };
     // default: build only
     let (src, build) = routed("");
-    assert_eq!((src.as_str(), build.as_str()), ("srun", "/opt/r/route"));
+    assert_eq!(
+        (src.as_str(), build.as_str()),
+        ("/opt/slurm/bin/srun", "/opt/r/route")
+    );
     let (src, build) = routed("phases = [\"build\", \"sources\"]\n");
     assert_eq!(
         (src.as_str(), build.as_str()),
         ("/opt/r/route", "/opt/r/route")
     );
     let (src, build) = routed("phases = [\"sources\"]\n");
-    assert_eq!((src.as_str(), build.as_str()), ("/opt/r/route", "srun"));
+    assert_eq!(
+        (src.as_str(), build.as_str()),
+        ("/opt/r/route", "/opt/slurm/bin/srun")
+    );
 }
 
 #[test]
@@ -1369,7 +1376,7 @@ fn route_without_args_keeps_the_zero_one_argv() {
         [0]["phases"]["cpu"]["launch"]
         .clone();
     assert_eq!(launch[0], "/opt/r/route");
-    assert_eq!(launch[1], "srun");
+    assert_eq!(launch[1], "/opt/slurm/bin/srun");
     assert!(!launch.to_string().contains("\"--\""));
 }
 
@@ -1999,7 +2006,11 @@ fn a_job_dir_is_resolved_inside_each_job_before_the_command() {
             .windows(2)
             .position(|w| w == ["exec", "job-dir"])
             .unwrap_or_else(|| panic!("no job directory wrapper in {a:?}"));
-        assert_eq!(a[..2], ["srun", "--job-name=t-production-build"], "{a:?}");
+        assert_eq!(
+            a[..2],
+            ["/opt/slurm/bin/srun", "--job-name=t-production-build"],
+            "{a:?}"
+        );
         assert_eq!(a[i + 2], "--", "{a:?}");
         assert_eq!(a[i + 4..i + 7], ["exec", "modules", "--"], "{a:?}");
     }
@@ -2308,6 +2319,35 @@ fn environment_names_variables_once_and_in_one_list() {
         errs("refuse = [\"A\"]\ndrop = [\"A\"]\n"),
         ["environment.drop: `A` is in environment.refuse too"]
     );
+}
+
+#[test]
+fn a_slurm_launch_names_its_program_by_path() {
+    let errs = |launch: &str| {
+        site::validate(
+            &site::parse(
+                &MINIMAL.replace(&format!("launch = \"{}\"\n", "/opt/slurm/bin/srun"), launch),
+            )
+            .unwrap(),
+            None,
+        )
+    };
+    assert_eq!(
+        errs(""),
+        ["scheduler.launch: required with kind = \"slurm\""]
+    );
+    assert_eq!(
+        errs("launch = \"srun --overlap\"\n"),
+        ["scheduler.launch: `srun` is not an absolute path; no program is looked up on PATH"]
+    );
+    assert!(errs("launch = \"/usr/bin/srun --overlap\"\n").is_empty());
+    // A local scheduler launches nothing.
+    let local = MINIMAL
+        .replace("kind = \"slurm\"", "kind = \"local\"")
+        .replace("launch = \"/opt/slurm/bin/srun\"\n", "");
+    assert!(site::validate(&site::parse(&local).unwrap(), None)
+        .iter()
+        .all(|e| !e.starts_with("scheduler.launch")));
 }
 
 #[test]

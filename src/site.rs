@@ -981,8 +981,14 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
             "scheduler.kind: expected slurm or local, found `{k}`"
         )),
     }
-    if site.scheduler.launch.trim().is_empty() {
-        e.push("scheduler.launch: must not be empty".into());
+    if site.scheduler.kind == "slurm" {
+        match site.scheduler.launch.split_whitespace().next() {
+            None => e.push("scheduler.launch: required with kind = \"slurm\"".into()),
+            Some(p) if !p.starts_with('/') => e.push(format!(
+                "scheduler.launch: `{p}` is not an absolute path; no program is looked up on PATH"
+            )),
+            Some(_) => {}
+        }
     }
     validate_env_map("scheduler.env", &site.scheduler.env, &mut e);
     check_placeholders(

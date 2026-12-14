@@ -753,6 +753,7 @@ kind = "site"
 name = "example"
 [scheduler]
 kind = "slurm"
+launch = "/opt/slurm/bin/srun"
 [[targets]]
 name = "cpu"
 [filesystems]

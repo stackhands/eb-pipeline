@@ -65,9 +65,6 @@ fn d_env_overrides() -> EnvOverrides {
 fn yes() -> bool {
     true
 }
-fn d_launch() -> String {
-    "srun".into()
-}
 fn d_template() -> String {
     "{project}-{build}-{phase}".into()
 }
@@ -178,8 +175,9 @@ doc_struct! {
     Scheduler {
         kind: String => ("string", "", true,
             "`slurm` (phases launch through `launch`) or `local` (phases run directly, phase arguments ignored)."),
-        #[serde(default = "d_launch")]
-        launch: String => ("string", "srun", false, "Launch command for `slurm`."),
+        #[serde(default)]
+        launch: String => ("string", "none", false,
+            "Launch command for `slurm`, its program by absolute path; required with `slurm`. No program is looked up on PATH."),
         #[serde(default)]
         common_args: Vec<String> => ("array of string", "[]", false,
             "Arguments added to every launch line, before the per-phase arguments."),
@@ -340,7 +338,7 @@ doc_struct! {
         build_path: String => ("string", "", true,
             "EASYBUILD_BUILDPATH. `{target}` expands to the target name, which gives each target a build directory of its own, and `{job_dir}` stands for `job_dir`, which gives each job one; no other placeholder is allowed."),
         job_dir: Option<String> => ("string", "none", false,
-            "A directory that each Slurm job has to itself on its node, such as the node-local mount a prolog makes: `{job}` is the job id, which it must hold, and `{user}` the job's user. Each command resolves `{job_dir}` in `build_path` and `tmp` inside its job, from SLURM_JOB_ID and SLURM_JOB_USER, else `id -un`, and exits 1 before it starts when the job has no such directory that its user owns and can write to, or when the name is a symbolic link. Needs `scheduler.kind = \"slurm\"`."),
+            "A directory that each Slurm job has to itself on its node, such as the node-local mount a prolog makes: `{job}` is the job id, which it must hold, and `{user}` the job's user. Each command resolves `{job_dir}` in `build_path` and `tmp` inside its job, from SLURM_JOB_ID and SLURM_JOB_USER (no user database is read), and exits 1 before it starts when the job has no such directory that its user owns and can write to, or when the name is a symbolic link. Needs `scheduler.kind = \"slurm\"`."),
         #[serde(default)]
         source_paths: Vec<String> => ("array of string", "[]", false,
             "EASYBUILD_SOURCEPATH and EASYBUILD_SOURCEPATH_DATA entries, joined with `:`. EasyBuild looks for a source in every entry and downloads a missing one into the first; `{target}` expands to the target name, so `{target}` in the first entry gives each target a download directory of its own. A data file uses that same directory. No other placeholder is allowed."),

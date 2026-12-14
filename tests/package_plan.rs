@@ -261,8 +261,9 @@ fn default_list_plan_is_byte_identical_to_main() {
     assert_eq!(
         eb_pipeline::util::hex_lower(&Sha256::digest(normalized.as_bytes())),
         // 0.11.0: the module, job directory and staged rebuild wrappers are
-        // `eb-pipeline exec` steps, no longer shell scripts.
-        "2ac5a4d1d16370e8547cb7d4c74eb96abbc7a853d10b56dc116940359e62f83f",
+        // `eb-pipeline exec` steps, no longer shell scripts, and the launch
+        // program is named by its path.
+        "9ea95fec712eeeac9ac07758976f918e8a61cc945c0ba5f878fe2d458661fc64",
         "ordinary --list plan bytes changed from main"
     );
 }
