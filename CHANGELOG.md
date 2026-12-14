@@ -4,6 +4,13 @@ All notable changes to this project are documented here.
 
 <!-- towncrier release notes start -->
 
+## 0.9.2 (2026-12-14)
+
+### Fixes
+
+- The sources phase removes the empty files a killed download left in the target's own download directory, the first entry of `filesystems.source_paths` when it has `{target}`, once they have gone untouched for ten minutes. EasyBuild downloads into the final file name, so a fetch killed while it downloaded, as an aborted run's is, left a file that failed the checksum of every later fetch. Links are not followed, and a first entry without `{target}` is left alone, since another target may be downloading there.
+
+
 ## 0.9.1 (2026-12-14)
 
 ### Fixes
