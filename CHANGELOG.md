@@ -4,6 +4,14 @@ All notable changes to this project are documented here.
 
 <!-- towncrier release notes start -->
 
+## 0.10.1 (2026-12-14)
+
+### Fixes
+
+- A `--rebuild` line on a target with staged rebuilds decides between `eb-staged-rebuild run` and plain `eb` on the node that builds it, not on the node that runs eb-pipeline. A modules root under a link that resolves per node, such as `/sw/arch` on Snellius, named another architecture's tree there, so an installed module was rebuilt in place with plain `eb`, and a module installed only in the other tree would have gone to `eb-staged-rebuild`. The build command now looks for the module file where it runs, and the run reads which of the two ran from `LINE.rebuild-mode` in the log directory.
+  On that node, the build command hands eb-staged-rebuild the physical paths of its `--software`, `--modules` and `--state-root`: eb-staged-rebuild refuses a root under a symbolic link, and refused every staged line on Snellius with "state root is unsafe: /sw/arch is a symlink".
+
+
 ## 0.10.0 (2026-12-14)
 
 ### Features
