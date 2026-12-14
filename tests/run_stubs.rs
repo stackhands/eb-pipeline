@@ -2463,7 +2463,12 @@ fn an_eessi_site_install_stages_into_the_tree_eessi_extend_names() {
     let o = go(&env, "Foo-1.0-foss-2025a.eb --rebuild\n", &[]);
     assert_eq!(o.code, 0, "{}", o.stderr);
     assert!(calls(&env, "staged.calls").is_empty());
-    assert!(o.stderr.contains("<EASYBUILD_INSTALLPATH>/modules/all/Foo/1.0-foss-2025a"), "{}", o.stderr);
+    assert!(
+        o.stderr
+            .contains("<EASYBUILD_INSTALLPATH>/modules/all/Foo/1.0-foss-2025a"),
+        "{}",
+        o.stderr
+    );
 
     // One in the EESSI tree is, and the staged rebuild gets that tree.
     let m = std::path::PathBuf::from(format!("{eessi}/modules/all/Foo"));
@@ -2475,8 +2480,14 @@ fn an_eessi_site_install_stages_into_the_tree_eessi_extend_names() {
     let c = calls(&env, "staged.calls");
     assert_eq!(c.len(), 1, "{c:?}");
     let phys = std::fs::canonicalize(&eessi).unwrap().display().to_string();
-    assert!(c[0].contains(&format!("--software {phys}/software ")), "{c:?}");
-    assert!(c[0].contains(&format!("--modules {phys}/modules ")), "{c:?}");
+    assert!(
+        c[0].contains(&format!("--software {phys}/software ")),
+        "{c:?}"
+    );
+    assert!(
+        c[0].contains(&format!("--modules {phys}/modules ")),
+        "{c:?}"
+    );
 }
 
 #[test]

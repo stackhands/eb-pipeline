@@ -181,7 +181,10 @@ pub fn rebuild(
             match physical(given) {
                 Ok(p) => v = p.into_os_string(),
                 Err(e) => {
-                    say(&format!("cannot resolve {} on this node: {e}", given.display()));
+                    say(&format!(
+                        "cannot resolve {} on this node: {e}",
+                        given.display()
+                    ));
                     return SOFTWARE;
                 }
             }

@@ -1212,8 +1212,7 @@ impl<'a> Planner<'a> {
     /// `<modules root>/all/<Name>/<version>`, the module file, without its
     /// `.lua`, that decides between a staged rebuild and plain `eb`.
     pub fn module_base(&self, line: &ListLine) -> Option<String> {
-        module_rel(&line.easyconfig)
-            .map(|rel| format!("{}/all/{rel}", self.staged_modules_root()))
+        module_rel(&line.easyconfig).map(|rel| format!("{}/all/{rel}", self.staged_modules_root()))
     }
 
     /// `<log_dir>/<stem>.rebuild-mode`, where the build of a line that
@@ -1376,11 +1375,7 @@ impl<'a> Planner<'a> {
             if node {
                 inner.push("--roots-from-env".into());
             }
-            inner.extend([
-                "--staged".into(),
-                staged.len().to_string(),
-                "--".into(),
-            ]);
+            inner.extend(["--staged".into(), staged.len().to_string(), "--".into()]);
             inner.extend(staged);
             inner.extend(plain);
         }
