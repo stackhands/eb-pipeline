@@ -98,6 +98,7 @@ complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand plan" -l build-t
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand plan" -l run-id -d 'Run label recorded in the result and passed to tools; a staged rebuild line passes `<run-id>-<easyconfig stem>`. Default: the log stamp for `run`, `<run-id>` for `plan`' -r
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand plan" -l log-stamp -d 'Timestamp directory under the log root: a UTC time as `YYYYMMDD_HHMMSS`, the name `eb-keep-logs rotate` ages. Default: the current UTC time, taken once per run; `<log-stamp>` for `plan`' -r
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand plan" -l offline-bundle -d 'Build a checksum-indexed bundle of prefetched and configured assets' -r -F
+complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand plan" -l force -d 'Add `-f` to each line that starts with this easyconfig file name; `run` builds a copy of the list. Repeat for more names' -r
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand plan" -l out -d 'Write the plan JSON here; `-` or absent prints it on stdout' -r -F
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand plan" -l shard-plan -d 'Directory written by `stack shard`; expands its units and build lines' -r -F
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand plan" -l verify-package-plan -d 'Run ecosystem-native checks after a package-plan build'
@@ -111,11 +112,13 @@ complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand run" -l build-ty
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand run" -l run-id -d 'Run label recorded in the result and passed to tools; a staged rebuild line passes `<run-id>-<easyconfig stem>`. Default: the log stamp for `run`, `<run-id>` for `plan`' -r
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand run" -l log-stamp -d 'Timestamp directory under the log root: a UTC time as `YYYYMMDD_HHMMSS`, the name `eb-keep-logs rotate` ages. Default: the current UTC time, taken once per run; `<log-stamp>` for `plan`' -r
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand run" -l offline-bundle -d 'Build a checksum-indexed bundle of prefetched and configured assets' -r -F
+complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand run" -l force -d 'Add `-f` to each line that starts with this easyconfig file name; `run` builds a copy of the list. Repeat for more names' -r
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand run" -l result -d 'Write the result JSON here' -r -F
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand run" -l plan-out -d 'Write the plan computed by this run before starting any phase command' -r -F
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand run" -l metrics-file -d 'Atomically write Prometheus metrics here when the run ends' -r -F
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand run" -l shard-plan -d 'Directory written by `stack shard`; reuse its units without replanning' -r -F
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand run" -l node -d 'Node size for `--oom-preflight`, as `CORES:MEMORY_MIB[:TARGET]`' -r
+complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand run" -l summary -d 'Append one row per line of the result to this file, as `EASYCONFIG STATUS[: note]`, whatever the run\'s status' -r -F
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand run" -l resume-result -d 'Continue from this result when its input digest still matches. Needs `[resume] enabled`' -r -F
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand run" -l verify-package-plan -d 'Run ecosystem-native checks after a package-plan build'
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand run" -l require-offline -d 'Run phases after source prefetch through sources.offline_wrapper'

@@ -116,6 +116,7 @@ _arguments "${_arguments_options[@]}" : \
 '--run-id=[Run label recorded in the result and passed to tools; a staged rebuild line passes \`<run-id>-<easyconfig stem>\`. Default\: the log stamp for \`run\`, \`<run-id>\` for \`plan\`]:RUN_ID:_default' \
 '--log-stamp=[Timestamp directory under the log root\: a UTC time as \`YYYYMMDD_HHMMSS\`, the name \`eb-keep-logs rotate\` ages. Default\: the current UTC time, taken once per run; \`<log-stamp>\` for \`plan\`]:LOG_STAMP:_default' \
 '--offline-bundle=[Build a checksum-indexed bundle of prefetched and configured assets]:OFFLINE_BUNDLE:_files' \
+'*--force=[Add \`-f\` to each line that starts with this easyconfig file name; \`run\` builds a copy of the list. Repeat for more names]:EASYCONFIG:_default' \
 '--out=[Write the plan JSON here; \`-\` or absent prints it on stdout]:OUT:_files' \
 '--shard-plan=[Directory written by \`stack shard\`; expands its units and build lines]:SHARD_PLAN:_files' \
 '--verify-package-plan[Run ecosystem-native checks after a package-plan build]' \
@@ -134,11 +135,13 @@ _arguments "${_arguments_options[@]}" : \
 '--run-id=[Run label recorded in the result and passed to tools; a staged rebuild line passes \`<run-id>-<easyconfig stem>\`. Default\: the log stamp for \`run\`, \`<run-id>\` for \`plan\`]:RUN_ID:_default' \
 '--log-stamp=[Timestamp directory under the log root\: a UTC time as \`YYYYMMDD_HHMMSS\`, the name \`eb-keep-logs rotate\` ages. Default\: the current UTC time, taken once per run; \`<log-stamp>\` for \`plan\`]:LOG_STAMP:_default' \
 '--offline-bundle=[Build a checksum-indexed bundle of prefetched and configured assets]:OFFLINE_BUNDLE:_files' \
+'*--force=[Add \`-f\` to each line that starts with this easyconfig file name; \`run\` builds a copy of the list. Repeat for more names]:EASYCONFIG:_default' \
 '--result=[Write the result JSON here]:RESULT:_files' \
 '--plan-out=[Write the plan computed by this run before starting any phase command]:PLAN_OUT:_files' \
 '--metrics-file=[Atomically write Prometheus metrics here when the run ends]:METRICS_FILE:_files' \
 '--shard-plan=[Directory written by \`stack shard\`; reuse its units without replanning]:SHARD_PLAN:_files' \
 '--node=[Node size for \`--oom-preflight\`, as \`CORES\:MEMORY_MIB\[\:TARGET\]\`]:NODE:_default' \
+'--summary=[Append one row per line of the result to this file, as \`EASYCONFIG STATUS\[\: note\]\`, whatever the run'\''s status]:SUMMARY:_files' \
 '--resume-result=[Continue from this result when its input digest still matches. Needs \`\[resume\] enabled\`]:FILE:_files' \
 '--verify-package-plan[Run ecosystem-native checks after a package-plan build]' \
 '--require-offline[Run phases after source prefetch through sources.offline_wrapper]' \

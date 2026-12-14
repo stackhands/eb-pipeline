@@ -633,6 +633,47 @@ fn success_exits_zero_and_records_lines() {
 }
 
 #[test]
+fn the_environment_table_refuses_or_drops_before_anything_starts() {
+    let env = setup("[environment]\nrefuse = [\"EBP_TEST_INJECT\"]\ndrop = [\"EBP_TEST_DROP\"]\n");
+    let o = go(&env, LIST, &[("EBP_TEST_INJECT", "1")]);
+    assert_eq!(o.code, 78, "{}", o.stderr);
+    assert!(o.stderr.contains("EBP_TEST_INJECT is set"), "{}", o.stderr);
+    assert!(o.result.is_none());
+    assert!(calls(&env, "eb.calls").is_empty());
+
+    let o = go(
+        &env,
+        LIST,
+        &[("EBP_TEST_INJECT", ""), ("EBP_TEST_DROP", "x")],
+    );
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    assert!(
+        o.stderr
+            .contains("dropping the inherited EBP_TEST_DROP (x)"),
+        "{}",
+        o.stderr
+    );
+}
+
+#[test]
+fn the_summary_gets_one_row_per_line_of_the_result() {
+    let env = setup("");
+    let summary = env.dir.path().join("summary.log");
+    std::fs::write(&summary, "earlier\n").unwrap();
+    let c = driver(&env, LIST, &[], &["--summary", summary.to_str().unwrap()]);
+    let o = finish(&env, c);
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    let text = std::fs::read_to_string(&summary).unwrap();
+    let rows: Vec<&str> = text.lines().collect();
+    assert_eq!(rows.len(), 3, "{text}");
+    assert_eq!(rows[0], "earlier");
+    for r in &rows[1..] {
+        assert!(r.ends_with(" SUCCESS"), "{r}");
+        assert_eq!(r.find(" SUCCESS"), Some(60), "{r}");
+    }
+}
+
+#[test]
 fn successful_run_default_output_bytes_remain_unchanged() {
     let env = setup("");
     let o = go(&env, "Foo-1.0-foss-2025a.eb\n", &[]);

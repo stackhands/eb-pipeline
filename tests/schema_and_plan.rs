@@ -2246,6 +2246,71 @@ fn the_removed_module_shell_keys_are_refused() {
 }
 
 #[test]
+fn a_forced_line_gets_f_in_a_copy_the_shard_phase_reads() {
+    let d = tempfile::tempdir().unwrap();
+    let s = d.path().join("site.toml");
+    let l = d.path().join("l.txt");
+    std::fs::write(&s, MINIMAL).unwrap();
+    std::fs::write(&l, "Foo-1.0.eb\nBar-1.0.eb --rebuild\n").unwrap();
+    let o = bin()
+        .args(["plan", "--site"])
+        .arg(&s)
+        .arg("--list")
+        .arg(&l)
+        .args([
+            "--target",
+            "other",
+            "--build-type",
+            "bt",
+            "--force",
+            "Bar-1.0.eb",
+        ])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(0), "{err}");
+    assert!(err.contains("forced: Bar-1.0.eb --rebuild -f"), "{err}");
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let text = v.to_string();
+    assert!(text.contains("Bar-1.0.eb"), "{text}");
+    let bad = bin()
+        .args(["plan", "--site"])
+        .arg(&s)
+        .arg("--list")
+        .arg(&l)
+        .args([
+            "--target",
+            "other",
+            "--build-type",
+            "bt",
+            "--force",
+            "Bar;rm.eb",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(78));
+}
+
+#[test]
+fn environment_names_variables_once_and_in_one_list() {
+    let errs = |extra: &str| {
+        site::validate(
+            &site::parse(&format!("{MINIMAL}\n[environment]\n{extra}")).unwrap(),
+            None,
+        )
+    };
+    assert!(errs("refuse = [\"LD_PRELOAD\"]\ndrop = [\"PYTHONPATH\"]\n").is_empty());
+    assert_eq!(
+        errs("refuse = [\"LD-PRELOAD\"]\n"),
+        ["environment.refuse: `LD-PRELOAD` is not a variable name"]
+    );
+    assert_eq!(
+        errs("refuse = [\"A\"]\ndrop = [\"A\"]\n"),
+        ["environment.drop: `A` is in environment.refuse too"]
+    );
+}
+
+#[test]
 fn easyconfigs_url_needs_a_repository() {
     let errs = |extra: &str| {
         site::validate(

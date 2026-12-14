@@ -154,6 +154,9 @@ pub struct Planner<'a> {
     /// time; `None` plans the `${NAME}` placeholders and keeps every
     /// installed-modules directory.
     pub runtime_env: Option<BTreeMap<String, String>>,
+    /// Whether `--force` gave a line `-f`: the run then builds a copy of
+    /// the list, which `stack shard` reads.
+    pub forced: bool,
     /// Bundle directory requested by `--offline-bundle`.
     pub offline_bundle: Option<PathBuf>,
     /// Network-isolating command requested by `--require-offline`.
@@ -392,6 +395,7 @@ impl<'a> Planner<'a> {
             job_id: None,
             route_digest: None,
             runtime_env: None,
+            forced: false,
             offline_bundle: None,
             offline_wrapper: Vec::new(),
             package_plan: None,
@@ -449,7 +453,8 @@ impl<'a> Planner<'a> {
     }
 
     /// Where a run writes generated build-list lines, which `stack shard`
-    /// reads: package-plan recipes or lines read from an easystack. With a
+    /// reads: package-plan recipes, lines read from an easystack, or the
+    /// lines of a list that `--force` changed. With a
     /// selector, the selected list holds them instead.
     pub fn easystack_list_path(&self) -> Option<PathBuf> {
         if self.scope.target.select.is_some() {
@@ -459,6 +464,8 @@ impl<'a> Planner<'a> {
             "package-plan"
         } else if is_easystack(Path::new(&self.list_path)) {
             "easystack"
+        } else if self.forced {
+            "forced"
         } else {
             return None;
         };

@@ -729,6 +729,19 @@ fn d_when() -> String {
     "clean".into()
 }
 
+doc_struct! {
+    /// What `run` does with variables of its own environment before it
+    /// starts anything.
+    EnvironmentPolicy {
+        #[serde(default)]
+        refuse: Vec<String> => ("array of string", "[]", false,
+            "Variables that stop `run` with 78 when they are set and not empty: each loads code into the programs a run starts, such as `LD_PRELOAD` or `PYTHONSTARTUP`, which the build account's environment does not set."),
+        #[serde(default)]
+        drop: Vec<String> => ("array of string", "[]", false,
+            "Variables `run` removes from its own environment, and so from every command it starts, with a WARN for each that was set, such as `PYTHONPATH` or `EASYBUILD_HOOKS`."),
+    }
+}
+
 fn d_easyconfigs_branch() -> String {
     "develop".into()
 }
@@ -906,6 +919,8 @@ doc_struct! {
         logs: Option<Logs> => ("table", "none", false, "Log handling."),
         rebuild: Option<Rebuild> => ("table", "none", false, "Staged rebuild."),
         licences: Option<Licences> => ("table", "none", false, "Licence enforcement."),
+        environment: Option<EnvironmentPolicy> => ("table", "none", false,
+            "Variables of eb-pipeline's own environment that `run` refuses or drops before it starts anything; none without the table."),
         notify: Option<Notify> => ("table", "none", false, "Webhook POST of each run's summary; none without the table."),
         sbom: Option<Sbom> => ("table", "none", false,
             "After a clean build, `eb-stack stack sbom --lock` writes `sbom.cdx.json` beside `summary.json`."),
@@ -951,6 +966,7 @@ pub const SECTIONS: &[(&str, &[FieldDoc])] = &[
     ("rebuild", Rebuild::FIELDS),
     ("licences", Licences::FIELDS),
     ("licences.required", LicenceRequired::FIELDS),
+    ("environment", EnvironmentPolicy::FIELDS),
     ("notify", Notify::FIELDS),
     ("sbom", Sbom::FIELDS),
     ("watch", Watch::FIELDS),
@@ -1067,6 +1083,7 @@ mod tests {
             Rebuild,
             Licences,
             LicenceRequired,
+            EnvironmentPolicy,
             Notify,
             Sbom,
             AbiDrift,

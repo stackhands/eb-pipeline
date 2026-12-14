@@ -1404,6 +1404,24 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
             }
         }
     }
+    if let Some(env) = &site.environment {
+        for (key, names) in [("refuse", &env.refuse), ("drop", &env.drop)] {
+            let mut seen = BTreeSet::new();
+            for n in names {
+                if !env_name_ok(n) {
+                    e.push(format!("environment.{key}: `{n}` is not a variable name"));
+                }
+                if !seen.insert(n) {
+                    e.push(format!("environment.{key}: duplicate variable `{n}`"));
+                }
+            }
+        }
+        for n in env.refuse.iter().filter(|n| env.drop.contains(n)) {
+            e.push(format!(
+                "environment.drop: `{n}` is in environment.refuse too"
+            ));
+        }
+    }
     if let Some(c) = &site.closure {
         if !matches!(
             c.format.as_str(),

@@ -102,6 +102,7 @@ So every job that a run or =watch= starts needs the directory, whatever its phas
 | =logs=           | table          | none     | Keeping the logs of a failed line, and rotating the log tree.                   |
 | =rebuild=        | table          | none     | Rebuilding installed software in a staged tree, with eb-staged-rebuild.         |
 | =licences=       | table          | none     | The licence gate.                                                               |
+| =environment=    | table          | none     | Variables of eb-pipeline's own environment that =run= refuses or drops before it starts anything; none without the table. |
 | =notify=         | table          | none     | Sending the summary of each run to a webhook.                                   |
 | =sbom=           | table          | none     | After a clean build, storing the CycloneDX document of a lock beside the summary. |
 | =watch=          | table          | none     | Recording what each install was built against in EESSI.                         |
@@ -642,6 +643,15 @@ A command that cannot start or exits non-zero makes the line =failed=, with the 
 | Key        | Type            | Default | Meaning                                                                |
 |------------+-----------------+---------+------------------------------------------------------------------------|
 | =software= | array of string | =[]=    | The package names that each need a group, a threshold or an exemption. |
+
+** =[environment]=
+
+| Key      | Type            | Default | Meaning                                                                                                                                                                |
+|----------+-----------------+---------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| =refuse= | array of string | =[]=    | Variables that stop =run= with 78 when they are set and not empty: each loads code into the programs a run starts, such as =LD_PRELOAD= or =PYTHONSTARTUP=.               |
+| =drop=   | array of string | =[]=    | Variables =run= removes from its own environment, and so from every command it starts, with a =WARN= for each that was set, such as =PYTHONPATH= or =EASYBUILD_HOOKS=. |
+
+=run= reads the table before it starts anything, a dry run too; =check= refuses a name that is not a variable name, a duplicate, and a name in both lists.
 
 ** =[notify]=
 

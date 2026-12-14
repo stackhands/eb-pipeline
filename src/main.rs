@@ -242,6 +242,10 @@ enum Cmd {
         /// Node size for `--oom-preflight`, as `CORES:MEMORY_MIB[:TARGET]`.
         #[arg(long, requires = "oom_preflight")]
         node: Option<String>,
+        /// Append one row per line of the result to this file, as
+        /// `EASYCONFIG STATUS[: note]`, whatever the run's status.
+        #[arg(long, requires = "result")]
+        summary: Option<PathBuf>,
         /// Continue from this result when its input digest still matches.
         /// Needs `[resume] enabled`.
         #[arg(long, value_name = "FILE")]
@@ -603,6 +607,10 @@ struct Common {
     /// Run phases after source prefetch through sources.offline_wrapper.
     #[arg(long, requires = "offline_bundle")]
     require_offline: bool,
+    /// Add `-f` to each line that starts with this easyconfig file name;
+    /// `run` builds a copy of the list. Repeat for more names.
+    #[arg(long = "force", value_name = "EASYCONFIG")]
+    force: Vec<String>,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -1170,6 +1178,92 @@ fn validate_option_values(values: &[(&str, Option<&str>)]) -> Result<(), Fail> {
     Ok(())
 }
 
+/// Append one `EASYCONFIG STATUS[: note]` row per line of the result at
+/// `result` to `summary`; a WARN when either cannot be read or written.
+fn append_summary(result: &Path, summary: &Path) {
+    use std::io::Write;
+    let Ok(text) = std::fs::read_to_string(result) else {
+        return;
+    };
+    let rows = match serde_json::from_str::<serde_json::Value>(&text) {
+        Ok(v) => v["lines"]
+            .as_array()
+            .map(|lines| {
+                lines
+                    .iter()
+                    .map(|l| {
+                        let word = l["status"].as_str().unwrap_or("unknown").to_uppercase();
+                        let note = l["note"]
+                            .as_str()
+                            .map(|n| format!(": {n}"))
+                            .unwrap_or_default();
+                        format!(
+                            "{:<60} {word}{note}\n",
+                            l["easyconfig"].as_str().unwrap_or("?")
+                        )
+                    })
+                    .collect::<String>()
+            })
+            .unwrap_or_default(),
+        Err(e) => {
+            log(
+                "WARN",
+                "run",
+                "-",
+                &format!("cannot read {}: {e}", result.display()),
+            );
+            return;
+        }
+    };
+    let written = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(summary)
+        .and_then(|mut f| f.write_all(rows.as_bytes()));
+    if let Err(e) = written {
+        log(
+            "WARN",
+            "run",
+            "-",
+            &format!("cannot write {}: {e}", summary.display()),
+        );
+    }
+}
+
+/// `lines` with `-f` added to each that starts with a name of `force`,
+/// and whether any did; a name that is not an easyconfig file name is
+/// refused with 78.
+fn force_lines(
+    mut lines: Vec<util::ListLine>,
+    force: &[String],
+) -> Result<(Vec<util::ListLine>, bool), Fail> {
+    for f in force {
+        let ok = f.len() > 3
+            && f.ends_with(".eb")
+            && f.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.+-".contains(&b));
+        if !ok {
+            return Err(Fail::new(
+                exit::REFUSED,
+                format!(
+                    "--force `{}` is not an easyconfig file name",
+                    f.chars().take(80).collect::<String>()
+                ),
+            ));
+        }
+    }
+    let mut any = false;
+    for l in &mut lines {
+        if force.iter().any(|f| l.raw.starts_with(f.as_str())) {
+            l.args.push("-f".into());
+            l.raw.push_str(" -f");
+            log("INFO", "run", "-", &format!("forced: {}", l.raw));
+            any = true;
+        }
+    }
+    Ok((lines, any))
+}
+
 fn cmd_plan_or_run(c: &Common, m: Mode) -> Result<i32, Fail> {
     let Mode {
         out,
@@ -1250,6 +1344,33 @@ fn cmd_plan_or_run(c: &Common, m: Mode) -> Result<i32, Fail> {
             format!("{} problem(s) in the site file", errs.len()),
         ));
     }
+    // Before anything starts: a variable that loads code the site did not
+    // choose refuses the run, and one the site drops goes, with a WARN.
+    if is_run {
+        if let Some(env) = &s.environment {
+            if let Some(n) = env
+                .refuse
+                .iter()
+                .find(|n| std::env::var_os(n).is_some_and(|v| !v.is_empty()))
+            {
+                return Err(Fail::new(
+                    exit::REFUSED,
+                    format!("{n} is set, which environment.refuse names: a run does not start with code loaded through the environment"),
+                ));
+            }
+            for n in &env.drop {
+                if let Some(v) = std::env::var_os(n) {
+                    log(
+                        "WARN",
+                        "run",
+                        &s.site.name,
+                        &format!("dropping the inherited {n} ({})", v.to_string_lossy()),
+                    );
+                    std::env::remove_var(n);
+                }
+            }
+        }
+    }
     physical_log_root(&mut s);
     let target = s.target(&c.target)?;
     let sources = s.sources_on();
@@ -1312,6 +1433,7 @@ fn cmd_plan_or_run(c: &Common, m: Mode) -> Result<i32, Fail> {
         })?;
         (name.to_string(), lines)
     };
+    let (lines, forced) = force_lines(lines, &c.force)?;
     if lines.is_empty() {
         return Err(Fail::usage(format!("input {input_name} holds no lines")));
     }
@@ -1338,6 +1460,7 @@ fn cmd_plan_or_run(c: &Common, m: Mode) -> Result<i32, Fail> {
         log_stamp,
     };
     let mut planner = Planner::new(scope, input_name);
+    planner.forced = forced;
     planner.offline_bundle = c.offline_bundle.clone();
     if c.require_offline {
         planner.offline_wrapper = sources
@@ -2241,21 +2364,28 @@ fn main() {
             dry_run,
             oom_preflight: _,
             node,
+            summary,
             resume_result,
-        } => cmd_plan_or_run(
-            common,
-            Mode {
-                out: None,
-                result: result.as_deref(),
-                plan_out: plan_out.as_deref(),
-                metrics_file: metrics_file.as_deref(),
-                shard_plan: shard_plan.as_deref(),
-                dry: *dry_run,
-                is_run: true,
-                oom_node: node.as_deref(),
-                resume_result: resume_result.as_deref(),
-            },
-        ),
+        } => {
+            let code = cmd_plan_or_run(
+                common,
+                Mode {
+                    out: None,
+                    result: result.as_deref(),
+                    plan_out: plan_out.as_deref(),
+                    metrics_file: metrics_file.as_deref(),
+                    shard_plan: shard_plan.as_deref(),
+                    dry: *dry_run,
+                    is_run: true,
+                    oom_node: node.as_deref(),
+                    resume_result: resume_result.as_deref(),
+                },
+            );
+            if let (Some(summary), Some(result)) = (summary, result) {
+                append_summary(result, summary);
+            }
+            code
+        }
         Cmd::Verify {
             site,
             list,
