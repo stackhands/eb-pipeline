@@ -28,6 +28,9 @@ _eb__pipeline() {
             eb__pipeline,completions)
                 cmd="eb__pipeline__subcmd__completions"
                 ;;
+            eb__pipeline,exec)
+                cmd="eb__pipeline__subcmd__exec"
+                ;;
             eb__pipeline,explain)
                 cmd="eb__pipeline__subcmd__explain"
                 ;;
@@ -82,6 +85,42 @@ _eb__pipeline() {
             eb__pipeline__subcmd__closure__subcmd__help,verify)
                 cmd="eb__pipeline__subcmd__closure__subcmd__help__subcmd__verify"
                 ;;
+            eb__pipeline__subcmd__exec,capture)
+                cmd="eb__pipeline__subcmd__exec__subcmd__capture"
+                ;;
+            eb__pipeline__subcmd__exec,env-dump)
+                cmd="eb__pipeline__subcmd__exec__subcmd__env__subcmd__dump"
+                ;;
+            eb__pipeline__subcmd__exec,help)
+                cmd="eb__pipeline__subcmd__exec__subcmd__help"
+                ;;
+            eb__pipeline__subcmd__exec,job-dir)
+                cmd="eb__pipeline__subcmd__exec__subcmd__job__subcmd__dir"
+                ;;
+            eb__pipeline__subcmd__exec,modules)
+                cmd="eb__pipeline__subcmd__exec__subcmd__modules"
+                ;;
+            eb__pipeline__subcmd__exec,rebuild)
+                cmd="eb__pipeline__subcmd__exec__subcmd__rebuild"
+                ;;
+            eb__pipeline__subcmd__exec__subcmd__help,capture)
+                cmd="eb__pipeline__subcmd__exec__subcmd__help__subcmd__capture"
+                ;;
+            eb__pipeline__subcmd__exec__subcmd__help,env-dump)
+                cmd="eb__pipeline__subcmd__exec__subcmd__help__subcmd__env__subcmd__dump"
+                ;;
+            eb__pipeline__subcmd__exec__subcmd__help,help)
+                cmd="eb__pipeline__subcmd__exec__subcmd__help__subcmd__help"
+                ;;
+            eb__pipeline__subcmd__exec__subcmd__help,job-dir)
+                cmd="eb__pipeline__subcmd__exec__subcmd__help__subcmd__job__subcmd__dir"
+                ;;
+            eb__pipeline__subcmd__exec__subcmd__help,modules)
+                cmd="eb__pipeline__subcmd__exec__subcmd__help__subcmd__modules"
+                ;;
+            eb__pipeline__subcmd__exec__subcmd__help,rebuild)
+                cmd="eb__pipeline__subcmd__exec__subcmd__help__subcmd__rebuild"
+                ;;
             eb__pipeline__subcmd__help,audit)
                 cmd="eb__pipeline__subcmd__help__subcmd__audit"
                 ;;
@@ -93,6 +132,9 @@ _eb__pipeline() {
                 ;;
             eb__pipeline__subcmd__help,completions)
                 cmd="eb__pipeline__subcmd__help__subcmd__completions"
+                ;;
+            eb__pipeline__subcmd__help,exec)
+                cmd="eb__pipeline__subcmd__help__subcmd__exec"
                 ;;
             eb__pipeline__subcmd__help,explain)
                 cmd="eb__pipeline__subcmd__help__subcmd__explain"
@@ -136,6 +178,21 @@ _eb__pipeline() {
             eb__pipeline__subcmd__help__subcmd__closure,verify)
                 cmd="eb__pipeline__subcmd__help__subcmd__closure__subcmd__verify"
                 ;;
+            eb__pipeline__subcmd__help__subcmd__exec,capture)
+                cmd="eb__pipeline__subcmd__help__subcmd__exec__subcmd__capture"
+                ;;
+            eb__pipeline__subcmd__help__subcmd__exec,env-dump)
+                cmd="eb__pipeline__subcmd__help__subcmd__exec__subcmd__env__subcmd__dump"
+                ;;
+            eb__pipeline__subcmd__help__subcmd__exec,job-dir)
+                cmd="eb__pipeline__subcmd__help__subcmd__exec__subcmd__job__subcmd__dir"
+                ;;
+            eb__pipeline__subcmd__help__subcmd__exec,modules)
+                cmd="eb__pipeline__subcmd__help__subcmd__exec__subcmd__modules"
+                ;;
+            eb__pipeline__subcmd__help__subcmd__exec,rebuild)
+                cmd="eb__pipeline__subcmd__help__subcmd__exec__subcmd__rebuild"
+                ;;
             *)
                 ;;
         esac
@@ -143,7 +200,7 @@ _eb__pipeline() {
 
     case "${cmd}" in
         eb__pipeline)
-            opts="-h -V --help --version check schema init explain targets status metrics plan run verify watch audit closure completions man help"
+            opts="-h -V --help --version check schema init explain targets status metrics plan run verify watch audit closure completions man exec help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -424,6 +481,200 @@ _eb__pipeline() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        eb__subcmd__pipeline__subcmd__exec)
+            opts="-h --help rebuild job-dir modules env-dump capture help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        eb__subcmd__pipeline__subcmd__exec__subcmd__capture)
+            opts="-h --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        eb__subcmd__pipeline__subcmd__exec__subcmd__env__subcmd__dump)
+            opts="-h --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        eb__subcmd__pipeline__subcmd__exec__subcmd__help)
+            opts="rebuild job-dir modules env-dump capture help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        eb__subcmd__pipeline__subcmd__exec__subcmd__help__subcmd__capture)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        eb__subcmd__pipeline__subcmd__exec__subcmd__help__subcmd__env__subcmd__dump)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        eb__subcmd__pipeline__subcmd__exec__subcmd__help__subcmd__help)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        eb__subcmd__pipeline__subcmd__exec__subcmd__help__subcmd__job__subcmd__dir)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        eb__subcmd__pipeline__subcmd__exec__subcmd__help__subcmd__modules)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        eb__subcmd__pipeline__subcmd__exec__subcmd__help__subcmd__rebuild)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        eb__subcmd__pipeline__subcmd__exec__subcmd__job__subcmd__dir)
+            opts="-h --resume --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        eb__subcmd__pipeline__subcmd__exec__subcmd__modules)
+            opts="-h --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        eb__subcmd__pipeline__subcmd__exec__subcmd__rebuild)
+            opts="-h --module --mode-file --staged --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --module)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --mode-file)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --staged)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         eb__subcmd__pipeline__subcmd__explain)
             opts="-h --site --target --build-type --format --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
@@ -455,7 +706,7 @@ _eb__pipeline() {
             return 0
             ;;
         eb__subcmd__pipeline__subcmd__help)
-            opts="check schema init explain targets status metrics plan run verify watch audit closure completions man help"
+            opts="check schema init explain targets status metrics plan run verify watch audit closure completions man exec help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -541,6 +792,90 @@ _eb__pipeline() {
         eb__subcmd__pipeline__subcmd__help__subcmd__completions)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        eb__subcmd__pipeline__subcmd__help__subcmd__exec)
+            opts="rebuild job-dir modules env-dump capture"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        eb__subcmd__pipeline__subcmd__help__subcmd__exec__subcmd__capture)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        eb__subcmd__pipeline__subcmd__help__subcmd__exec__subcmd__env__subcmd__dump)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        eb__subcmd__pipeline__subcmd__help__subcmd__exec__subcmd__job__subcmd__dir)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        eb__subcmd__pipeline__subcmd__help__subcmd__exec__subcmd__modules)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        eb__subcmd__pipeline__subcmd__help__subcmd__exec__subcmd__rebuild)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
