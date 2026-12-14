@@ -410,6 +410,32 @@ fn install_module(env: &Env, rel: &str) {
 const LIST: &str = "Foo-1.0-foss-2025a.eb\nBar-2.0-foss-2025a.eb\n";
 
 #[test]
+fn a_log_root_through_a_link_is_handed_on_by_its_physical_path() {
+    // A log root under a link that resolves per node (a node-local /sw/arch
+    // or /scratch-local link on a cluster) names another tree on the node a
+    // phase runs on, so the run names the root by its physical path.
+    let env = setup("");
+    let root = env.dir.path();
+    let real = root.join("real-logs");
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, root.join("logs")).unwrap();
+    let o = go(&env, LIST, &[]);
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    let physical = std::fs::canonicalize(&real).unwrap();
+    let log_dir = o.result.unwrap()["log_dir"].as_str().unwrap().to_string();
+    assert!(
+        Path::new(&log_dir).starts_with(&physical),
+        "{log_dir} is not under {}",
+        physical.display()
+    );
+    assert!(
+        o.stderr.contains("INFO [site] t: filesystems.log_root"),
+        "{}",
+        o.stderr
+    );
+}
+
+#[test]
 fn success_exits_zero_and_records_lines() {
     let env = setup("");
     let o = go(&env, LIST, &[]);
