@@ -4,6 +4,13 @@ All notable changes to this project are documented here.
 
 <!-- towncrier release notes start -->
 
+## 0.9.1 (2026-12-14)
+
+### Fixes
+
+- `run` hands its phases the physical path of the log root and of the site file. A root or site file reached through a link that resolves per node, such as a node-local `/sw/arch` or `/scratch-local` link, named another file on the node a phase ran on, so `stack shard` found no selected list.
+
+
 ## 0.9.0 (2026-12-13)
 
 ### Features
