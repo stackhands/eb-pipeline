@@ -157,6 +157,8 @@ pub struct Planner<'a> {
     /// Whether `--force` gave a line `-f`: the run then builds a copy of
     /// the list, which `stack shard` reads.
     pub forced: bool,
+    /// Whether `run` replaced easyblocks pins of the list with their files.
+    pub pinned: bool,
     /// Bundle directory requested by `--offline-bundle`.
     pub offline_bundle: Option<PathBuf>,
     /// Network-isolating command requested by `--require-offline`.
@@ -396,6 +398,7 @@ impl<'a> Planner<'a> {
             route_digest: None,
             runtime_env: None,
             forced: false,
+            pinned: false,
             offline_bundle: None,
             offline_wrapper: Vec::new(),
             package_plan: None,
@@ -466,6 +469,8 @@ impl<'a> Planner<'a> {
             "easystack"
         } else if self.forced {
             "forced"
+        } else if self.pinned {
+            "pinned"
         } else {
             return None;
         };

@@ -720,6 +720,25 @@ doc_struct! {
     }
 }
 
+fn d_pin_timeout() -> u64 {
+    120
+}
+
+doc_struct! {
+    /// Where `run` keeps the easyblocks that `--include-easyblocks-from-commit` lines pin.
+    EasyblocksPins {
+        cache: String => ("string", "", true,
+            "Absolute directory that holds one blobless bare repository per `url` and the files each pinned commit adds or changes, under `files/<commit>/`."),
+        url: String => ("string", "", true,
+            "The easybuild-easyblocks repository the commits are fetched from: `https://`, `ssh://` or `file://`."),
+        git: String => ("string", "", true,
+            "Absolute path of the git program; it runs without the host's system and global git configuration."),
+        #[serde(default = "d_pin_timeout")]
+        timeout_seconds: u64 => ("integer", "120", false,
+            "The longest one git command may take."),
+    }
+}
+
 doc_struct! {
     /// POST of each run's summary to a webhook.
     Notify {
@@ -1021,6 +1040,8 @@ doc_struct! {
         logs: Option<Logs> => ("table", "none", false, "Log handling."),
         rebuild: Option<Rebuild> => ("table", "none", false, "Staged rebuild."),
         licences: Option<Licences> => ("table", "none", false, "Licence enforcement."),
+        easyblocks_pins: Option<EasyblocksPins> => ("table", "none", false,
+            "Where `run` materializes `--include-easyblocks-from-commit` pins; without it such a line goes to EasyBuild as it stands."),
         environment: Option<EnvironmentPolicy> => ("table", "none", false,
             "Variables of eb-pipeline's own environment that `run` refuses or drops before it starts anything; none without the table."),
         notify: Option<Notify> => ("table", "none", false, "Webhook POST of each run's summary; none without the table."),
@@ -1073,6 +1094,7 @@ pub const SECTIONS: &[(&str, &[FieldDoc])] = &[
     ("logs.rotate", Rotate::FIELDS),
     ("rebuild", Rebuild::FIELDS),
     ("licences", Licences::FIELDS),
+    ("easyblocks_pins", EasyblocksPins::FIELDS),
     ("licences.required", LicenceRequired::FIELDS),
     ("environment", EnvironmentPolicy::FIELDS),
     ("notify", Notify::FIELDS),
@@ -1193,6 +1215,7 @@ mod tests {
             Rotate,
             Rebuild,
             Licences,
+            EasyblocksPins,
             LicenceRequired,
             EnvironmentPolicy,
             SiteBuildType,

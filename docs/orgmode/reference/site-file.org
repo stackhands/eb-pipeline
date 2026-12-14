@@ -102,6 +102,7 @@ So every job that a run or =watch= starts needs the directory, whatever its phas
 | =logs=           | table          | none     | Keeping the logs of a failed line, and rotating the log tree.                   |
 | =rebuild=        | table          | none     | Rebuilding installed software in a staged tree, with eb-staged-rebuild.         |
 | =licences=       | table          | none     | The licence gate.                                                               |
+| =easyblocks_pins= | table          | none     | Where =run= materializes =--include-easyblocks-from-commit= pins. |
 | =environment=    | table          | none     | Variables of eb-pipeline's own environment that =run= refuses or drops before it starts anything; none without the table. |
 | =notify=         | table          | none     | Sending the summary of each run to a webhook.                                   |
 | =sbom=           | table          | none     | After a clean build, storing the CycloneDX document of a lock beside the summary. |
@@ -626,6 +627,20 @@ Otherwise the line builds with =eb=; on a target that takes staged rebuilds, a l
 A staged line starts =eb-staged-rebuild run --software SOFTWARE_ROOT --modules MODULES_ROOT --backend BACKEND --run-id RUN_ID-STEM --lock-timeout SECONDS=, with the other keys of the table that are set, then =--=, the easyconfig and the options of the line.
 =STEM= is the easyconfig file name without =.eb=, with =.2=, =.3= and so on added when the list repeats a line, since eb-staged-rebuild refuses a run id it has seen.
 A line whose wait for a lock runs out is =refused=; its note and its =ERROR= line name the lock that another eb-staged-rebuild holds and, when it is the state root's, say that =lock_timeout= ran out.
+
+** =[easyblocks_pins]=
+
+A line with =--include-easyblocks-from-commit=COMMIT= makes EasyBuild download and unpack the whole easybuild-easyblocks repository.
+With this table =run= does it instead, before it plans: under an exclusive lock on =cache=, it keeps one blobless bare repository per =url=, fetches the commit and its first parent, and writes each =.py= file under =easybuild/easyblocks/= that the commit adds or changes to =files/COMMIT/= read-only, or checks the one already there against its content and refuses one that differs.
+The line then builds with =--include-easyblocks== those files, joined with the line's own =--include-easyblocks= where the first stood, and =stack shard= reads the lines from =LOG_DIR/pinned-TARGET.list=.
+A pin that is not a full commit, or that git cannot give, stops the run with 78 before it plans; =plan= shows the lines as they stand.
+
+| Key               | Type    | Default  | Meaning                                                                                                                           |
+|-------------------+---------+----------+-----------------------------------------------------------------------------------------------------------------------------------|
+| =cache=           | string  | required | Absolute directory of the repositories and of the files of each pinned commit.                                                    |
+| =url=             | string  | required | The easybuild-easyblocks repository: =https://=, =ssh://= or =file://=.                                                           |
+| =git=             | string  | required | Absolute path of the git program; it runs without the host's system and global git configuration.                                 |
+| =timeout_seconds= | integer | =120=    | The longest one git command may take.                                                                                             |
 
 ** =[licences]=
 

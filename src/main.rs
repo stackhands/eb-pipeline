@@ -1592,6 +1592,12 @@ fn cmd_plan_or_run(c: &Common, m: Mode) -> Result<i32, Fail> {
     };
     let (lines, forced) = force_lines(lines, &c.force)?;
     refuse_strays(&s, &c.build_type, &lines)?;
+    // Only a run fetches: plan shows a pinned line as it stands.
+    let (lines, pinned) = match (&s.easyblocks_pins, is_run) {
+        (Some(conf), true) => eb_pipeline::easyblocks_pins::apply(conf, lines)
+            .map_err(|e| Fail::new(exit::REFUSED, format!("easyblocks pins: {e}")))?,
+        _ => (lines, false),
+    };
     if lines.is_empty() {
         return Err(Fail::usage(format!("input {input_name} holds no lines")));
     }
@@ -1619,6 +1625,7 @@ fn cmd_plan_or_run(c: &Common, m: Mode) -> Result<i32, Fail> {
     };
     let mut planner = Planner::new(scope, input_name);
     planner.forced = forced;
+    planner.pinned = pinned;
     planner.offline_bundle = c.offline_bundle.clone();
     if c.require_offline {
         planner.offline_wrapper = sources

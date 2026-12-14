@@ -1631,6 +1631,28 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
             }
         }
     }
+    if let Some(p) = &site.easyblocks_pins {
+        if !p.cache.starts_with('/') {
+            e.push("easyblocks_pins.cache: must be an absolute path".into());
+        }
+        if !p.git.starts_with('/') {
+            e.push(
+                "easyblocks_pins.git: not an absolute path; no program is looked up on PATH".into(),
+            );
+        }
+        if !["https://", "ssh://", "file://"]
+            .iter()
+            .any(|s| p.url.starts_with(s))
+        {
+            e.push("easyblocks_pins.url: must start with https://, ssh:// or file://".into());
+        }
+        if p.cache.chars().any(|c| c.is_whitespace() || c == ',') {
+            e.push("easyblocks_pins.cache: must hold no whitespace or comma, since its files go into an option value".into());
+        }
+        if p.timeout_seconds == 0 {
+            e.push("easyblocks_pins.timeout_seconds: must be at least 1".into());
+        }
+    }
     if let Some(l) = &site.licences {
         if l.enabled && l.enforce {
             if l.groups.is_empty() && l.below_version.is_empty() && l.exempt.is_empty() {
