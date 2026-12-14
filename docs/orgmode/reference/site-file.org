@@ -360,6 +360,8 @@ Before each build unit, =eb-stack stack admit= checks that the unit fits in the 
 | =attempts=          | integer | =5=            | How many times =stack admit= is asked before the run is refused; at least 1.                                                                                                                                                                                                 |
 | =wait_seconds=      | integer | =60=           | The wait before the second attempt, in seconds; it doubles before each later one.                                                                                                                                                                                            |
 | =max_wait_seconds=  | integer | =600=          | The longest wait between two attempts, in seconds.                                                                                                                                                                                                                           |
+| =anchor=            | array of string | =[]=           | =sbatch= arguments of a job =run= holds for the whole run, whose id the run's reservations carry: before any phase =run= submits it (its batch script is =#!/usr/bin/tail -f=, no shell), waits until it runs, puts its id in =job_id_env=, and cancels it when the run ends. A dry run submits none. |
+| =anchor_wait_seconds= | integer | =3600=         | How long =run= waits for the anchor job to start before it refuses with 78. |
 
 A unit's footprint is the =inode_footprint= of the shard plan, else =default_footprint=.
 When an admitted unit's builds end, or the run ends first, =run= removes =RESERVATIONS/JOB.json= while it holds =lock=, taken as =lock_kind=.

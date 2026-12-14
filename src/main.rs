@@ -1501,6 +1501,32 @@ fn cmd_plan_or_run(c: &Common, m: Mode) -> Result<i32, Fail> {
         }
     }
     install_handlers();
+    // The admission anchor lives as long as this function: dropping it,
+    // however the run ends, cancels the job.
+    let _anchor = match s.admission_on().filter(|a| !a.anchor.is_empty()) {
+        Some(a) if !dry => {
+            let name = format!("{}-{}-admission", planner.scope.run_id, c.target);
+            let held = eb_pipeline::anchor::hold(
+                &a.anchor,
+                &name,
+                a.anchor_wait_seconds,
+                15,
+                &eb_pipeline::run::signal_exit,
+            )?;
+            std::env::set_var(&a.job_id_env, held.id());
+            log(
+                "INFO",
+                "admission",
+                &c.target,
+                &format!(
+                    "anchor job {} holds the inode reservations of this run",
+                    held.id()
+                ),
+            );
+            Some(held)
+        }
+        _ => None,
+    };
     let before = (!dry && s.watch_on().is_some()).then(|| watch::listings(&planner, &lines));
     let saved_units = match shard_plan {
         Some(d) => Some(read_units(d)?),

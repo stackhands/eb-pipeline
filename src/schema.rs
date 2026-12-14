@@ -405,6 +405,12 @@ doc_struct! {
             "Seconds before the second attempt; doubles on each further attempt."),
         #[serde(default = "d_max_wait")]
         max_wait_seconds: u64 => ("integer", "600", false, "Upper bound of the wait between attempts."),
+        #[serde(default)]
+        anchor: Vec<String> => ("array of string", "[]", false,
+            "`sbatch` arguments of a job that `run` holds for the whole run, so that the run's reservations carry a job id that lives as long as the run: before any phase, `run` submits it (its batch script is `#!/usr/bin/tail -f`, no shell), waits until it runs, puts its id in `job_id_env`, and cancels it when the run ends. A dry run submits none."),
+        #[serde(default = "d_anchor_wait")]
+        anchor_wait_seconds: u64 => ("integer", "3600", false,
+            "How long `run` waits for the anchor job to start before it refuses with 78."),
     }
 }
 
@@ -740,6 +746,10 @@ doc_struct! {
         drop: Vec<String> => ("array of string", "[]", false,
             "Variables `run` removes from its own environment, and so from every command it starts, with a WARN for each that was set, such as `PYTHONPATH` or `EASYBUILD_HOOKS`."),
     }
+}
+
+fn d_anchor_wait() -> u64 {
+    3600
 }
 
 fn d_easyconfigs_branch() -> String {

@@ -958,6 +958,17 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
         if a.enabled && a.default_footprint.is_none() {
             e.push("admission.default_footprint: required when admission is enabled".into());
         }
+        for w in &a.anchor {
+            if w.trim().is_empty()
+                || w.starts_with("--wrap")
+                || w.starts_with("--job-name")
+                || w.starts_with("--output")
+            {
+                e.push(format!(
+                    "admission.anchor: `{w}` is not an sbatch argument the anchor takes; run sets the script, the job name and the output"
+                ));
+            }
+        }
         if !env_name_ok(&a.job_id_env) {
             e.push("admission.job_id_env: use letters, digits and `_`".into());
         }

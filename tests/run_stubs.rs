@@ -674,6 +674,57 @@ fn the_summary_gets_one_row_per_line_of_the_result() {
 }
 
 #[test]
+fn the_admission_anchor_is_held_for_the_run_and_cancelled_after() {
+    let env = setup(&format!(
+        "{ADMISSION}anchor = [\"-p\", \"short\", \"-t\", \"1:00:00\"]\n"
+    ));
+    let stubs = &env.stubs;
+    let calls = env.dir.path().join("slurm.calls");
+    for (n, body) in [
+        (
+            "sbatch",
+            format!(
+                "#!/bin/sh\necho \"sbatch $*\" >> {c}\ncat > {d}/anchor.script\necho \"77;cluster\"\n",
+                c = calls.display(),
+                d = env.dir.path().display()
+            ),
+        ),
+        (
+            "squeue",
+            format!("#!/bin/sh\necho \"squeue $*\" >> {c}\necho RUNNING\n", c = calls.display()),
+        ),
+        (
+            "scancel",
+            format!("#!/bin/sh\necho \"scancel $*\" >> {c}\n", c = calls.display()),
+        ),
+    ] {
+        let p = stubs.join(n);
+        std::fs::write(&p, body).unwrap();
+        std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    let o = go(&env, LIST, &[]);
+    let lines: Vec<String> = std::fs::read_to_string(&calls)
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    assert_eq!(
+        lines.first().map(String::as_str),
+        Some(
+            "sbatch --parsable -p short -t 1:00:00 --job-name=r1-cpu-admission --output=/dev/null"
+        ),
+        "{}",
+        o.stderr
+    );
+    assert_eq!(lines.last().map(String::as_str), Some("scancel 77"));
+    assert_eq!(
+        std::fs::read_to_string(env.dir.path().join("anchor.script")).unwrap(),
+        "#!/usr/bin/tail -f\n"
+    );
+    assert!(o.stderr.contains("anchor job 77 holds"), "{}", o.stderr);
+}
+
+#[test]
 fn successful_run_default_output_bytes_remain_unchanged() {
     let env = setup("");
     let o = go(&env, "Foo-1.0-foss-2025a.eb\n", &[]);

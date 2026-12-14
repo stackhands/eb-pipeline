@@ -1,5 +1,6 @@
 //! `eb-pipeline`: a site-neutral EasyBuild pipeline driver.
 
+pub mod anchor;
 pub mod attest;
 pub mod audit;
 pub mod classify;

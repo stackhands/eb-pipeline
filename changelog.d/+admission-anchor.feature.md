@@ -1,0 +1,1 @@
+`[admission]` gains `anchor` and `anchor_wait_seconds`: `run` submits a job with those `sbatch` arguments before any phase, waits until it runs, gives its id to the run's reservations through `job_id_env`, and cancels it when the run ends, however it ends. Its batch script is `#!/usr/bin/tail -f`, so no shell starts on the node.
