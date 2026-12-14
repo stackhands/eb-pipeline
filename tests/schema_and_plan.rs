@@ -3257,12 +3257,12 @@ fn admission_runs_no_shell_command_line() {
             "only read with live_jobs_user",
         ),
         (
-            "mmlsquota = \"/opt/gpfs/bin/mmlsquota\"\n",
+            "mmlsquota = \"/usr/lpp/mmfs/bin/mmlsquota\"\n",
             "",
             "admission.mmlsquota",
         ),
         (
-            "mmlsquota = \"/opt/gpfs/bin/mmlsquota\"\n",
+            "mmlsquota = \"/usr/lpp/mmfs/bin/mmlsquota\"\n",
             "mmlsquota = \"mmlsquota\"\n",
             "no program is looked up on PATH",
         ),
@@ -3337,7 +3337,7 @@ fn admit_reads_the_gpfs_quota_and_the_live_jobs_as_programs() {
         "--squeue",
         "/opt/slurm/bin/squeue",
         "--mmlsquota",
-        "/opt/gpfs/bin/mmlsquota",
+        "/usr/lpp/mmfs/bin/mmlsquota",
     ] {
         assert!(out.contains(want), "{want}: {out}");
     }
