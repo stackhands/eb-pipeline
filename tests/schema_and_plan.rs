@@ -1799,7 +1799,19 @@ fn plan_gives_each_staged_line_its_own_run_id() {
             a[i + 1].clone()
         })
         .collect();
-    assert_eq!(ids, ["<run-id>-Foo-1.0", "<run-id>-Foo-1.0.2"]);
+    let id = |s: &str| {
+        use sha2::{Digest, Sha256};
+        let d = Sha256::digest(format!("<run-id>-{s}").as_bytes());
+        format!(
+            "ebp-{}",
+            d.iter()
+                .take(8)
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        )
+    };
+    assert_eq!(ids, [id("Foo-1.0"), id("Foo-1.0.2")]);
+    assert!(ids.iter().all(|i| i.len() == 20), "{ids:?}");
 }
 
 #[test]
@@ -2418,6 +2430,49 @@ fn a_build_wrapper_runs_one_line_and_not_the_others() {
         "{e:?}"
     );
     assert!(e.iter().any(|e| e.contains("names no command")), "{e:?}");
+}
+
+#[test]
+fn a_force_left_in_the_list_is_refused_but_run_force_is_not() {
+    let site = format!(
+        "{MINIMAL}\n[list]\nallowed_options = [\"--rebuild\", \"-f\"]\nrefuse_written = [\"-f\"]\n"
+    );
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("site.toml");
+    std::fs::write(&path, &site).unwrap();
+    let plan = |text: &str, extra: &[&str]| {
+        let list = d.path().join("l.txt");
+        std::fs::write(&list, text).unwrap();
+        bin()
+            .args([
+                "plan",
+                "--target",
+                "other",
+                "--build-type",
+                "production",
+                "--list",
+            ])
+            .arg(&list)
+            .arg("--site")
+            .arg(&path)
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let o = plan("Foo-1.0.eb -f\n", &[]);
+    let err = String::from_utf8(o.stderr).unwrap();
+    assert_eq!(o.status.code(), Some(78), "{err}");
+    assert!(
+        err.contains("build list line `Foo-1.0.eb -f`: `-f` is written in the list"),
+        "{err}"
+    );
+    let o = plan("Foo-1.0.eb\n", &["--force", "Foo-1.0.eb"]);
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
 }
 
 #[test]

@@ -351,7 +351,8 @@ If the plan file cannot be written, =run= exits 1 before starting a phase comman
 When both output files are requested, =run= attempts =--result= first and =--metrics-file= second even if the first write fails, then reports every output failure and exits 1.
 If =--metrics-file= resolves to the same file as either JSON option, =run= exits 2 before it starts work or changes any of those files.
 =--result= may name the same file as =--resume-result=: the complete prior result is read before the completed run atomically replaces it.
-A line that =eb-staged-rebuild= builds passes =RUN_ID-STEM= as its run id, where =STEM= is the easyconfig file name without =.eb=, with =.2=, =.3= and so on added when the list repeats the line.
+A line that =eb-staged-rebuild= builds passes =ebp-= and the first 16 hexadecimal digits of the SHA-256 of =RUN_ID-STEM= as its run id, where =STEM= is the easyconfig file name without =.eb=, with =.2=, =.3= and so on added when the list repeats the line.
+eb-staged-rebuild names the line's generation directory after it, and EasyBuild names an install's lock after the whole install path in one file name, so the id has a fixed length; the build command's note names the =RUN_ID-STEM= it stands for.
 When the OOM count is greater than zero, the preflight is refused, every planned package is recorded as skipped, and the run exits 78.
 The command reads only the =oom=N= summary line from eb-stack; eb-pipeline does not estimate memory itself.
 

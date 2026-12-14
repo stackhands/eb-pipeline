@@ -887,6 +887,15 @@ fn validate_list_policy(site: &Site, e: &mut Vec<String>) {
             }
         }
     }
+    for o in &policy.refuse_written {
+        let long = o.starts_with("--") && o.len() > 2;
+        let short = !o.starts_with("--") && o.starts_with('-') && o.chars().count() == 2;
+        if !(long || short) || o.contains(['=', ' ', '\t']) {
+            e.push(format!(
+                "list.refuse_written: `{o}` is not an option name with its leading dashes and without a value, such as `--force` or `-f`"
+            ));
+        }
+    }
     for tree in policy.easyconfig_trees.iter().flatten() {
         let path = Path::new(tree);
         if !path.is_absolute()

@@ -1654,12 +1654,23 @@ fn each_staged_line_passes_its_own_run_id() {
     let o = go(&env, list, &[]);
     assert_eq!(o.code, 0, "{}", o.stderr);
     assert_eq!(o.result.unwrap()["counts"]["success"], 3);
+    let id = |s: &str| {
+        use sha2::{Digest, Sha256};
+        let d = Sha256::digest(format!("r1-{s}").as_bytes());
+        format!(
+            "ebp-{}",
+            d.iter()
+                .take(8)
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        )
+    };
     assert_eq!(
         calls(&env, "staged.runs"),
         [
-            "r1-Foo-1.0-foss-2025a",
-            "r1-Bar-2.0-foss-2025a",
-            "r1-Foo-1.0-foss-2025a.2"
+            id("Foo-1.0-foss-2025a"),
+            id("Bar-2.0-foss-2025a"),
+            id("Foo-1.0-foss-2025a.2")
         ]
     );
     assert!(calls(&env, "eb.calls").is_empty());

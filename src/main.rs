@@ -1597,6 +1597,13 @@ fn cmd_plan_or_run(c: &Common, m: Mode) -> Result<i32, Fail> {
         })?;
         (name.to_string(), lines)
     };
+    if let Some(policy) = &s.list {
+        for l in &lines {
+            if let Some(why) = eb_pipeline::plan::written_refusal(policy, l) {
+                return Err(Fail::new(exit::REFUSED, why));
+            }
+        }
+    }
     let (lines, forced) = force_lines(lines, &c.force)?;
     refuse_strays(&s, &c.build_type, &lines)?;
     // Only a run fetches: plan shows a pinned line as it stands.

@@ -1,0 +1,1 @@
+A staged line passes eb-staged-rebuild a run id of fixed length, `ebp-` and 16 hexadecimal digits of the SHA-256 of `RUN_ID-STEM`. eb-staged-rebuild names the generation directory after it, and EasyBuild names an install lock after the whole install path in one file name, which `RUN_ID-STEM` pushed past 255 bytes under an EESSI accelerator tree.

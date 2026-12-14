@@ -304,6 +304,7 @@ Absent, or without a key, nothing is limited.
 | Key                | Type            | Default | Meaning |
 |--------------------+-----------------+---------+---------|
 | =allowed_options=  | array of string | none    | The options a line may carry, each with its leading dashes, such as =["--rebuild", "-f", "--force"]=. An empty array allows none. Absent, a line may carry any. |
+| =refuse_written=   | array of string | =[]=    | Options a line may not carry as written in the list, though =allowed_options= lists them for what the pipeline adds. |
 | =easyconfig_trees= | array of string | none    | The absolute directories an easyconfig given as a path must be under. A file name without a directory is always accepted. An empty array accepts file names only. Absent, any path is accepted. |
 | =require_module=   | boolean         | =false= | =true= counts a line whose command exited 0 as built only when its module file is there afterwards. |
 
@@ -329,6 +330,10 @@ With =allowed_options=:
 - =--=, and a line whose first word begins with =-=, are refused.
 - Listing a name allows every value of it: with =--robot= listed, a line can give any directory.
 - An easystack entry is checked as the line it becomes: =rebuild: true= is =--rebuild=, =rebuild: false= is =--disable-rebuild=, and =from-pr: 123= is =--from-pr=123=.
+
+With =refuse_written = ["-f", "--force"]=, a forced build comes only from =run --force NAME.eb=, which adds =-f= to the lines it names for that run: =plan= and =run= refuse, with exit 78, a line of the list as written that carries one of the names, before =--force= adds anything.
+=allowed_options= still lists =-f=, for the lines =--force= changes.
+Names match as in =allowed_options=, and =check= refuses one that is not an option name.
 
 With =easyconfig_trees=, a path is accepted when it is absolute, has no =..=, and begins with one of the directories.
 The text is compared: a symbolic link under a tree is not resolved.
@@ -625,7 +630,7 @@ Otherwise the line builds with =eb=; on a target that takes staged rebuilds, a l
 | =prepare=       | string  | none         | A program, passed as =eb-staged-rebuild run --prepare=.                                                                                                                                                                                                          |
 | =ledger_config= | string  | none         | A file in JSON, passed as =eb-staged-rebuild run --ledger-config=, for a target that sets no =ledger_config=.                                                                                                                                                    |
 
-A staged line starts =eb-staged-rebuild run --software SOFTWARE_ROOT --modules MODULES_ROOT --backend BACKEND --run-id RUN_ID-STEM --lock-timeout SECONDS=, with the other keys of the table that are set, then =--=, the easyconfig and the options of the line.
+A staged line starts =eb-staged-rebuild run --software SOFTWARE_ROOT --modules MODULES_ROOT --backend BACKEND --run-id ebp-HASH --lock-timeout SECONDS=, where =HASH= is the first 16 hexadecimal digits of the SHA-256 of =RUN_ID-STEM=, with the other keys of the table that are set, then =--=, the easyconfig and the options of the line.
 =STEM= is the easyconfig file name without =.eb=, with =.2=, =.3= and so on added when the list repeats a line, since eb-staged-rebuild refuses a run id it has seen.
 A line whose wait for a lock runs out is =refused=; its note and its =ERROR= line name the lock that another eb-staged-rebuild holds and, when it is the state root's, say that =lock_timeout= ran out.
 

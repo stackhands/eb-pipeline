@@ -244,6 +244,28 @@ pub fn line_refusal(policy: &ListPolicy, line: &ListLine) -> Option<String> {
     None
 }
 
+/// Why `line`, as the build list has it, is refused by
+/// `list.refuse_written`, or None. Run it on the list as read, before
+/// `run --force` adds its `-f`.
+pub fn written_refusal(policy: &ListPolicy, line: &ListLine) -> Option<String> {
+    let name = line.args.iter().find_map(|word| {
+        let name = if word.starts_with("--") {
+            word.split_once('=').map_or(word.as_str(), |(name, _)| name)
+        } else {
+            word.as_str()
+        };
+        policy
+            .refuse_written
+            .iter()
+            .any(|r| r == name)
+            .then_some(name)
+    })?;
+    Some(format!(
+        "build list line `{}`: `{name}` is written in the list, which list.refuse_written refuses; `run --force` forces a line for one run, so take the flag out of the list",
+        line.raw
+    ))
+}
+
 /// Whether `easyconfig` is a file name without a directory, or an absolute
 /// path without `..` under one of `trees`, by its text.
 fn easyconfig_in_trees(trees: &[String], easyconfig: &str) -> bool {
@@ -1221,10 +1243,18 @@ impl<'a> Planner<'a> {
         PathBuf::from(format!("{}/{stem}.rebuild-mode", self.scope.log_dir()))
     }
 
-    /// eb-staged-rebuild run id of one line. That tool refuses a run id it
-    /// has seen before, so each line gets its own: `<run-id>-<stem>`.
+    /// eb-staged-rebuild run id of one line: `ebp-` and the first 16
+    /// hexadecimal digits of the SHA-256 of `<run-id>-<stem>`. That tool
+    /// refuses a run id it has seen before, so each line gets its own, and
+    /// names the line's generation directory after it. EasyBuild names an
+    /// install's lock after the whole install path, `/` turned into `_`, in
+    /// one file name, so `<run-id>-<stem>` itself, which repeats the package
+    /// name of the install path, ran past 255 bytes under a deep tree.
     pub fn staged_run_id(&self, stem: &str) -> String {
-        format!("{}-{stem}", self.scope.run_id)
+        use sha2::{Digest, Sha256};
+        let d = Sha256::digest(format!("{}-{stem}", self.scope.run_id).as_bytes());
+        let hex: String = d.iter().take(8).map(|b| format!("{b:02x}")).collect();
+        format!("ebp-{hex}")
     }
 
     /// `<state root>/.lock`, the lock a staged line waits
@@ -1326,11 +1356,13 @@ impl<'a> Planner<'a> {
                 staged.push(c);
             }
             staged.push("--".into());
-            note = Some(
+            note = Some(format!(
                 "a staged rebuild when the build node has the module file, else plain eb; \
-                 a staged rebuild's exit 2 is a refusal, 75 is pending"
-                    .to_string(),
-            );
+                 a staged rebuild's exit 2 is a refusal, 75 is pending; \
+                 eb-staged-rebuild run id {} is {}-{stem}",
+                self.staged_run_id(stem),
+                self.scope.run_id
+            ));
         }
         let mut options = run.args.clone();
         if self.site().logs_on().is_some_and(|l| l.keep_failed) {
@@ -2466,7 +2498,7 @@ mod read_tests {
 
 #[cfg(test)]
 mod list_policy_tests {
-    use super::{build_plan, line_refusal, Planner};
+    use super::{build_plan, line_refusal, written_refusal, Planner};
     use crate::resolve::{Role, Scope};
     use crate::schema::ListPolicy;
     use crate::site;
@@ -2476,8 +2508,38 @@ mod list_policy_tests {
         let owned = |v: &[&str]| v.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
         ListPolicy {
             allowed_options: options.map(owned),
+            refuse_written: Vec::new(),
             easyconfig_trees: trees.map(owned),
             require_module: false,
+        }
+    }
+
+    #[test]
+    fn a_force_written_in_the_list_is_refused() {
+        let mut p = policy(REBUILD, None);
+        assert_eq!(written_refusal(&p, &line("Foo-1.0.eb -f")), None);
+        p.refuse_written = vec!["-f".into(), "--force".into()];
+        for (text, name) in [
+            ("Foo-1.0.eb -f", "-f"),
+            ("Foo-1.0.eb --rebuild --force", "--force"),
+            ("Foo-1.0.eb --force=1", "--force"),
+        ] {
+            let why = written_refusal(&p, &line(text)).expect(text);
+            assert!(
+                why.contains(&format!("`{name}` is written in the list")),
+                "{why}"
+            );
+            assert!(
+                why.starts_with(&format!("build list line `{text}`")),
+                "{why}"
+            );
+        }
+        for text in [
+            "Foo-1.0.eb --rebuild",
+            "Foo-f-1.0.eb",
+            "Foo-1.0.eb --forced",
+        ] {
+            assert_eq!(written_refusal(&p, &line(text)), None, "{text}");
         }
     }
 

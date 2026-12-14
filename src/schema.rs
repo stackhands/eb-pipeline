@@ -364,6 +364,9 @@ doc_struct! {
     ListPolicy {
         allowed_options: Option<Vec<String>> => ("array of string", "none", false,
             "The options a build list line, or the `options` of an easystack entry, may carry, each with its leading dashes: `[\"--rebuild\", \"-f\", \"--force\"]`. A word matches as `NAME` or `NAME=VALUE` with exactly a listed `NAME`; an abbreviation that EasyBuild would complete is a different name. A line with any other option, with `--`, or with a second word that is not an option, is refused with exit 78 before any command starts, so a value is written `NAME=VALUE`. An empty array allows no option. The options that the pipeline adds, a `targets.select` option that `strip` removes, and `sources.extra_args` are not checked. Absent, every word of a line reaches `eb`."),
+        #[serde(default)]
+        refuse_written: Vec<String> => ("array of string", "[]", false,
+            "Options a line may not carry as it is written in the build list, though `allowed_options` lists them for what the pipeline adds: with `[\"-f\", \"--force\"]` a forced build comes only from `run --force`, which adds `-f` to the lines it names for one run, never from a flag left in the list. `plan` and `run` refuse a line written with one with exit 78 before any command starts. Names match as in `allowed_options`."),
         easyconfig_trees: Option<Vec<String>> => ("array of string", "none", false,
             "When set, the easyconfig of a line is a file name without a directory, which EasyBuild finds on its robot path, or an absolute path without `..` under one of these absolute directories, compared as text. Any other is refused with exit 78 before any command starts. An empty array allows file names only. Absent, any path is accepted."),
         #[serde(default)]
