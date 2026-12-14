@@ -537,11 +537,39 @@ fn load_valid(path: &Path, lists_dir: Option<&Path>) -> Result<schema::Site, Fai
 }
 
 /// The site file as the commands of a run get it in `EB_PIPELINE_SITE`:
-/// absolute, so that it names the same file from any directory.
+/// its physical path, so that it names the same file from any directory and
+/// from any node. A path through a link that resolves per node, such as a
+/// node-local scratch link, would name another file, or none, on the node a
+/// phase runs on. A file that cannot be resolved keeps its absolute path.
 fn site_file(path: &Path) -> Option<String> {
-    std::path::absolute(path)
+    std::fs::canonicalize(path)
+        .or_else(|_| std::path::absolute(path))
         .ok()
         .and_then(|p| p.to_str().map(str::to_string))
+}
+
+/// `filesystems.log_root` by its physical path, when it exists. The run
+/// writes into the log directory where it runs and hands paths in it (the
+/// selected list, the shard plans) to phases on other nodes, which resolve a
+/// link in the root on their own: a root under a node-local link names
+/// another tree there. A root that does not exist yet is left as written.
+fn physical_log_root(s: &mut schema::Site) {
+    let written = s.filesystems.log_root.clone();
+    let Ok(physical) = std::fs::canonicalize(&written) else {
+        return;
+    };
+    let Some(physical) = physical.to_str() else {
+        return;
+    };
+    if physical != written.trim_end_matches('/') {
+        log(
+            "INFO",
+            "site",
+            &s.site.name,
+            &format!("filesystems.log_root {written} is {physical} on this host"),
+        );
+        s.filesystems.log_root = physical.to_string();
+    }
 }
 
 struct OptInChecks<'a> {
@@ -1065,7 +1093,7 @@ fn cmd_plan_or_run(c: &Common, m: Mode) -> Result<i32, Fail> {
             "--log-stamp `{stamp}` is not a UTC time as YYYYMMDD_HHMMSS"
         )));
     }
-    let (s, errs) = {
+    let (mut s, errs) = {
         let s = site::load(&c.site)?;
         let e = site::validate(&s, None);
         (s, e)
@@ -1086,6 +1114,7 @@ fn cmd_plan_or_run(c: &Common, m: Mode) -> Result<i32, Fail> {
             format!("{} problem(s) in the site file", errs.len()),
         ));
     }
+    physical_log_root(&mut s);
     let target = s.target(&c.target)?;
     let sources = s.sources_on();
     if c.offline_bundle.is_some() {
