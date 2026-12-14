@@ -459,7 +459,7 @@ The route receipt is the value of the target's =receipt_digest_env= when that va
 A prefetch command gets the options of its line, except those that start with =--rebuild=.
 A line whose prefetch fails is =failed= and is not built.
 A signal during prefetch records the active line as =failed= in =sources= and every other unbuilt line as =skipped= before the run exits 130 or 143.
-=--fetch= takes no account of installed modules, so =--robot= fetches the sources of every dependency, those EESSI provides included.
+=--fetch= takes no account of installed modules, so =run= first probes each line with =eb LINE --robot --missing-modules= (=LINE.probe.log=) and fetches only the easyconfigs it names, with the robot off; a line whose closure is installed fetches nothing. A line with =--rebuild=, =--force= or =-f= also fetches its own easyconfig. =--offline-bundle= fetches the whole closure, those modules EESSI provides included, and so does =plan='s listing of the prefetch commands.
 With =--disable-robot= in =extra_args=, a line fetches its own sources only: the prefetch command has no =--robot=, the line's =--robot= is dropped, and the paths of the line's =--robot=PATH= go first in =--robot-paths=, so that its easyconfig is still found.
 
 =--offline-bundle DIR= needs this phase, at least one =filesystems.source_paths=

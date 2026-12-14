@@ -302,6 +302,39 @@ pub fn without_robot<'a>(args: impl Iterator<Item = &'a String>) -> Vec<String> 
     out
 }
 
+/// The easyconfigs `eb --missing-modules` lists, in its order: the file
+/// name in parentheses at the end of each `* MODULE (FILE.eb)` line.
+pub fn missing_recipes(output: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in output.lines() {
+        let Some(rest) = line.trim().strip_prefix("* ") else {
+            continue;
+        };
+        let Some(inner) = rest.strip_suffix(')') else {
+            continue;
+        };
+        let Some(open) = inner.rfind('(') else {
+            continue;
+        };
+        let file = &inner[open + 1..];
+        if file.ends_with(".eb")
+            && !file.contains(char::is_whitespace)
+            && !out.iter().any(|f| f == file)
+        {
+            out.push(file.to_string());
+        }
+    }
+    out
+}
+
+/// Whether a line rebuilds what is installed: `--rebuild`, `--force` or
+/// `-f`. Its own easyconfig is fetched even when its module is there.
+pub fn line_forces(line: &ListLine) -> bool {
+    line.args
+        .iter()
+        .any(|a| a.starts_with("--rebuild") || a == "--force" || a == "-f")
+}
+
 /// A scheduler job id: digits only, positive, no leading zero.
 pub fn valid_job_id(s: &str) -> bool {
     !s.is_empty() && !s.starts_with('0') && s.chars().all(|c| c.is_ascii_digit())
@@ -741,30 +774,113 @@ impl<'a> Planner<'a> {
     /// `unit_role`; the fetch of a CPU-role unit goes through its route.
     pub fn prefetch_cmd(&self, line: &ListLine, name: &str, unit_role: Role) -> Result<Cmd, Fail> {
         self.check_line(line)?;
-        let extra = self
-            .site()
+        let mut options = vec!["--fetch".into()];
+        options.extend(self.robot_options(line));
+        options.extend(self.source_extra_args());
+        self.source_step(
+            line,
+            format!("fetch:{name}"),
+            unit_role,
+            std::slice::from_ref(&line.easyconfig),
+            options,
+        )
+    }
+
+    /// `eb LINE --robot --missing-modules` with the options of the
+    /// prefetch: the modules of the line's closure that are not installed,
+    /// which `run` fetches. `--fetch` takes no account of installed modules,
+    /// and a fetch with `--robot` downloads the sources of every dependency,
+    /// installed ones included.
+    pub fn probe_cmd(&self, line: &ListLine, name: &str, unit_role: Role) -> Result<Cmd, Fail> {
+        self.check_line(line)?;
+        let mut options = self.robot_options(line);
+        options.extend(self.source_extra_args());
+        options.push("--missing-modules".into());
+        self.source_step(
+            line,
+            format!("probe:{name}"),
+            unit_role,
+            std::slice::from_ref(&line.easyconfig),
+            options,
+        )
+    }
+
+    /// `eb RECIPES --fetch` with the line's options and the robot off, so
+    /// that only `recipes`, the missing modules `probe_cmd` named, are
+    /// fetched. The line's `--robot` paths stay on the search path.
+    pub fn fetch_missing_cmd(
+        &self,
+        line: &ListLine,
+        name: &str,
+        unit_role: Role,
+        recipes: &[String],
+    ) -> Result<Cmd, Fail> {
+        self.check_line(line)?;
+        let args = line
+            .args
+            .iter()
+            .filter(|x| !x.starts_with("--rebuild") && *x != "-r");
+        let mut options = vec!["--fetch".into()];
+        options.extend(without_robot(args));
+        options.extend(
+            self.source_extra_args()
+                .into_iter()
+                .filter(|x| x != "--disable-robot"),
+        );
+        self.source_step(line, format!("fetch:{name}"), unit_role, recipes, options)
+    }
+
+    /// The line's options for a sources step, with `--robot` unless
+    /// `sources.extra_args` has `--disable-robot`.
+    fn robot_options(&self, line: &ListLine) -> Vec<String> {
+        let args = line.args.iter().filter(|x| !x.starts_with("--rebuild"));
+        if self
+            .source_extra_args()
+            .iter()
+            .any(|x| x == "--disable-robot")
+        {
+            without_robot(args)
+        } else {
+            let mut options = vec!["--robot".to_string()];
+            options.extend(args.cloned());
+            options
+        }
+    }
+
+    fn source_extra_args(&self) -> Vec<String> {
+        self.site()
             .sources_on()
             .map(|s| s.extra_args.clone())
-            .unwrap_or_default();
+            .unwrap_or_default()
+    }
+
+    /// The `eb` command of a sources step of `line`: `recipes` with `options`
+    /// and the site's hooks, launched with `sources.alloc` or the short role.
+    fn source_step(
+        &self,
+        line: &ListLine,
+        name: String,
+        unit_role: Role,
+        recipes: &[String],
+        options: Vec<String>,
+    ) -> Result<Cmd, Fail> {
         let alloc = self.site().sources_on().and_then(|s| s.alloc.clone());
-        let args = line.args.iter().filter(|x| !x.starts_with("--rebuild"));
-        let mut options = vec!["--fetch".into()];
-        if extra.iter().any(|x| x == "--disable-robot") {
-            options.extend(without_robot(args));
-        } else {
-            options.push("--robot".into());
-            options.extend(args.cloned());
-        }
-        options.extend(extra);
         let mut env = self.scope.line_env(&line.easyconfig);
         let options = self.with_hooks_chain(options, &mut env);
         let mut a = vec!["eb".to_string()];
-        push_eb_line(&mut a, &line.easyconfig, options);
+        if recipes.iter().any(|r| r.starts_with('-')) {
+            a.extend(options);
+            a.push("--".into());
+            a.extend(recipes.iter().cloned());
+        } else {
+            a.extend(recipes.iter().cloned());
+            a.extend(options);
+        }
         env.extend(self.scope.fetch_env());
         env.extend(self.scope.hardware_env(unit_role));
         env.extend(self.route_env(unit_role, "sources"));
         Ok(Cmd {
-            name: format!("fetch:{name}"),
+            name,
             argv: self.wrapped_routed_with(
                 Role::Short,
                 "sources",

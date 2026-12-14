@@ -88,6 +88,19 @@ exit 64
 
 const EB: &str = r#"#!/bin/sh
 D="${STUB_DIR:?}"
+# A probe, `--missing-modules`: every easyconfig on the command line is
+# missing, or those of STUB_EB_MISSING, comma-separated, `none` for none.
+case " $* " in *" --missing-modules "*)
+  echo "$*" >> "$D/eb.probes"
+  if [ -n "${STUB_EB_MISSING:-}" ]; then
+    list=$(echo "$STUB_EB_MISSING" | tr , ' '); [ "$list" = none ] && list=
+  else
+    list=; for a in "$@"; do case "$a" in *.eb) list="$list $a";; esac; done
+  fi
+  echo "== found missing modules"
+  for f in $list; do echo " * ${f%.eb} ($f)"; done
+  exit 0;;
+esac
 ec="$1"; stem="${ec%.eb}"
 echo "$*" >> "$D/eb.calls"
 case " $* " in *" --fetch "*) kind=fetch;; *) kind=build;; esac
@@ -474,6 +487,58 @@ fn staging_entries(env: &Env) -> Vec<String> {
 }
 
 #[test]
+fn a_fetch_downloads_only_the_modules_the_probe_finds_missing() {
+    // `eb --fetch --robot` takes no account of installed modules: it
+    // downloaded the sources of every dependency, installed ones included,
+    // and stopped at the EULA of a CUDA that was already there.
+    let env = setup_sources();
+    let o = go(
+        &env,
+        "Foo-1.0-foss-2025a.eb --accept-eula-for=X\n",
+        &[("STUB_EB_MISSING", "Dep-3.0.eb")],
+    );
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    let probes = calls(&env, "eb.probes");
+    assert_eq!(
+        probes,
+        ["Foo-1.0-foss-2025a.eb --robot --accept-eula-for=X --missing-modules"],
+        "{probes:?}"
+    );
+    let fetches: Vec<String> = calls(&env, "eb.calls")
+        .into_iter()
+        .filter(|c| c.contains(" --fetch"))
+        .collect();
+    assert_eq!(
+        fetches,
+        ["Dep-3.0.eb --fetch --accept-eula-for=X"],
+        "{fetches:?}"
+    );
+}
+
+#[test]
+fn a_line_whose_closure_is_installed_fetches_nothing_unless_it_rebuilds() {
+    let env = setup_sources();
+    let o = go(
+        &env,
+        "Foo-1.0-foss-2025a.eb\nBar-2.0-foss-2025a.eb --rebuild\n",
+        &[("STUB_EB_MISSING", "none")],
+    );
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    assert!(
+        o.stderr.contains(
+            "Foo-1.0-foss-2025a: every module of its closure is installed; nothing to fetch"
+        ),
+        "{}",
+        o.stderr
+    );
+    let fetches: Vec<String> = calls(&env, "eb.calls")
+        .into_iter()
+        .filter(|c| c.contains(" --fetch"))
+        .collect();
+    assert_eq!(fetches, ["Bar-2.0-foss-2025a.eb --fetch"], "{fetches:?}");
+}
+
+#[test]
 fn a_fetch_downloads_into_staging_and_only_a_fetch_that_succeeds_moves_its_files() {
     // EasyBuild writes a download into the final name under the first source
     // path, so a fetch killed or failed there left a part of the file that
@@ -849,6 +914,7 @@ do
     case "$arg" in
       --) separator=1;;
       --robot=*) robot=${arg#--robot=};;
+      --robot-paths=*) robot=${arg#--robot-paths=}; robot=${robot%%:*};;
     esac
   fi
 done
@@ -856,6 +922,7 @@ done
 [ -n "$robot" ] && [ -f "$robot/$operand" ] || exit 93
 [ ! -e "$operand" ] || exit 94
 printf '%s\n' "$*" >> "$D/eb.calls"
+case " $* " in *" --missing-modules "*) echo " * Robot/1.0 ($operand)";; esac
 "#,
     );
     let easystack = format!(
@@ -873,19 +940,23 @@ printf '%s\n' "$*" >> "$D/eb.calls"
     let output = child.wait_with_output().unwrap();
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     let called = calls(&env, "eb.calls");
-    assert_eq!(called.len(), 2, "{called:?}");
+    assert_eq!(called.len(), 3, "{called:?}");
     assert_eq!(
         called[0],
         format!(
-            "--fetch --robot --robot={} -- -Robot-1.0.eb",
+            "--robot --robot={} --missing-modules -- -Robot-1.0.eb",
             root.display()
         )
     );
+    assert_eq!(
+        called[1],
+        format!("--fetch --robot-paths={}: -- -Robot-1.0.eb", root.display())
+    );
     assert!(
-        called[1].starts_with(&format!("--robot={} --tmp-logdir=", root.display())),
+        called[2].starts_with(&format!("--robot={} --tmp-logdir=", root.display())),
         "{called:?}"
     );
-    assert!(called[1].ends_with(" -- -Robot-1.0.eb"), "{called:?}");
+    assert!(called[2].ends_with(" -- -Robot-1.0.eb"), "{called:?}");
 
     let result: Value =
         serde_json::from_slice(&std::fs::read(env.dir.path().join("result.json")).unwrap())
@@ -3203,12 +3274,17 @@ fn route_phases_add_the_sources_phase() {
     );
     assert_eq!(o.code, 0, "{}", o.stderr);
     let rc = calls(&env, "route.calls");
-    assert_eq!(rc.len(), 2, "{rc:?}");
+    assert_eq!(rc.len(), 3, "{rc:?}");
     assert!(
-        rc[0].contains("--tag cpu-sources -- eb Pre-1.0-foss-2025a.eb --fetch"),
+        rc[0].contains("--tag cpu-sources -- eb Pre-1.0-foss-2025a.eb --robot")
+            && rc[0].ends_with("--missing-modules"),
         "{rc:?}"
     );
-    assert!(rc[1].contains("--tag cpu-build"), "{rc:?}");
+    assert!(
+        rc[1].contains("--tag cpu-sources -- eb Pre-1.0-foss-2025a.eb --fetch"),
+        "{rc:?}"
+    );
+    assert!(rc[2].contains("--tag cpu-build"), "{rc:?}");
 }
 
 #[test]

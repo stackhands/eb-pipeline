@@ -1491,32 +1491,80 @@ pub fn run(planner: &Planner, lines: &[ListLine], opts: &Options<'_>) -> RunResu
             if skip.contains(&u.name) && p.offline_bundle.is_none() {
                 continue;
             }
-            for (l, s) in u.lines.iter().zip(ss) {
+            'lines: for (l, s) in u.lines.iter().zip(ss) {
                 make_route_dirs(p, u.role, "sources");
-                let mut cmd = match p.prefetch_cmd(l, s, u.role) {
-                    Ok(c) => c,
-                    Err(f) => {
-                        st.res.message = Some(f.msg);
-                        return finish(st, Some(f.code));
+                // The line's closure is probed first, and only the modules
+                // that are not installed are fetched: `--fetch --robot`
+                // downloads the sources of every dependency, installed ones
+                // included. An offline bundle carries the whole closure.
+                let ex = 'step: {
+                    let made = if p.offline_bundle.is_some() {
+                        p.prefetch_cmd(l, s, u.role)
+                    } else {
+                        let probe = match p.probe_cmd(l, s, u.role) {
+                            Ok(c) => c,
+                            Err(f) => {
+                                st.res.message = Some(f.msg);
+                                return finish(st, Some(f.code));
+                            }
+                        };
+                        let pex = match st.exec(
+                            "sources",
+                            &probe,
+                            &env,
+                            &unset_env,
+                            &log_dir.join(format!("{s}.probe.log")),
+                        ) {
+                            Ok(e) => e,
+                            Err(f) => {
+                                st.res.message = Some(f.msg);
+                                return finish(st, Some(f.code));
+                            }
+                        };
+                        if pex.code != 0 || interrupted().is_some() {
+                            break 'step pex;
+                        }
+                        let output = std::fs::read_to_string(&pex.log).unwrap_or_default();
+                        let mut recipes = crate::plan::missing_recipes(&output);
+                        if crate::plan::line_forces(l) && !recipes.contains(&l.easyconfig) {
+                            recipes.insert(0, l.easyconfig.clone());
+                        }
+                        if recipes.is_empty() {
+                            log(
+                                "INFO",
+                                "sources",
+                                &target,
+                                &format!("{s}: every module of its closure is installed; nothing to fetch"),
+                            );
+                            continue 'lines;
+                        }
+                        p.fetch_missing_cmd(l, s, u.role, &recipes)
+                    };
+                    let mut cmd = match made {
+                        Ok(c) => c,
+                        Err(f) => {
+                            st.res.message = Some(f.msg);
+                            return finish(st, Some(f.code));
+                        }
+                    };
+                    if let Some(sg) = &staging {
+                        let search = sg.search_path(&p.scope.source_paths());
+                        cmd.env
+                            .insert("EASYBUILD_SOURCEPATH".into(), search.clone());
+                        cmd.env.insert("EASYBUILD_SOURCEPATH_DATA".into(), search);
                     }
-                };
-                if let Some(sg) = &staging {
-                    let search = sg.search_path(&p.scope.source_paths());
-                    cmd.env
-                        .insert("EASYBUILD_SOURCEPATH".into(), search.clone());
-                    cmd.env.insert("EASYBUILD_SOURCEPATH_DATA".into(), search);
-                }
-                let ex = match st.exec(
-                    "sources",
-                    &cmd,
-                    &env,
-                    &unset_env,
-                    &log_dir.join(format!("{s}.fetch.log")),
-                ) {
-                    Ok(e) => e,
-                    Err(f) => {
-                        st.res.message = Some(f.msg);
-                        return finish(st, Some(f.code));
+                    match st.exec(
+                        "sources",
+                        &cmd,
+                        &env,
+                        &unset_env,
+                        &log_dir.join(format!("{s}.fetch.log")),
+                    ) {
+                        Ok(e) => e,
+                        Err(f) => {
+                            st.res.message = Some(f.msg);
+                            return finish(st, Some(f.code));
+                        }
                     }
                 };
                 if let Some(c) = stop_if_signalled(&mut st, "sources") {
