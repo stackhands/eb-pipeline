@@ -1196,7 +1196,13 @@ fn cpu_prerequisites_without_cpu_args_launch_with_the_build_args() {
             .arg(&s)
             .arg("--list")
             .arg(&l)
-            .args(["--target", "cpu", "--build-type", "production", "--shard-plan"])
+            .args([
+                "--target",
+                "cpu",
+                "--build-type",
+                "production",
+                "--shard-plan",
+            ])
             .arg(&sp)
             .output()
             .unwrap();
