@@ -971,6 +971,7 @@ pub fn run(planner: &Planner, lines: &[ListLine], opts: &Options<'_>) -> RunResu
                     role: Role::Build,
                     lines: kept,
                     footprint: None,
+                    exec_lines: None,
                 }],
                 Err(f) => {
                     st.res.message = Some(f.msg);
@@ -1174,6 +1175,7 @@ pub fn run(planner: &Planner, lines: &[ListLine], opts: &Options<'_>) -> RunResu
             role: Role::Build,
             lines: kept,
             footprint: None,
+            exec_lines: None,
         }]
     };
     if let Some(sh) = site
@@ -1850,7 +1852,7 @@ pub fn run(planner: &Planner, lines: &[ListLine], opts: &Options<'_>) -> RunResu
             if dispatched {
                 let _ = std::fs::remove_file(&mode_file);
             }
-            let cmd = match p.build_cmd(u.role, l, s) {
+            let cmd = match p.build_cmd(u.role, l, u.exec_line(li), s) {
                 Ok(c) => c,
                 Err(f) => {
                     st.res.message = Some(f.msg);

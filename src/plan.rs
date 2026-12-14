@@ -124,6 +124,19 @@ pub struct Unit {
     pub lines: Vec<ListLine>,
     /// Inode footprint from the shard plan.
     pub footprint: Option<u64>,
+    /// The lines `eb` runs, one for each of `lines`, when `stack shard
+    /// --materialize` wrote the unit's `.local.list`: a `--from-commit` line
+    /// there names the commit's easyconfig in the shard directory and spells
+    /// out `--robot-paths`, so the build needs no download. `lines` stays the
+    /// line's identity, for logs, selection and resume.
+    pub exec_lines: Option<Vec<ListLine>>,
+}
+
+impl Unit {
+    /// The line `eb` runs for `lines[i]`.
+    pub fn exec_line(&self, i: usize) -> &ListLine {
+        self.exec_lines.as_ref().map_or(&self.lines[i], |e| &e[i])
+    }
 }
 
 /// Builds the commands of one target's run of a build list.
@@ -1162,7 +1175,15 @@ impl<'a> Planner<'a> {
     /// The command that builds `line`, logged as `stem`, with the launch
     /// arguments of `role`: `eb`, or `eb-staged-rebuild run` for a staged
     /// rebuild.
-    pub fn build_cmd(&self, role: Role, line: &ListLine, stem: &str) -> Result<Cmd, Fail> {
+    /// The build command of `line`, logged as `stem`; `eb` gets `run`, the
+    /// unit's execution line for it ([`Unit::exec_line`]).
+    pub fn build_cmd(
+        &self,
+        role: Role,
+        line: &ListLine,
+        run: &ListLine,
+        stem: &str,
+    ) -> Result<Cmd, Fail> {
         self.check_line(line)?;
         let mut staged: Vec<String> = Vec::new();
         let mut note = self.in_place_reason(line);
@@ -1205,7 +1226,7 @@ impl<'a> Planner<'a> {
                     .to_string(),
             );
         }
-        let mut options = line.args.clone();
+        let mut options = run.args.clone();
         if self.site().logs_on().is_some_and(|l| l.keep_failed) {
             options.push(format!("--tmp-logdir={}", self.tmp_logdir(stem)));
         }
@@ -1214,7 +1235,7 @@ impl<'a> Planner<'a> {
         let wrapper = self.site().build_wrapper(&line.easyconfig);
         let mut inner: Vec<String> = wrapper.map(<[String]>::to_vec).unwrap_or_default();
         inner.push("eb".into());
-        push_eb_line(&mut inner, &line.easyconfig, options.clone());
+        push_eb_line(&mut inner, &run.easyconfig, options.clone());
         if !staged.is_empty() {
             if wrapper.is_some() {
                 return Err(Fail::new(
@@ -1225,7 +1246,7 @@ impl<'a> Planner<'a> {
                     ),
                 ));
             }
-            push_eb_line(&mut staged, &line.easyconfig, options);
+            push_eb_line(&mut staged, &run.easyconfig, options);
             let plain = std::mem::take(&mut inner);
             // On the node that builds the line: a staged rebuild when the
             // module file is there, with the physical roots there, else plain
@@ -1738,6 +1759,7 @@ pub fn build_plan(
             role: Role::Build,
             lines: kept.clone(),
             footprint: None,
+            exec_lines: None,
         }],
     };
     let mut seq = StemSeq::default();
@@ -1791,8 +1813,8 @@ pub fn build_plan(
 
     let mut cmds = Vec::new();
     for (u, ss) in units.iter().zip(&stems) {
-        for (l, s) in u.lines.iter().zip(ss) {
-            cmds.push(p.build_cmd(u.role, l, s)?);
+        for (i, (l, s)) in u.lines.iter().zip(ss).enumerate() {
+            cmds.push(p.build_cmd(u.role, l, u.exec_line(i), s)?);
             if site.logs_on().is_some_and(|l| l.keep_failed) {
                 cmds.push(p.keep_failed_cmd(s, "<exit-status>")?);
             }
@@ -1915,23 +1937,77 @@ pub fn read_units(dir: &Path) -> Result<Vec<Unit>, Fail> {
             ));
         }
     }
+    // `stack shard --materialize` names the `.local.list` it wrote for
+    // each unit; the build runs those.
+    let local: Option<BTreeSet<&str>> = match &v["materialized"] {
+        serde_json::Value::Null => None,
+        m => Some(
+            m["lists"]
+                .as_array()
+                .and_then(|a| a.iter().map(serde_json::Value::as_str).collect())
+                .ok_or_else(|| {
+                    Fail::new(
+                        exit::FAILED,
+                        format!(
+                            "{}: materialized.lists must be an array of file names",
+                            plan_path.display()
+                        ),
+                    )
+                })?,
+        ),
+    };
+    let read = |file: &str| -> Result<Vec<ListLine>, Fail> {
+        let path = shard_list_path(dir, file)?;
+        let list = crate::util::read_text_file(&path)
+            .map_err(|e| Fail::new(exit::FAILED, format!("cannot read {}: {e}", path.display())))?;
+        parse_list(&list)
+    };
     let mut units = Vec::new();
     let mut add = |name: String, role: Role, entry: &serde_json::Value| -> Result<(), Fail> {
         let Some(file) = entry["file"].as_str() else {
             return Ok(());
         };
-        let path = shard_list_path(dir, file)?;
-        let list = crate::util::read_text_file(&path)
-            .map_err(|e| Fail::new(exit::FAILED, format!("cannot read {}: {e}", path.display())))?;
-        let lines = parse_list(&list)?;
+        let lines = read(file)?;
         if lines.is_empty() {
             return Ok(());
         }
+        let exec_lines = match &local {
+            None => None,
+            Some(lists) => {
+                let name = format!("{}.local.list", file.strip_suffix(".list").unwrap_or(file));
+                if !lists.contains(name.as_str()) {
+                    return Err(Fail::new(
+                        exit::FAILED,
+                        format!(
+                            "{}: materialized.lists has no {name} for {file}",
+                            plan_path.display()
+                        ),
+                    ));
+                }
+                let exec = read(&name)?;
+                let same = exec.len() == lines.len()
+                    && exec
+                        .iter()
+                        .zip(&lines)
+                        .all(|(e, l)| stem(&e.easyconfig) == stem(&l.easyconfig));
+                if !same {
+                    return Err(Fail::new(
+                        exit::FAILED,
+                        format!(
+                            "{}: {name} does not have the lines of {file}, one easyconfig for each, in order",
+                            plan_path.display()
+                        ),
+                    ));
+                }
+                Some(exec)
+            }
+        };
         units.push(Unit {
             name,
             role,
             lines,
             footprint: entry["inode_footprint"].as_u64(),
+            exec_lines,
         });
         Ok(())
     };
@@ -2097,6 +2173,60 @@ mod read_tests {
         assert_eq!(units.len(), 1);
         assert_eq!(units[0].lines[0].easyconfig, "Foo-1.0.eb");
         assert_eq!(units[0].footprint, Some(3));
+    }
+
+    #[test]
+    fn a_materialized_shard_plan_runs_the_local_lists() {
+        let root = tempfile::tempdir().unwrap();
+        let d = root.path();
+        std::fs::write(
+            d.join("one.list"),
+            "Foo-1.0.eb --from-commit=abc --rebuild\nBar-2.0.eb\n",
+        )
+        .unwrap();
+        std::fs::write(
+            d.join("one.local.list"),
+            "/s/sources/v1/abc/Foo-1.0.eb --rebuild --robot-paths=/r:/s/sources/v1/abc\nBar-2.0.eb\n",
+        )
+        .unwrap();
+        let plan = |lists: &str| {
+            std::fs::write(
+                d.join("plan.json"),
+                format!(
+                    r#"{{"shards":[{{"name":"one","file":"one.list"}}],"materialized":{{"lists":{lists}}}}}"#
+                ),
+            )
+            .unwrap();
+        };
+        plan(r#"["one.local.list"]"#);
+        let units = read_units(d).unwrap();
+        let u = &units[0];
+        assert_eq!(u.lines[0].easyconfig, "Foo-1.0.eb");
+        assert_eq!(u.lines[0].args, ["--from-commit=abc", "--rebuild"]);
+        assert_eq!(u.exec_line(0).easyconfig, "/s/sources/v1/abc/Foo-1.0.eb");
+        assert_eq!(
+            u.exec_line(0).args,
+            ["--rebuild", "--robot-paths=/r:/s/sources/v1/abc"]
+        );
+        assert_eq!(u.exec_line(1).easyconfig, "Bar-2.0.eb");
+
+        plan("[]");
+        let err = read_units(d).unwrap_err();
+        assert!(err.msg.contains("has no one.local.list"), "{}", err.msg);
+
+        plan(r#"["one.local.list"]"#);
+        std::fs::write(d.join("one.local.list"), "Bar-2.0.eb\nFoo-1.0.eb\n").unwrap();
+        let err = read_units(d).unwrap_err();
+        assert!(err.msg.contains("does not have the lines"), "{}", err.msg);
+
+        // Without `materialized` the verbatim list runs.
+        std::fs::write(
+            d.join("plan.json"),
+            r#"{"shards":[{"name":"one","file":"one.list"}]}"#,
+        )
+        .unwrap();
+        let units = read_units(d).unwrap();
+        assert_eq!(units[0].exec_line(0).easyconfig, "Foo-1.0.eb");
     }
 
     #[test]
@@ -2552,7 +2682,9 @@ keep_failed = true
         let planner = Planner::new(scope, "zen4.list".into());
         let bad = line("Foo-1.0.eb --hooks=x");
         for err in [
-            planner.build_cmd(Role::Build, &bad, "Foo-1.0").unwrap_err(),
+            planner
+                .build_cmd(Role::Build, &bad, &bad, "Foo-1.0")
+                .unwrap_err(),
             planner
                 .prefetch_cmd(&bad, "Foo-1.0", Role::Build)
                 .unwrap_err(),
@@ -2561,7 +2693,12 @@ keep_failed = true
             assert!(err.msg.contains("option `--hooks`"), "{}", err.msg);
         }
         assert!(planner
-            .build_cmd(Role::Build, &line("Foo-1.0.eb"), "Foo-1.0")
+            .build_cmd(
+                Role::Build,
+                &line("Foo-1.0.eb"),
+                &line("Foo-1.0.eb"),
+                "Foo-1.0"
+            )
             .is_ok());
     }
 }
