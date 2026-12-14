@@ -1129,6 +1129,40 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
         if a.enabled && a.default_footprint.is_none() {
             e.push("admission.default_footprint: required when admission is enabled".into());
         }
+        if a.quota_cmd.is_some() {
+            e.push("admission.quota_cmd: removed in 0.11.0; eb-pipeline has no shell command line run: set quota_gpfs and quota_user to read a GPFS quota, or quota_json".into());
+        }
+        if a.live_jobs_cmd.is_some() {
+            e.push("admission.live_jobs_cmd: removed in 0.11.0; eb-pipeline has no shell command line run: set live_jobs_user, and live_jobs_skip for the job names that do not count".into());
+        }
+        if a.quota_gpfs.is_some() && a.quota_json.is_some() {
+            e.push("admission: quota_gpfs and quota_json are two quota sources; set one".into());
+        }
+        if a.quota_gpfs.is_some() != a.quota_user.is_some() {
+            e.push("admission.quota_user: set it with quota_gpfs, and only then".into());
+        }
+        if a.mmlsquota.is_some() && a.quota_gpfs.is_none() {
+            e.push("admission.mmlsquota: only read with quota_gpfs".into());
+        }
+        if a.live_jobs_user.is_none() && (!a.live_jobs_skip.is_empty() || a.squeue.is_some()) {
+            e.push("admission: live_jobs_skip and squeue are only read with live_jobs_user".into());
+        }
+        for (key, v) in [
+            ("quota_gpfs", &a.quota_gpfs),
+            ("quota_user", &a.quota_user),
+            ("live_jobs_user", &a.live_jobs_user),
+        ] {
+            if v.as_deref()
+                .is_some_and(|v| v.is_empty() || v.starts_with('-'))
+            {
+                e.push(format!("admission.{key}: empty, or read as an option"));
+            }
+        }
+        for p in &a.live_jobs_skip {
+            if p.is_empty() {
+                e.push("admission.live_jobs_skip: an empty prefix leaves out every job".into());
+            }
+        }
         for w in &a.anchor {
             if w.trim().is_empty()
                 || w.starts_with("--wrap")

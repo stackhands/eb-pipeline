@@ -1051,8 +1051,6 @@ impl<'a> Planner<'a> {
             Tool::EbStack.bin(self.site()),
             "stack".into(),
             "admit".into(),
-            "--quota-cmd".into(),
-            adm.quota_cmd.clone().unwrap_or_default(),
             "--reservations".into(),
             adm.reservations.clone().unwrap_or_default(),
             "--footprint".into(),
@@ -1074,9 +1072,34 @@ impl<'a> Planner<'a> {
             a.push("--unknown-reserve".into());
             a.push(u.to_string());
         }
-        if let Some(c) = &adm.live_jobs_cmd {
-            a.push("--live-jobs-cmd".into());
-            a.push(c.clone());
+        match (&adm.quota_gpfs, &adm.quota_json) {
+            (Some(fs), _) => {
+                a.push("--quota-gpfs".into());
+                a.push(fs.clone());
+                a.push("--quota-user".into());
+                a.push(adm.quota_user.clone().unwrap_or_default());
+                if let Some(m) = &adm.mmlsquota {
+                    a.push("--mmlsquota".into());
+                    a.push(m.clone());
+                }
+            }
+            (None, Some(j)) => {
+                a.push("--quota-json".into());
+                a.push(j.clone());
+            }
+            (None, None) => {}
+        }
+        if let Some(u) = &adm.live_jobs_user {
+            a.push("--live-jobs-user".into());
+            a.push(u.clone());
+            for p in &adm.live_jobs_skip {
+                a.push("--live-jobs-skip".into());
+                a.push(p.clone());
+            }
+            if let Some(q) = &adm.squeue {
+                a.push("--squeue".into());
+                a.push(q.clone());
+            }
         }
         Ok(Cmd {
             name: format!("admit:{unit}"),
@@ -1829,13 +1852,13 @@ pub fn build_plan(
 
     phases.push(match site.admission_on() {
         None => skip("admission", "not configured"),
-        Some(a) if a.quota_cmd.is_none() || a.reservations.is_none() => {
+        Some(a) if !a.observes_quota() || a.reservations.is_none() => {
             if a.required {
                 PlanPhase {
                     name: "admission".into(),
                     status: "refused".into(),
                     reason: Some(
-                        "admission.required is set but quota_cmd or reservations is missing".into(),
+                        "admission.required is set but the quota source (quota_gpfs or quota_json) or reservations is missing".into(),
                     ),
                     role: None,
                     env: BTreeMap::new(),

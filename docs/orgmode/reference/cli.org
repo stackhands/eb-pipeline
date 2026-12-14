@@ -185,8 +185,8 @@ When =--check-from-commit= runs, =eb-pipeline= forwards =eb-stack='s report and 
 Before that line it writes a =WARN= line for each of these settings:
 
 - =modules.unuse_path= with a first =modules.init= entry that is not an absolute path;
-- =admission.required= without =admission.quota_cmd= and =admission.reservations=, so that =run= refuses with exit 78;
-- =admission.quota_cmd= and =admission.reservations= without =admission.live_jobs_cmd=.
+- =admission.required= without a quota source (=admission.quota_gpfs= or =admission.quota_json=) and =admission.reservations=, so that =run= refuses with exit 78;
+- a quota source and =admission.reservations= without =admission.live_jobs_user=.
 
 Without =--stack-checks=, =check= starts no checks and otherwise behaves as before.
 With it, =check= runs every selected command directly, without =scheduler.launch=:

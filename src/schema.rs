@@ -375,11 +375,26 @@ doc_struct! {
         enabled: bool => ("boolean", "true", false, "Set false to skip the phase."),
         #[serde(default)]
         required: bool => ("boolean", "false", false,
-            "When true, a missing `quota_cmd` or `reservations` refuses the run with exit 78. When false, the phase is skipped as not configured."),
+            "When true, a missing quota source (`quota_gpfs` or `quota_json`) or `reservations` refuses the run with exit 78. When false, the phase is skipped as not configured."),
+        quota_gpfs: Option<String> => ("string", "none", false,
+            "GPFS file system whose user inode quota `stack admit` reads with `mmlsquota -u USER -Y FS`, without a shell: `stack admit --quota-gpfs`. Needs `quota_user`, and eb-stack 0.16.0 or later."),
+        quota_user: Option<String> => ("string", "none", false,
+            "The account whose quota is read: `stack admit --quota-user`."),
+        mmlsquota: Option<String> => ("string", "eb-stack default", false,
+            "The mmlsquota program: `stack admit --mmlsquota`."),
+        quota_json: Option<String> => ("string", "none", false,
+            "A file that holds the quota as JSON, which something else keeps current: `stack admit --quota-json`. Not with `quota_gpfs`."),
+        live_jobs_user: Option<String> => ("string", "none", false,
+            "The account whose running jobs count: inside its lock `stack admit` runs `squeue --all -h -t RUNNING -u USER -o %i:%j`, without a shell: `stack admit --live-jobs-user`. Without it every other job's reservation counts, including those of jobs that ended without removing theirs; `check` warns. Needs eb-stack 0.16.0 or later."),
+        #[serde(default)]
+        live_jobs_skip: Vec<String> => ("array of string", "[]", false,
+            "Job name prefixes whose jobs do not count as live, such as the phase jobs of a run whose anchor job holds their reservation: `stack admit --live-jobs-skip`, once each."),
+        squeue: Option<String> => ("string", "eb-stack default", false,
+            "The squeue program: `stack admit --squeue`."),
         quota_cmd: Option<String> => ("string", "none", false,
-            "Shell command printing the quota JSON, passed to `stack admit --quota-cmd`."),
+            "Removed in 0.11.0: a shell command line, which eb-pipeline no longer has run. `check` refuses it; set `quota_gpfs` and `quota_user`, or `quota_json`."),
         live_jobs_cmd: Option<String> => ("string", "none", false,
-            "Shell command printing live job ids, passed to `stack admit --live-jobs-cmd`. Without it every other job's reservation counts, including those of jobs that ended without removing theirs; `check` warns."),
+            "Removed in 0.11.0: a shell command line, which eb-pipeline no longer has run. `check` refuses it; set `live_jobs_user` and `live_jobs_skip`."),
         lock: Option<String> => ("string", "none", false, "Lock file shared by all admission controllers; `run` also takes it to remove the job's reservation."),
         #[serde(default = "d_lock_kind")]
         lock_kind: String => ("string", "flock", false, "`flock` or `posix`; must match the other lock holders."),
@@ -767,6 +782,13 @@ doc_struct! {
         #[serde(default)]
         refuse_easyconfigs: Vec<String> => ("array of string", "[]", false,
             "Patterns, `fnmatch(3)`, of easyconfig file names this build type does not build, matched against the file name of each line."),
+    }
+}
+
+impl Admission {
+    /// Whether the table names where `stack admit` reads the quota.
+    pub fn observes_quota(&self) -> bool {
+        self.quota_gpfs.is_some() || self.quota_json.is_some()
     }
 }
 

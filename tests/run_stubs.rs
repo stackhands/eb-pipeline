@@ -1276,7 +1276,7 @@ fn a_module_that_does_not_load_fails_the_line() {
 
 const ADMISSION: &str = r#"
 [admission]
-quota_cmd = "/opt/q"
+quota_json = "/opt/q.json"
 reservations = "/scratch/res"
 default_footprint = 500
 attempts = 3

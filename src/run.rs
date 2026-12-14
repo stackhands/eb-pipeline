@@ -907,7 +907,7 @@ pub fn run(planner: &Planner, lines: &[ListLine], opts: &Options<'_>) -> RunResu
     }
     if let Some(a) = site
         .admission_on()
-        .filter(|a| a.quota_cmd.is_some() && a.reservations.is_some())
+        .filter(|a| a.observes_quota() && a.reservations.is_some())
     {
         match std::env::var(&a.job_id_env) {
             Ok(v) if valid_job_id(&v) => p.job_id = Some(v),
@@ -1663,7 +1663,7 @@ pub fn run(planner: &Planner, lines: &[ListLine], opts: &Options<'_>) -> RunResu
     // admission and builds, unit by unit
     let adm = site
         .admission_on()
-        .filter(|a| a.quota_cmd.is_some() && a.reservations.is_some());
+        .filter(|a| a.observes_quota() && a.reservations.is_some());
     let keep_failed = site.logs_on().is_some_and(|l| l.keep_failed);
     let mut stopped = false;
     for (ui, (u, ss)) in units.iter().zip(&unit_stems).enumerate() {

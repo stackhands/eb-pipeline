@@ -772,20 +772,20 @@ fn cmd_check(
             );
         }
         if let Some(a) = s.admission_on() {
-            if a.required && (a.quota_cmd.is_none() || a.reservations.is_none()) {
+            if a.required && (!a.observes_quota() || a.reservations.is_none()) {
                 log(
                     "WARN",
                     "check",
                     &s.site.name,
-                    "admission.required is set without quota_cmd and reservations; `run` will refuse with exit 78",
+                    "admission.required is set without a quota source (quota_gpfs or quota_json) and reservations; `run` will refuse with exit 78",
                 );
             }
-            if a.live_jobs_cmd.is_none() && a.quota_cmd.is_some() && a.reservations.is_some() {
+            if a.live_jobs_user.is_none() && a.observes_quota() && a.reservations.is_some() {
                 log(
                     "WARN",
                     "check",
                     &s.site.name,
-                    "admission.live_jobs_cmd is unset; stack admit then counts every other job's reservation, including those of jobs that ended without removing theirs",
+                    "admission.live_jobs_user is unset; stack admit then counts every other job's reservation, including those of jobs that ended without removing theirs",
                 );
             }
         }

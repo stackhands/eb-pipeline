@@ -612,11 +612,11 @@ fn workstation_template_plans_no_scheduler_command() {
 }
 
 #[test]
-fn check_warns_when_admission_has_no_live_jobs_cmd() {
+fn check_warns_when_admission_has_no_live_jobs_user() {
     let d = tempfile::tempdir().unwrap();
     let path = d.path().join("site.toml");
     let text = std::fs::read_to_string(example("eessi-site.toml")).unwrap();
-    let without = text.replace("live_jobs_cmd = \"/opt/eb-tools/bin/live-jobs\"\n", "");
+    let without = text.replace("live_jobs_user = \"build-user\"\n", "");
     assert_ne!(without, text);
     for (site, warns) in [(without, true), (text, false)] {
         std::fs::write(&path, site).unwrap();
@@ -624,7 +624,7 @@ fn check_warns_when_admission_has_no_live_jobs_cmd() {
         let err = String::from_utf8(o.stderr).unwrap();
         assert_eq!(o.status.code(), Some(0), "{err}");
         assert_eq!(
-            err.contains("admission.live_jobs_cmd is unset"),
+            err.contains("admission.live_jobs_user is unset"),
             warns,
             "{err}"
         );
@@ -3132,5 +3132,106 @@ fn an_empty_licence_apply_is_refused() {
     assert!(
         errs.iter().any(|e| e.starts_with("licences.apply")),
         "{errs:?}"
+    );
+}
+
+#[test]
+fn admission_runs_no_shell_command_line() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("site.toml");
+    let text = std::fs::read_to_string(example("eessi-site.toml")).unwrap();
+    for (from, to, want) in [
+        (
+            "quota_gpfs = \"scratch1\"\n",
+            "quota_cmd = \"/opt/q\"\n",
+            "admission.quota_cmd: removed in 0.11.0",
+        ),
+        (
+            "live_jobs_user = \"build-user\"\n",
+            "live_jobs_user = \"build-user\"\nlive_jobs_cmd = \"squeue\"\n",
+            "admission.live_jobs_cmd: removed in 0.11.0",
+        ),
+        (
+            "quota_gpfs = \"scratch1\"\n",
+            "quota_gpfs = \"scratch1\"\nquota_json = \"/q.json\"\n",
+            "two quota sources",
+        ),
+        ("quota_user = \"build-user\"\n", "", "admission.quota_user"),
+        (
+            "live_jobs_user = \"build-user\"\n",
+            "live_jobs_skip = [\"rfm_\"]\n",
+            "only read with live_jobs_user",
+        ),
+    ] {
+        let site = text.replacen(from, to, 1);
+        assert_ne!(site, text, "{from}");
+        std::fs::write(&path, site).unwrap();
+        let o = bin().args(["check", "--site"]).arg(&path).output().unwrap();
+        let err = String::from_utf8(o.stderr).unwrap();
+        assert_eq!(o.status.code(), Some(2), "{want}: {err}");
+        assert!(err.contains(want), "{want}: {err}");
+    }
+}
+
+#[test]
+fn admit_reads_the_gpfs_quota_and_the_live_jobs_as_programs() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("site.toml");
+    let text = std::fs::read_to_string(example("eessi-site.toml"))
+        .unwrap()
+        .replacen(
+            "live_jobs_user = \"build-user\"\n",
+            "live_jobs_user = \"build-user\"\nlive_jobs_skip = [\"rfm_\", \"snel-test-\"]\nsqueue = \"/usr/bin/squeue\"\n",
+            1,
+        );
+    std::fs::write(&path, &text).unwrap();
+    let o = bin()
+        .args(["explain", "--site"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let list = d.path().join("l.txt");
+    std::fs::write(&list, "Foo-1.0.eb\n").unwrap();
+    let target = String::from_utf8(
+        bin()
+            .args(["targets", "--site"])
+            .arg(&path)
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let target = target.lines().next().unwrap().to_string();
+    let o = bin()
+        .args(["plan", "--site"])
+        .arg(&path)
+        .arg("--list")
+        .arg(&list)
+        .args(["--target", &target, "--build-type", "production"])
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+    for want in [
+        "--quota-gpfs",
+        "scratch1",
+        "--quota-user",
+        "--live-jobs-user",
+        "--live-jobs-skip",
+        "rfm_",
+        "snel-test-",
+        "--squeue",
+        "/usr/bin/squeue",
+    ] {
+        assert!(out.contains(want), "{want}: {out}");
+    }
+    assert!(
+        !out.contains("--quota-cmd") && !out.contains("--live-jobs-cmd"),
+        "{out}"
     );
 }

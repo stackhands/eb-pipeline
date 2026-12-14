@@ -88,7 +88,7 @@ Any other status but 0 of these commands is a failure.
 
 - A run builds one unit at a time; two units of a list never build at once in one run.
 - A shard holds lines of the input list only, so a line whose other dependencies are not installed needs =--robot= to build them.
-- A job that the scheduler kills leaves its reservation behind, and =stack admit= counts it, unless =[admission]= =live_jobs_cmd= lists the jobs that still run.
+- A job that the scheduler kills leaves its reservation behind, and =stack admit= counts it, unless =[admission]= =live_jobs_user= names the account whose running jobs =stack admit= asks =squeue= for.
 - A signal ends the run only after the running child has ended.
 
 ** Further reading
