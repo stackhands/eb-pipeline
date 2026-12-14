@@ -20,6 +20,7 @@ bin = "/opt/eb-tools/bin/eb-keep-logs"
 bin = "/opt/eb-tools/bin/eb-staged-rebuild"
 
 [scheduler]
+squeue = "/opt/slurm/bin/squeue"
 kind = "slurm"
 launch = "srun"
 common_args = ["--mpi=none"]
@@ -160,6 +161,7 @@ enabled = true
 required = true
 quota_gpfs = "scratch1"
 quota_user = "build-user"
+mmlsquota = "/opt/gpfs/bin/mmlsquota"
 live_jobs_user = "build-user"
 lock = "/scratch/<build-user>/admission.lock"
 lock_kind = "posix"

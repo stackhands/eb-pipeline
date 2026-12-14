@@ -293,6 +293,13 @@ _arguments "${_arguments_options[@]}" : \
 '--help[Print help]' \
 && ret=0
 ;;
+(anchor-hold)
+_arguments "${_arguments_options[@]}" : \
+'-h[Print help]' \
+'--help[Print help]' \
+'::script -- The batch script the kernel names; not read:_files' \
+&& ret=0
+;;
 (exec)
 _arguments "${_arguments_options[@]}" : \
 '-h[Print help]' \
@@ -327,6 +334,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (commit-pins)
 _arguments "${_arguments_options[@]}" : \
+'--git=[The git program, by absolute path]:GIT:_files' \
 '--repo=[The bare repository]:REPO:_files' \
 '--url=[Where to clone it from, and fetch a commit from first]:URL:_default' \
 '*--fallback-url=[Where to fetch a commit from that \`--url\` does not have]:FALLBACKS:_default' \
@@ -518,6 +526,10 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(anchor-hold)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (exec)
 _arguments "${_arguments_options[@]}" : \
 ":: :_eb-pipeline__subcmd__help__subcmd__exec_commands" \
@@ -594,10 +606,16 @@ _eb-pipeline_commands() {
 'install:Install the release binaries the site file pins, or verify them' \
 'completions:Generate shell completion scripts from the clap command definition' \
 'man:Generate a section 1 man page from the clap command definition' \
+'anchor-hold:The admission anchor'\''s batch program\: waits until the job is cancelled. \`run\` writes it as the \`#!\` line of the anchor'\''s script' \
 'exec:The steps a planned command runs on its node before the command itself; eb-pipeline writes these into the commands it plans' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'eb-pipeline commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__anchor-hold_commands] )) ||
+_eb-pipeline__subcmd__anchor-hold_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline anchor-hold commands' commands "$@"
 }
 (( $+functions[_eb-pipeline__subcmd__audit_commands] )) ||
 _eb-pipeline__subcmd__audit_commands() {
@@ -784,10 +802,16 @@ _eb-pipeline__subcmd__help_commands() {
 'install:Install the release binaries the site file pins, or verify them' \
 'completions:Generate shell completion scripts from the clap command definition' \
 'man:Generate a section 1 man page from the clap command definition' \
+'anchor-hold:The admission anchor'\''s batch program\: waits until the job is cancelled. \`run\` writes it as the \`#!\` line of the anchor'\''s script' \
 'exec:The steps a planned command runs on its node before the command itself; eb-pipeline writes these into the commands it plans' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'eb-pipeline help commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__help__subcmd__anchor-hold_commands] )) ||
+_eb-pipeline__subcmd__help__subcmd__anchor-hold_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline help anchor-hold commands' commands "$@"
 }
 (( $+functions[_eb-pipeline__subcmd__help__subcmd__audit_commands] )) ||
 _eb-pipeline__subcmd__help__subcmd__audit_commands() {

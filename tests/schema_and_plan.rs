@@ -2323,6 +2323,14 @@ fn easyconfigs_url_needs_a_repository() {
         ["shards.easyconfigs_url: needs easyconfigs_repo"]
     );
     assert_eq!(
+        errs("easyconfigs_url = \"https://m/ec.git\"\neasyconfigs_repo = \"/c/ec.git\"\nplanning_robot_paths = true\n"),
+        ["shards.easyconfigs_url: needs shards.git, the absolute path of git"]
+    );
+    assert_eq!(
+        errs("easyconfigs_url = \"https://m/ec.git\"\neasyconfigs_repo = \"/c/ec.git\"\nplanning_robot_paths = true\ngit = \"git\"\n"),
+        ["shards.git: not an absolute path; no program is looked up on PATH"]
+    );
+    assert_eq!(
         errs("easyconfigs_fallback_urls = [\"https://u/ec.git\"]\n"),
         ["shards.easyconfigs_fallback_urls: has no effect without easyconfigs_url"]
     );
@@ -3159,8 +3167,23 @@ fn admission_runs_no_shell_command_line() {
         ("quota_user = \"build-user\"\n", "", "admission.quota_user"),
         (
             "live_jobs_user = \"build-user\"\n",
-            "live_jobs_skip = [\"rfm_\"]\n",
+            "live_jobs_skip = [\"probe_\"]\n",
             "only read with live_jobs_user",
+        ),
+        (
+            "mmlsquota = \"/opt/gpfs/bin/mmlsquota\"\n",
+            "",
+            "admission.mmlsquota",
+        ),
+        (
+            "mmlsquota = \"/opt/gpfs/bin/mmlsquota\"\n",
+            "mmlsquota = \"mmlsquota\"\n",
+            "no program is looked up on PATH",
+        ),
+        (
+            "squeue = \"/opt/slurm/bin/squeue\"\n",
+            "",
+            "needs scheduler.squeue",
         ),
     ] {
         let site = text.replacen(from, to, 1);
@@ -3181,7 +3204,7 @@ fn admit_reads_the_gpfs_quota_and_the_live_jobs_as_programs() {
         .unwrap()
         .replacen(
             "live_jobs_user = \"build-user\"\n",
-            "live_jobs_user = \"build-user\"\nlive_jobs_skip = [\"rfm_\", \"snel-test-\"]\nsqueue = \"/usr/bin/squeue\"\n",
+            "live_jobs_user = \"build-user\"\nlive_jobs_skip = [\"probe_\", \"check-\"]\n",
             1,
         );
     std::fs::write(&path, &text).unwrap();
@@ -3223,10 +3246,12 @@ fn admit_reads_the_gpfs_quota_and_the_live_jobs_as_programs() {
         "--quota-user",
         "--live-jobs-user",
         "--live-jobs-skip",
-        "rfm_",
-        "snel-test-",
+        "probe_",
+        "check-",
         "--squeue",
-        "/usr/bin/squeue",
+        "/opt/slurm/bin/squeue",
+        "--mmlsquota",
+        "/opt/gpfs/bin/mmlsquota",
     ] {
         assert!(out.contains(want), "{want}: {out}");
     }

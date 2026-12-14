@@ -7,13 +7,41 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-/// The batch script of the anchor job: the kernel runs `tail -f SCRIPT`,
-/// which waits until the job is cancelled; no shell starts.
-pub const SCRIPT: &str = "#!/usr/bin/tail -f\n";
+/// The batch script of the anchor job: the kernel runs
+/// `EXE anchor-hold SCRIPT`, this program, which waits until the job is
+/// cancelled. No shell and no other program starts on the node. `exe` must
+/// be a path the kernel reads as one interpreter word.
+pub fn script(exe: &str) -> Result<String, String> {
+    if !exe.starts_with('/') || exe.bytes().any(|b| b.is_ascii_whitespace() || b == 0) {
+        return Err(format!(
+            "{exe}: the anchor's batch script runs this program, whose path must be absolute and hold no white space"
+        ));
+    }
+    let line = format!("#!{exe} anchor-hold\n");
+    // Linux reads at most 255 bytes of a `#!` line.
+    if line.len() > 255 {
+        return Err(format!(
+            "{exe}: too long for the `#!` line of a batch script"
+        ));
+    }
+    Ok(line)
+}
+
+/// The Slurm programs the anchor runs, by absolute path.
+#[derive(Clone, Debug)]
+pub struct Slurm {
+    /// sbatch.
+    pub sbatch: String,
+    /// squeue.
+    pub squeue: String,
+    /// scancel.
+    pub scancel: String,
+}
 
 /// A held anchor job; dropping it cancels the job.
 pub struct Anchor {
     id: String,
+    scancel: String,
 }
 
 impl Anchor {
@@ -25,7 +53,7 @@ impl Anchor {
 
 impl Drop for Anchor {
     fn drop(&mut self) {
-        let _ = Command::new("scancel")
+        let _ = Command::new(&self.scancel)
             .arg(&self.id)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -47,6 +75,8 @@ pub fn parsable_id(out: &str) -> Option<String> {
 /// runs or does not start in time. `stop` is asked between looks and ends
 /// the wait with its code.
 pub fn hold(
+    slurm: &Slurm,
+    exe: &str,
     args: &[String],
     name: &str,
     wait: u64,
@@ -54,7 +84,8 @@ pub fn hold(
     stop: &dyn Fn() -> Option<i32>,
 ) -> Result<Anchor, Fail> {
     let refused = |m: String| Fail::new(exit::REFUSED, format!("admission anchor: {m}"));
-    let mut child = Command::new("sbatch")
+    let script = script(exe).map_err(refused)?;
+    let mut child = Command::new(&slurm.sbatch)
         .arg("--parsable")
         .args(args)
         .arg(format!("--job-name={name}"))
@@ -63,10 +94,10 @@ pub fn hold(
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()
-        .map_err(|e| refused(format!("cannot run sbatch: {e}")))?;
+        .map_err(|e| refused(format!("cannot run {}: {e}", slurm.sbatch)))?;
     if let Some(mut stdin) = child.stdin.take() {
         stdin
-            .write_all(SCRIPT.as_bytes())
+            .write_all(script.as_bytes())
             .map_err(|e| refused(format!("cannot give sbatch its script: {e}")))?;
     }
     let out = child
@@ -78,10 +109,13 @@ pub fn hold(
     let id = parsable_id(&String::from_utf8_lossy(&out.stdout))
         .ok_or_else(|| refused("sbatch printed no job id".into()))?;
     // From here the job exists: dropping the anchor cancels it.
-    let anchor = Anchor { id };
+    let anchor = Anchor {
+        id,
+        scancel: slurm.scancel.clone(),
+    };
     let mut waited = 0;
     loop {
-        let state = Command::new("squeue")
+        let state = Command::new(&slurm.squeue)
             .args(["-h", "-j", anchor.id(), "-o", "%T"])
             .stdin(Stdio::null())
             .stderr(Stdio::null())
@@ -116,8 +150,29 @@ pub fn hold(
     }
 }
 
+/// The body of `anchor-hold`: wait for a signal, which ends the process.
+pub fn wait_forever() -> ! {
+    loop {
+        // SAFETY: pause(2) takes no arguments and only waits.
+        unsafe {
+            libc::pause();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_script_names_this_program_on_its_interpreter_line() {
+        assert_eq!(
+            super::script("/opt/bin/eb-pipeline").unwrap(),
+            "#!/opt/bin/eb-pipeline anchor-hold\n"
+        );
+        assert!(super::script("eb-pipeline").is_err());
+        assert!(super::script("/opt/my tools/eb-pipeline").is_err());
+        assert!(super::script(&format!("/{}", "x".repeat(260))).is_err());
+    }
+
     #[test]
     fn the_job_id_of_parsable_output() {
         assert_eq!(super::parsable_id("123\n").as_deref(), Some("123"));

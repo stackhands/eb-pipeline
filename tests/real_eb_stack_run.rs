@@ -85,6 +85,7 @@ name = "example"
 bin = "{bin}"
 [scheduler]
 kind = "local"
+squeue = "{root}/stubs/squeue"
 [[targets]]
 name = "cpu"
 [filesystems]

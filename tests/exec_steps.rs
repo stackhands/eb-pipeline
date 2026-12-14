@@ -519,6 +519,7 @@ fn commit_pins_fetches_what_the_repository_lacks_then_runs_the_command() {
     let ran = d.path().join("ran");
     let path = format!("{}:/usr/bin:/bin", bin.display());
     let o = exec("commit-pins")
+        .arg(format!("--git={}/git", bin.display()))
         .arg(format!("--repo={}", repo.display()))
         .args([
             "--url=https://first",
@@ -552,6 +553,7 @@ fn commit_pins_fetches_what_the_repository_lacks_then_runs_the_command() {
     std::fs::write(&list, "Foo-1.eb --from-commit=abc\n").unwrap();
     std::fs::remove_file(&calls).unwrap();
     let o = exec("commit-pins")
+        .arg(format!("--git={}/git", bin.display()))
         .arg(format!("--repo={}", repo.display()))
         .args(["--url=https://first", "--branch=develop"])
         .arg(format!("--list={}", list.display()))
@@ -561,4 +563,51 @@ fn commit_pins_fetches_what_the_repository_lacks_then_runs_the_command() {
         .unwrap();
     assert_eq!(o.status.code(), Some(78), "{}", text(&o.stderr));
     assert!(!calls.exists());
+}
+
+#[test]
+fn commit_pins_runs_git_by_its_path_and_without_the_hosts_configuration() {
+    let d = tempfile::tempdir().unwrap();
+    let env_out = d.path().join("env");
+    write_exec(
+        &d.path().join("git"),
+        &format!(
+            "#!/bin/sh\necho \"$GIT_CONFIG_NOSYSTEM $GIT_CONFIG_GLOBAL $GIT_TERMINAL_PROMPT\" > {e}\ncase \"$*\" in clone*) /bin/mkdir -p \"$9\" ;; *cat-file*) exit 0 ;; esac\n",
+            e = env_out.display()
+        ),
+    );
+    let list = d.path().join("l.list");
+    std::fs::write(
+        &list,
+        format!("Foo-1.eb --from-commit={}\n", "a".repeat(40)),
+    )
+    .unwrap();
+    let repo = d.path().join("ec.git");
+    let o = exec("commit-pins")
+        .arg(format!("--git={}/git", d.path().display()))
+        .arg(format!("--repo={}", repo.display()))
+        .args(["--url=https://first", "--branch=develop"])
+        .arg(format!("--list={}", list.display()))
+        .args(["--", "/bin/true"])
+        .env("PATH", "/nonexistent")
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    assert_eq!(
+        std::fs::read_to_string(&env_out).unwrap(),
+        "1 /dev/null 0\n"
+    );
+
+    let o = exec("commit-pins")
+        .args([
+            "--git=git",
+            "--repo=/x",
+            "--url=https://first",
+            "--branch=develop",
+        ])
+        .arg(format!("--list={}", list.display()))
+        .args(["--", "/bin/true"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(78), "{}", text(&o.stderr));
 }

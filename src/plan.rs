@@ -618,6 +618,7 @@ impl<'a> Planner<'a> {
                 crate::util::self_exe(),
                 "exec".into(),
                 "commit-pins".into(),
+                format!("--git={}", s.git.clone().unwrap_or_default()),
                 format!("--repo={repo}"),
                 format!("--url={url}"),
             ]);
@@ -1078,10 +1079,8 @@ impl<'a> Planner<'a> {
                 a.push(fs.clone());
                 a.push("--quota-user".into());
                 a.push(adm.quota_user.clone().unwrap_or_default());
-                if let Some(m) = &adm.mmlsquota {
-                    a.push("--mmlsquota".into());
-                    a.push(m.clone());
-                }
+                a.push("--mmlsquota".into());
+                a.push(adm.mmlsquota.clone().unwrap_or_default());
             }
             (None, Some(j)) => {
                 a.push("--quota-json".into());
@@ -1096,10 +1095,8 @@ impl<'a> Planner<'a> {
                 a.push("--live-jobs-skip".into());
                 a.push(p.clone());
             }
-            if let Some(q) = &adm.squeue {
-                a.push("--squeue".into());
-                a.push(q.clone());
-            }
+            a.push("--squeue".into());
+            a.push(self.site().scheduler.squeue.clone().unwrap_or_default());
         }
         Ok(Cmd {
             name: format!("admit:{unit}"),

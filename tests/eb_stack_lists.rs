@@ -299,7 +299,7 @@ fn the_shard_phase_reads_its_planning_paths_through_the_shard_paths_step() {
 #[test]
 fn the_shard_phase_prepares_the_commit_pins_first() {
     let d = tempfile::tempdir().unwrap();
-    let shards = "[shards]\ncount = 2\neasyconfigs = [\"/opt/ec\"]\neasyconfigs_repo = \"/c/ec.git\"\neasyconfigs_url = \"https://mirror/ec.git\"\neasyconfigs_fallback_urls = [\"https://up/ec.git\"]\nplanning_robot_paths = true\n";
+    let shards = "[shards]\ncount = 2\neasyconfigs = [\"/opt/ec\"]\neasyconfigs_repo = \"/c/ec.git\"\neasyconfigs_url = \"https://mirror/ec.git\"\ngit = \"/usr/bin/git\"\neasyconfigs_fallback_urls = [\"https://up/ec.git\"]\nplanning_robot_paths = true\n";
     let s = site(d.path(), "");
     std::fs::write(&s, std::fs::read_to_string(&s).unwrap() + shards).unwrap();
     let v = plan_of(&s, &fixture("stack-easystack.yml"));
@@ -309,6 +309,7 @@ fn the_shard_phase_prepares_the_commit_pins_first() {
     assert_eq!(
         a[at + 1..end - 1],
         [
+            "--git=/usr/bin/git",
             "--repo=/c/ec.git",
             "--url=https://mirror/ec.git",
             "--fallback-url=https://up/ec.git",

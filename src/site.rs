@@ -1141,11 +1141,31 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
         if a.quota_gpfs.is_some() != a.quota_user.is_some() {
             e.push("admission.quota_user: set it with quota_gpfs, and only then".into());
         }
-        if a.mmlsquota.is_some() && a.quota_gpfs.is_none() {
-            e.push("admission.mmlsquota: only read with quota_gpfs".into());
+        if a.quota_gpfs.is_some() != a.mmlsquota.is_some() {
+            e.push("admission.mmlsquota: the absolute path of mmlsquota, set with quota_gpfs, and only then".into());
         }
-        if a.live_jobs_user.is_none() && (!a.live_jobs_skip.is_empty() || a.squeue.is_some()) {
-            e.push("admission: live_jobs_skip and squeue are only read with live_jobs_user".into());
+        if a.live_jobs_user.is_none() && !a.live_jobs_skip.is_empty() {
+            e.push("admission: live_jobs_skip is only read with live_jobs_user".into());
+        }
+        let sch = &site.scheduler;
+        if a.live_jobs_user.is_some() && sch.squeue.is_none() {
+            e.push(
+                "admission.live_jobs_user: needs scheduler.squeue, the absolute path of squeue"
+                    .into(),
+            );
+        }
+        if !a.anchor.is_empty() {
+            for (key, v) in [
+                ("sbatch", &sch.sbatch),
+                ("squeue", &sch.squeue),
+                ("scancel", &sch.scancel),
+            ] {
+                if v.is_none() {
+                    e.push(format!(
+                        "admission.anchor: needs scheduler.{key}, the absolute path of {key}"
+                    ));
+                }
+            }
         }
         for (key, v) in [
             ("quota_gpfs", &a.quota_gpfs),
@@ -1231,8 +1251,14 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
                 "shards.build_robot_paths_from_env: has no effect without easyconfigs_repo".into(),
             );
         }
+        if s.git.as_deref().is_some_and(|g| !g.starts_with('/')) {
+            e.push("shards.git: not an absolute path; no program is looked up on PATH".into());
+        }
         match (&s.easyconfigs_url, &s.easyconfigs_repo) {
             (Some(_), None) => e.push("shards.easyconfigs_url: needs easyconfigs_repo".into()),
+            (Some(_), Some(_)) if s.git.is_none() => {
+                e.push("shards.easyconfigs_url: needs shards.git, the absolute path of git".into())
+            }
             (None, _) if !s.easyconfigs_fallback_urls.is_empty() => e.push(
                 "shards.easyconfigs_fallback_urls: has no effect without easyconfigs_url".into(),
             ),
@@ -1370,6 +1396,21 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
             "modules.lmod_cmd: empty; name the Lmod command, or drop the key to use LMOD_CMD"
                 .into(),
         );
+    }
+    for (key, v) in [
+        ("scheduler.sbatch", &site.scheduler.sbatch),
+        ("scheduler.squeue", &site.scheduler.squeue),
+        ("scheduler.scancel", &site.scheduler.scancel),
+        (
+            "admission.mmlsquota",
+            &site.admission.as_ref().and_then(|a| a.mmlsquota.clone()),
+        ),
+    ] {
+        if v.as_deref().is_some_and(|p| !p.starts_with('/')) {
+            e.push(format!(
+                "{key}: not an absolute path; no program is looked up on PATH"
+            ));
+        }
     }
     if let Some(inst) = &site.install {
         let hex = |s: &str| {

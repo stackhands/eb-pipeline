@@ -702,6 +702,16 @@ fn the_admission_anchor_is_held_for_the_run_and_cancelled_after() {
         std::fs::write(&p, body).unwrap();
         std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     }
+    // The programs are named by path; none is looked up on PATH.
+    let site = std::fs::read_to_string(&env.site).unwrap().replacen(
+        "[scheduler]\n",
+        &format!(
+            "[scheduler]\nsbatch = \"{s}/sbatch\"\nsqueue = \"{s}/squeue\"\nscancel = \"{s}/scancel\"\n",
+            s = stubs.display()
+        ),
+        1,
+    );
+    std::fs::write(&env.site, site).unwrap();
     let o = go(&env, LIST, &[]);
     let lines: Vec<String> = std::fs::read_to_string(&calls)
         .unwrap()
@@ -719,7 +729,12 @@ fn the_admission_anchor_is_held_for_the_run_and_cancelled_after() {
     assert_eq!(lines.last().map(String::as_str), Some("scancel 77"));
     assert_eq!(
         std::fs::read_to_string(env.dir.path().join("anchor.script")).unwrap(),
-        "#!/usr/bin/tail -f\n"
+        format!(
+            "#!{} anchor-hold\n",
+            std::fs::canonicalize(env!("CARGO_BIN_EXE_eb-pipeline"))
+                .unwrap()
+                .display()
+        )
     );
     assert!(o.stderr.contains("anchor job 77 holds"), "{}", o.stderr);
 }
@@ -3919,4 +3934,38 @@ fn a_build_type_refuses_a_line_that_names_its_own_destination() {
     }
     let o = go(&env, "Foo-1.0-foss-2025a.eb\n", &[]);
     assert_eq!(o.code, 0, "{}", o.stderr);
+}
+
+#[test]
+fn the_anchor_program_waits_until_it_is_signalled() {
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+        .args(["anchor-hold", "/nonexistent/script"])
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "anchor-hold ended by itself"
+    );
+    // SAFETY: the pid is that of the child this test started.
+    unsafe {
+        libc::kill(child.id() as i32, libc::SIGTERM);
+    }
+    let status = child.wait().unwrap();
+    assert!(!status.success());
+}
+
+#[test]
+fn an_anchor_without_its_slurm_programs_is_refused_by_check() {
+    let env = setup(&format!("{ADMISSION}anchor = [\"-p\", \"short\"]\n"));
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+        .args(["check", "--site"])
+        .arg(&env.site)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(2), "{err}");
+    for key in ["scheduler.sbatch", "scheduler.squeue", "scheduler.scancel"] {
+        assert!(err.contains(key), "{key}: {err}");
+    }
 }

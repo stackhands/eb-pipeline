@@ -367,6 +367,13 @@ enum Cmd {
         #[arg(long)]
         out_dir: PathBuf,
     },
+    /// The admission anchor's batch program: waits until the job is
+    /// cancelled. `run` writes it as the `#!` line of the anchor's script.
+    #[command(hide = true)]
+    AnchorHold {
+        /// The batch script the kernel names; not read.
+        script: Option<PathBuf>,
+    },
     /// The steps a planned command runs on its node before the command
     /// itself; eb-pipeline writes these into the commands it plans.
     #[command(hide = true)]
@@ -405,6 +412,9 @@ enum ExecCmd {
     /// Give a bare easybuild-easyconfigs repository the commits a list's
     /// `--from-commit` lines pin, then run the command.
     CommitPins {
+        /// The git program, by absolute path.
+        #[arg(long)]
+        git: PathBuf,
         /// The bare repository.
         #[arg(long)]
         repo: PathBuf,
@@ -485,13 +495,14 @@ fn cmd_exec(step: &ExecCmd) -> i32 {
         }
         ExecCmd::JobDir { resume, argv } => exec::job_dir(*resume, argv),
         ExecCmd::CommitPins {
+            git,
             repo,
             url,
             fallbacks,
             branch,
             list,
             argv,
-        } => exec::commit_pins_step(repo, url, fallbacks, branch, list, argv),
+        } => exec::commit_pins_step(git, repo, url, fallbacks, branch, list, argv),
         ExecCmd::ShardPaths {
             matches,
             templates,
@@ -1597,7 +1608,15 @@ fn cmd_plan_or_run(c: &Common, m: Mode) -> Result<i32, Fail> {
     let _anchor = match s.admission_on().filter(|a| !a.anchor.is_empty()) {
         Some(a) if !dry => {
             let name = format!("{}-{}-admission", planner.scope.run_id, c.target);
+            let sch = &s.scheduler;
+            let slurm = eb_pipeline::anchor::Slurm {
+                sbatch: sch.sbatch.clone().unwrap_or_default(),
+                squeue: sch.squeue.clone().unwrap_or_default(),
+                scancel: sch.scancel.clone().unwrap_or_default(),
+            };
             let held = eb_pipeline::anchor::hold(
+                &slurm,
+                &util::self_exe(),
                 &a.anchor,
                 &name,
                 a.anchor_wait_seconds,
@@ -2555,6 +2574,7 @@ fn main() {
             tools,
         } => cmd_install(site, *verify, tools),
         Cmd::Completions { shell, out_dir } => cmd_completions(*shell, out_dir),
+        Cmd::AnchorHold { script: _ } => eb_pipeline::anchor::wait_forever(),
         Cmd::Man { out_dir } => cmd_man(out_dir),
         Cmd::Exec { step } => Ok(cmd_exec(step)),
     };

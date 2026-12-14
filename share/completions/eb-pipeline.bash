@@ -16,6 +16,9 @@ _eb__pipeline() {
             ",$1")
                 cmd="eb__pipeline"
                 ;;
+            eb__pipeline,anchor-hold)
+                cmd="eb__pipeline__subcmd__anchor__subcmd__hold"
+                ;;
             eb__pipeline,audit)
                 cmd="eb__pipeline__subcmd__audit"
                 ;;
@@ -136,6 +139,9 @@ _eb__pipeline() {
             eb__pipeline__subcmd__exec__subcmd__help,shard-paths)
                 cmd="eb__pipeline__subcmd__exec__subcmd__help__subcmd__shard__subcmd__paths"
                 ;;
+            eb__pipeline__subcmd__help,anchor-hold)
+                cmd="eb__pipeline__subcmd__help__subcmd__anchor__subcmd__hold"
+                ;;
             eb__pipeline__subcmd__help,audit)
                 cmd="eb__pipeline__subcmd__help__subcmd__audit"
                 ;;
@@ -224,8 +230,22 @@ _eb__pipeline() {
 
     case "${cmd}" in
         eb__pipeline)
-            opts="-h -V --help --version check schema init explain targets status metrics plan run verify watch audit closure install completions man exec help"
+            opts="-h -V --help --version check schema init explain targets status metrics plan run verify watch audit closure install completions man anchor-hold exec help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        eb__subcmd__pipeline__subcmd__anchor__subcmd__hold)
+            opts="-h --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
@@ -534,12 +554,16 @@ _eb__pipeline() {
             return 0
             ;;
         eb__subcmd__pipeline__subcmd__exec__subcmd__commit__subcmd__pins)
-            opts="-h --repo --url --fallback-url --branch --list --help"
+            opts="-h --git --repo --url --fallback-url --branch --list --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --git)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 --repo)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
@@ -814,8 +838,22 @@ _eb__pipeline() {
             return 0
             ;;
         eb__subcmd__pipeline__subcmd__help)
-            opts="check schema init explain targets status metrics plan run verify watch audit closure install completions man exec help"
+            opts="check schema init explain targets status metrics plan run verify watch audit closure install completions man anchor-hold exec help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        eb__subcmd__pipeline__subcmd__help__subcmd__anchor__subcmd__hold)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi

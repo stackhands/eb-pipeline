@@ -213,7 +213,7 @@ It replaces the placeholders as text, without expanding what it puts in, so a sp
 With =easyconfigs_url= in =[shards]=, the shard command starts with =eb-pipeline exec commit-pins=.
 It reads the =--from-commit= pins of the list the shard phase plans and refuses one that is not a full 40-digit commit with 78.
 Under an exclusive lock on =<easyconfigs_repo>.lock= it clones =easyconfigs_repo= when it is missing, as a blobless bare clone of =easyconfigs_branch=, and fetches each pinned commit the repository lacks, from =easyconfigs_url= and then each of =easyconfigs_fallback_urls=; a commit no remote gives stops it with 1.
-It runs =git= directly, and releases the lock when it runs the rest of the command.
+It runs the git program =git= names, as a program with its arguments, with =GIT_CONFIG_NOSYSTEM=1=, =GIT_CONFIG_GLOBAL=/dev/null= and =GIT_TERMINAL_PROMPT=0=, so no configuration of the host changes what it fetches and it never waits for a password. It releases the lock when it runs the rest of the command.
 
 *** The shard paths step
 

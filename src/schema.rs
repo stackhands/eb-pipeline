@@ -189,6 +189,12 @@ doc_struct! {
         #[serde(default = "d_template")]
         job_name_template: String => ("string", "{project}-{build}-{phase}", false,
             "Job name. Placeholders: {project}, {build}, {phase}, {target}."),
+        sbatch: Option<String> => ("string", "none", false,
+            "Absolute path of Slurm's sbatch, which submits the admission anchor; required with `admission.anchor`."),
+        squeue: Option<String> => ("string", "none", false,
+            "Absolute path of Slurm's squeue, which tells whether the anchor runs and, with `admission.live_jobs_user`, which jobs run; required with either."),
+        scancel: Option<String> => ("string", "none", false,
+            "Absolute path of Slurm's scancel, which cancels the anchor when the run ends; required with `admission.anchor`."),
     }
 }
 
@@ -380,17 +386,15 @@ doc_struct! {
             "GPFS file system whose user inode quota `stack admit` reads with `mmlsquota -u USER -Y FS`, without a shell: `stack admit --quota-gpfs`. Needs `quota_user`, and eb-stack 0.16.0 or later."),
         quota_user: Option<String> => ("string", "none", false,
             "The account whose quota is read: `stack admit --quota-user`."),
-        mmlsquota: Option<String> => ("string", "eb-stack default", false,
-            "The mmlsquota program: `stack admit --mmlsquota`."),
+        mmlsquota: Option<String> => ("string", "none", false,
+            "Absolute path of GPFS's mmlsquota: `stack admit --mmlsquota`. Required with `quota_gpfs`."),
         quota_json: Option<String> => ("string", "none", false,
             "A file that holds the quota as JSON, which something else keeps current: `stack admit --quota-json`. Not with `quota_gpfs`."),
         live_jobs_user: Option<String> => ("string", "none", false,
-            "The account whose running jobs count: inside its lock `stack admit` runs `squeue --all -h -t RUNNING -u USER -o %i:%j`, without a shell: `stack admit --live-jobs-user`. Without it every other job's reservation counts, including those of jobs that ended without removing theirs; `check` warns. Needs eb-stack 0.16.0 or later."),
+            "The account whose running jobs count: inside its lock `stack admit` runs `scheduler.squeue --all -h -t RUNNING -u USER -o %i:%j`, without a shell: `stack admit --live-jobs-user`. Without it every other job's reservation counts, including those of jobs that ended without removing theirs; `check` warns. Needs eb-stack 0.16.0 or later."),
         #[serde(default)]
         live_jobs_skip: Vec<String> => ("array of string", "[]", false,
             "Job name prefixes whose jobs do not count as live, such as the phase jobs of a run whose anchor job holds their reservation: `stack admit --live-jobs-skip`, once each."),
-        squeue: Option<String> => ("string", "eb-stack default", false,
-            "The squeue program: `stack admit --squeue`."),
         quota_cmd: Option<String> => ("string", "none", false,
             "Removed in 0.11.0: a shell command line, which eb-pipeline no longer has run. `check` refuses it; set `quota_gpfs` and `quota_user`, or `quota_json`."),
         live_jobs_cmd: Option<String> => ("string", "none", false,
@@ -422,7 +426,7 @@ doc_struct! {
         max_wait_seconds: u64 => ("integer", "600", false, "Upper bound of the wait between attempts."),
         #[serde(default)]
         anchor: Vec<String> => ("array of string", "[]", false,
-            "`sbatch` arguments of a job that `run` holds for the whole run, so that the run's reservations carry a job id that lives as long as the run: before any phase, `run` submits it (its batch script is `#!/usr/bin/tail -f`, no shell), waits until it runs, puts its id in `job_id_env`, and cancels it when the run ends. A dry run submits none."),
+            "`sbatch` arguments of a job that `run` holds for the whole run, so that the run's reservations carry a job id that lives as long as the run: before any phase, `run` submits it (its batch script is `#!EB-PIPELINE anchor-hold`, no shell), waits until it runs, puts its id in `job_id_env`, and cancels it when the run ends. A dry run submits none."),
         #[serde(default = "d_anchor_wait")]
         anchor_wait_seconds: u64 => ("integer", "3600", false,
             "How long `run` waits for the anchor job to start before it refuses with 78."),
@@ -469,6 +473,8 @@ doc_struct! {
         #[serde(default = "d_easyconfigs_branch")]
         easyconfigs_branch: String => ("string", "develop", false,
             "The branch a new clone of `easyconfigs_url` takes."),
+        git: Option<String> => ("string", "none", false,
+            "Absolute path of the git program the shard phase clones and fetches `easyconfigs_repo` with; required with `easyconfigs_url`. It runs without the host's system and global git configuration."),
         #[serde(default)]
         planning_module_dirs: Vec<String> => ("array of string", "[]", false,
             "Installed module trees read in the shard phase's own environment, with its modules loaded: `${NAME}` is the variable's value there. A tree whose variable is unset or empty, or that is not a directory, is left out; an entry that ends in `/modules` stands for its `all` tree."),

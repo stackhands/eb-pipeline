@@ -579,11 +579,15 @@ pub fn commit_pins(list: &str) -> Result<Vec<String>, String> {
     Ok(pins)
 }
 
-/// Run `git` with `args`; whether it exited 0. Its output goes to this
-/// step's standard error.
-fn git(args: &[&OsStr]) -> bool {
-    Command::new("git")
+/// Run the git program `program` with `args`; whether it exited 0. Its
+/// output goes to this step's standard error. It reads no system or global
+/// git configuration of the host, and never asks for credentials.
+fn git(program: &Path, args: &[&OsStr]) -> bool {
+    Command::new(program)
         .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::from(
             std::io::stderr()
@@ -602,6 +606,7 @@ fn git(args: &[&OsStr]) -> bool {
 /// `fallbacks`; then run `cmd`. 78 for a pin that is not a full commit,
 /// 1 when git cannot give the repository a pinned commit.
 pub fn commit_pins_step(
+    git_program: &Path,
     repo: &Path,
     url: &str,
     fallbacks: &[String],
@@ -609,6 +614,13 @@ pub fn commit_pins_step(
     list: &Path,
     cmd: &[String],
 ) -> i32 {
+    if !git_program.is_absolute() {
+        say(&format!(
+            "--git {}: not an absolute path; no program is looked up on PATH",
+            git_program.display()
+        ));
+        return crate::exit::REFUSED;
+    }
     let text = match std::fs::read_to_string(list) {
         Ok(t) => t,
         Err(e) => {
@@ -661,17 +673,20 @@ pub fn commit_pins_step(
         }
         let r = repo.as_os_str();
         if !repo.exists()
-            && !git(&[
-                "clone".as_ref(),
-                "--bare".as_ref(),
-                "--filter=blob:none".as_ref(),
-                "--depth=1".as_ref(),
-                "--single-branch".as_ref(),
-                "--branch".as_ref(),
-                branch.as_ref(),
-                url.as_ref(),
-                r,
-            ])
+            && !git(
+                git_program,
+                &[
+                    "clone".as_ref(),
+                    "--bare".as_ref(),
+                    "--filter=blob:none".as_ref(),
+                    "--depth=1".as_ref(),
+                    "--single-branch".as_ref(),
+                    "--branch".as_ref(),
+                    branch.as_ref(),
+                    url.as_ref(),
+                    r,
+                ],
+            )
         {
             say(&format!("git cannot clone {url} into {}", repo.display()));
             return FAILED;
@@ -679,28 +694,34 @@ pub fn commit_pins_step(
         let mut fetched = 0;
         for pin in &pins {
             let object = format!("{pin}^{{commit}}");
-            if git(&[
-                "-C".as_ref(),
-                r,
-                "cat-file".as_ref(),
-                "-e".as_ref(),
-                object.as_ref(),
-            ]) {
+            if git(
+                git_program,
+                &[
+                    "-C".as_ref(),
+                    r,
+                    "cat-file".as_ref(),
+                    "-e".as_ref(),
+                    object.as_ref(),
+                ],
+            ) {
                 continue;
             }
             let got = std::iter::once(url)
                 .chain(fallbacks.iter().map(String::as_str))
                 .any(|u| {
-                    git(&[
-                        "-C".as_ref(),
-                        r,
-                        "fetch".as_ref(),
-                        "--filter=blob:none".as_ref(),
-                        "--depth=1".as_ref(),
-                        "--no-tags".as_ref(),
-                        u.as_ref(),
-                        pin.as_ref(),
-                    ])
+                    git(
+                        git_program,
+                        &[
+                            "-C".as_ref(),
+                            r,
+                            "fetch".as_ref(),
+                            "--filter=blob:none".as_ref(),
+                            "--depth=1".as_ref(),
+                            "--no-tags".as_ref(),
+                            u.as_ref(),
+                            pin.as_ref(),
+                        ],
+                    )
                 });
             if !got {
                 say(&format!(
