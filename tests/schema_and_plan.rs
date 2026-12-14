@@ -2973,3 +2973,52 @@ fn the_rebuild_dispatch_picks_staged_or_plain_by_the_module_file_where_it_runs()
     std::fs::write(base.with_extension("0.lua"), "-- module\n").unwrap();
     assert_eq!(run(), ("staged arg|".to_string(), "staged\n".to_string()));
 }
+
+#[test]
+fn the_rebuild_dispatch_hands_eb_staged_rebuild_the_physical_roots() {
+    // eb-staged-rebuild refuses a root under a symbolic link; /sw/arch on
+    // Snellius is a link that resolves per node.
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("arch/ZEN4/2026");
+    std::fs::create_dir_all(real.join("all/Foo")).unwrap();
+    std::fs::write(real.join("all/Foo/1.0.lua"), "-- module\n").unwrap();
+    let link = dir.path().join("sw");
+    std::os::unix::fs::symlink(dir.path().join("arch/ZEN4"), &link).unwrap();
+    let logical = link.join("2026");
+    let mode = dir.path().join("Foo-1.0.rebuild-mode");
+    let staged = [
+        "printf".to_string(),
+        "%s|".into(),
+        "--software".into(),
+        logical.display().to_string(),
+        "--modules".into(),
+        logical.display().to_string(),
+        "--state-root".into(),
+        link.join("state").display().to_string(),
+        "--".into(),
+        "--software".into(),
+        "Foo-1.0.eb".into(),
+    ];
+    let o = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(eb_pipeline::plan::REBUILD_DISPATCH)
+        .arg("eb-pipeline-rebuild")
+        .arg(logical.join("all/Foo/1.0"))
+        .arg(&mode)
+        .arg(staged.len().to_string())
+        .args(&staged)
+        .args(["printf", "plain"])
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{o:?}");
+    let physical = std::fs::canonicalize(&real).unwrap();
+    let arch = std::fs::canonicalize(dir.path().join("arch/ZEN4")).unwrap();
+    assert_eq!(
+        String::from_utf8(o.stdout).unwrap(),
+        format!(
+            "--software|{p}|--modules|{p}|--state-root|{s}/state|--|--software|Foo-1.0.eb|",
+            p = physical.display(),
+            s = arch.display()
+        )
+    );
+}

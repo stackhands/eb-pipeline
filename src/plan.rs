@@ -339,24 +339,49 @@ pub fn line_forces(line: &ListLine) -> bool {
 /// `sh -c REBUILD_DISPATCH eb-pipeline-rebuild MODULE MODE N STAGED... PLAIN...`
 /// on the node that builds the line: the first `N` words after `N`, the
 /// eb-staged-rebuild command, when `MODULE.lua` or `MODULE` is a file there,
-/// else the rest, plain `eb`. It writes `staged` or `plain` to the file
-/// `MODE` first, and exits 70 when it cannot.
+/// else the rest, plain `eb`. The staged command gets the physical paths, on
+/// that node, of its `--software`, `--modules` and `--state-root`:
+/// eb-staged-rebuild refuses a root under a symbolic link, and a link such as
+/// `/sw/arch` that resolves per node names the right tree only there. It
+/// writes `staged` or `plain` to the file `MODE` first, and exits 70 when it
+/// cannot, or cannot resolve a root.
 pub const REBUILD_DISPATCH: &str = r#"m=$1 mode=$2 n=$3
 shift 3
 c=$#
+# The physical path of $1: its longest existing prefix with every link
+# resolved, then the rest as written.
+phys() {
+  q=$1 rest=
+  while [ ! -d "$q" ]; do
+    rest=/$(basename -- "$q")$rest
+    q=$(dirname -- "$q")
+  done
+  q=$(cd -P -- "$q" && pwd -P) || return 1
+  printf '%s%s\n' "${q%/}" "$rest"
+}
 if [ -f "$m.lua" ] || [ -f "$m" ]; then
-  k=staged
+  printf 'staged\n' > "$mode" || exit 70
   i=0
+  prev=
+  ended=
   for a do
     i=$((i + 1))
-    if [ "$i" -le "$n" ]; then set -- "$@" "$a"; fi
+    if [ "$i" -le "$n" ]; then
+      if [ -z "$ended" ]; then
+        case $prev in
+          --software|--modules|--state-root) a=$(phys "$a") || exit 70 ;;
+        esac
+        [ "$a" = -- ] && ended=1
+      fi
+      set -- "$@" "$a"
+      prev=$a
+    fi
   done
   shift "$c"
 else
-  k=plain
+  printf 'plain\n' > "$mode" || exit 70
   shift "$n"
 fi
-printf '%s\n' "$k" > "$mode" || exit 70
 exec "$@""#;
 
 /// A scheduler job id: digits only, positive, no leading zero.
