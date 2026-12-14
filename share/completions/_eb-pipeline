@@ -156,7 +156,7 @@ _arguments "${_arguments_options[@]}" : \
 '--site=[Site file]:SITE:_files' \
 '--list=[Build list file, or an EasyBuild easystack]:LIST:_files' \
 '--target=[Target name]:TARGET:_default' \
-'--build-type=[Build type name. Required for symmetry with \`plan\`; \`verify\` does not use it]:BUILD_TYPE:_default' \
+'--build-type=[Build type name\: the site file is read as \`plan\` read it, with \`\[build_types.NAME\]\` applied]:BUILD_TYPE:_default' \
 '--from=[Plan or result JSON that holds \`input_attestation\`]:FROM:_files' \
 '--recorded-list[Read the list path recorded in the plan or result]' \
 '-h[Print help]' \

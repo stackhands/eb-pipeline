@@ -748,6 +748,28 @@ doc_struct! {
     }
 }
 
+doc_struct! {
+    /// What `--build-type NAME` changes over the whole site file, from
+    /// `[build_types.NAME]`.
+    SiteBuildType {
+        #[serde(default)]
+        install_root: Option<String> => ("string", "none", false,
+            "Sets `filesystems.install_root`, and in every target the `site_prefix`, `software_root`, `modules_root` and `fetch_profile.software_prefix` it sets, to this path: one root for every install of the build type."),
+        #[serde(default)]
+        set: BTreeMap<String, toml::Value> => ("table", "{}", false,
+            "Values set over the file by dotted key, after `install_root`: `\"caches.enabled\" = false`. A key reaches tables only, never into `targets`; `site.env_overrides` and `build_types` are not set here."),
+        #[serde(default)]
+        refuse_text: Vec<String> => ("array of string", "[]", false,
+            "Text no value of the result may hold, such as the name of the production tree: a value left behind is a usage error that names its key."),
+        #[serde(default)]
+        refuse_options: Vec<String> => ("array of string", "[]", false,
+            "Patterns, `fnmatch(3)`, of option names a list line may not carry in this build type, such as `--installp*`: matched against each `--word` of a line, before any `=`."),
+        #[serde(default)]
+        refuse_easyconfigs: Vec<String> => ("array of string", "[]", false,
+            "Patterns, `fnmatch(3)`, of easyconfig file names this build type does not build, matched against the file name of each line."),
+    }
+}
+
 fn d_anchor_wait() -> u64 {
     3600
 }
@@ -939,6 +961,9 @@ doc_struct! {
         #[serde(default)]
         build_wrappers: BTreeMap<String, Vec<String>> => ("table of arrays", "{}", false,
             "A command that runs one line's build in place of `eb`, by easyconfig file name: `\"X.eb\" = [\"bash\", \"wrap.sh\"]` builds X.eb as `bash wrap.sh eb X.eb ...`. Only the build: source fetches and probes run `eb` itself. Refused for a staged rebuild, which runs `eb` through eb-staged-rebuild."),
+        #[serde(default)]
+        build_types: BTreeMap<String, SiteBuildType> => ("table of tables", "{}", false,
+            "Values a build type changes over the whole file, `[build_types.NAME]`, applied when a command reads the file with `--build-type NAME`."),
     }
 }
 
@@ -982,6 +1007,7 @@ pub const SECTIONS: &[(&str, &[FieldDoc])] = &[
     ("watch", Watch::FIELDS),
     ("watch.abi_drift", AbiDrift::FIELDS),
     ("closure", Closure::FIELDS),
+    ("build_types.<name>", SiteBuildType::FIELDS),
 ];
 
 /// Render the key reference as plain text.
@@ -1094,6 +1120,7 @@ mod tests {
             Licences,
             LicenceRequired,
             EnvironmentPolicy,
+            SiteBuildType,
             Notify,
             Sbom,
             AbiDrift,

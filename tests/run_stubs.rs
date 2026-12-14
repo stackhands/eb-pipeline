@@ -3897,3 +3897,26 @@ fn a_required_module_that_an_exit_0_left_missing_fails_the_line() {
     assert_eq!(o.code, 0, "{}", o.stderr);
     assert_eq!(o.result.unwrap()["lines"][0]["status"], "success");
 }
+
+#[test]
+fn a_build_type_refuses_a_line_that_names_its_own_destination() {
+    let env = setup(
+        "[build_types.production]\nrefuse_options = [\"--installp*\"]\nrefuse_easyconfigs = [\"Bar-*.eb\"]\n",
+    );
+    for list in [
+        "Foo-1.0-foss-2025a.eb --installpath=/elsewhere\n",
+        "Foo-1.0-foss-2025a.eb --installp /elsewhere\n",
+        "Bar-2.0.eb\n",
+    ] {
+        let o = go(&env, list, &[]);
+        assert_eq!(o.code, 78, "{list}: {}", o.stderr);
+        assert!(
+            o.stderr.contains("a production build refuses this line"),
+            "{}",
+            o.stderr
+        );
+        assert!(calls(&env, "eb.calls").is_empty(), "{list}");
+    }
+    let o = go(&env, "Foo-1.0-foss-2025a.eb\n", &[]);
+    assert_eq!(o.code, 0, "{}", o.stderr);
+}

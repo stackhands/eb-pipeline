@@ -128,7 +128,7 @@ complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand run" -s h -l hel
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand verify" -l site -d 'Site file' -r -F
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand verify" -l list -d 'Build list file, or an EasyBuild easystack' -r -F
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand verify" -l target -d 'Target name' -r
-complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand verify" -l build-type -d 'Build type name. Required for symmetry with `plan`; `verify` does not use it' -r
+complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand verify" -l build-type -d 'Build type name: the site file is read as `plan` read it, with `[build_types.NAME]` applied' -r
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand verify" -l from -d 'Plan or result JSON that holds `input_attestation`' -r -F
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand verify" -l recorded-list -d 'Read the list path recorded in the plan or result'
 complete -c eb-pipeline -n "__fish_eb_pipeline_using_subcommand verify" -s h -l help -d 'Print help'

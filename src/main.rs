@@ -269,8 +269,8 @@ enum Cmd {
         /// Target name.
         #[arg(long, env = "EB_PIPELINE_TARGET")]
         target: String,
-        /// Build type name. Required for symmetry with `plan`; `verify` does
-        /// not use it.
+        /// Build type name: the site file is read as `plan` read it, with
+        /// `[build_types.NAME]` applied.
         #[arg(long, env = "EB_PIPELINE_BUILD_TYPE")]
         build_type: String,
         /// Plan or result JSON that holds `input_attestation`.
@@ -664,8 +664,12 @@ fn write_json(v: &serde_json::Value, path: Option<&Path>) -> Result<(), Fail> {
     }
 }
 
-fn load_valid(path: &Path, lists_dir: Option<&Path>) -> Result<schema::Site, Fail> {
-    let s = site::load(path)?;
+fn load_valid(
+    path: &Path,
+    lists_dir: Option<&Path>,
+    build_type: Option<&str>,
+) -> Result<schema::Site, Fail> {
+    let s = site::load_for(path, build_type)?;
     let errs = site::validate(&s, lists_dir);
     if errs.is_empty() {
         Ok(s)
@@ -735,7 +739,14 @@ fn cmd_check(
         validate_option_values(&[("--easybuild-version", opts.easybuild_version)])?;
     }
     let site = match site_path {
-        Some(path) => Some(load_valid(path, lists_dir)?),
+        Some(path) => {
+            let s = load_valid(path, lists_dir, None)?;
+            // Each build type is the file as its runs read it.
+            for name in s.build_types.keys() {
+                load_valid(path, lists_dir, Some(name))?;
+            }
+            Some(s)
+        }
         None if opt_in.from_commit.is_none() || !stack_checks.is_empty() => {
             return Err(Fail::usage(
                 "pass --site or --check-from-commit with --list",
@@ -818,7 +829,7 @@ fn cmd_explain(
     format: Format,
 ) -> Result<i32, Fail> {
     validate_option_values(&[("--build-type", build_type)])?;
-    let s = load_valid(site_path, None)?;
+    let s = load_valid(site_path, None, build_type)?;
     let v = explain(&s, site_file(site_path).as_deref(), target, build_type)?;
     match format {
         Format::Json => write_json(&v, None)?,
@@ -832,7 +843,7 @@ fn cmd_explain(
 }
 
 fn cmd_targets(site_path: &Path, format: TextOrJson) -> Result<i32, Fail> {
-    let s = load_valid(site_path, None)?;
+    let s = load_valid(site_path, None, None)?;
     let names: Vec<&str> = s.targets.iter().map(|t| t.name.as_str()).collect();
     match format {
         TextOrJson::Text => {
@@ -859,7 +870,7 @@ fn cmd_status(
     problems_only: bool,
     format: TextOrJson,
 ) -> Result<i32, Fail> {
-    let s = load_valid(site_path, None)?;
+    let s = load_valid(site_path, None, None)?;
     if let Some(t) = target {
         s.target(t)?;
     }
@@ -911,7 +922,7 @@ fn cmd_audit(
     for cve in cves {
         validate_option_values(&[("--cve", Some(cve))])?;
     }
-    let s = load_valid(site_path, None)?;
+    let s = load_valid(site_path, None, None)?;
     let target = s.target(target_name)?;
     audit::run(audit::Args {
         site: &s,
@@ -1030,7 +1041,7 @@ fn cmd_closure(command: &ClosureCmd) -> Result<i32, Fail> {
             json,
             modules,
         } => {
-            let s = load_valid(site, None)?;
+            let s = load_valid(site, None, None)?;
             let report = closure::publish(&closure::PublishArgs {
                 site: &s,
                 target: target.as_deref(),
@@ -1072,7 +1083,7 @@ fn cmd_closure(command: &ClosureCmd) -> Result<i32, Fail> {
             json,
             archive,
         } => {
-            let s = load_valid(site, None)?;
+            let s = load_valid(site, None, None)?;
             let out = closure::verify(&closure::VerifyArgs {
                 site: &s,
                 archive,
@@ -1233,6 +1244,48 @@ fn append_summary(result: &Path, summary: &Path) {
 /// `lines` with `-f` added to each that starts with a name of `force`,
 /// and whether any did; a name that is not an easyconfig file name is
 /// refused with 78.
+/// Refuse the lines `[build_types.NAME]` keeps out of a build of that type:
+/// one that carries a refused option, or names a refused easyconfig.
+fn refuse_strays(s: &schema::Site, build_type: &str, lines: &[util::ListLine]) -> Result<(), Fail> {
+    let Some(bt) = s.build_types.get(build_type) else {
+        return Ok(());
+    };
+    let fnmatch = eb_pipeline::exec::fnmatch;
+    let mut bad = 0;
+    for l in lines {
+        let file = l.easyconfig.rsplit('/').next().unwrap_or(&l.easyconfig);
+        let option = l.args.iter().find_map(|a| {
+            let name = a.split('=').next().unwrap_or(a);
+            (name.starts_with("--") && bt.refuse_options.iter().any(|p| fnmatch(p, name)))
+                .then_some(name)
+        });
+        let why = match option {
+            Some(o) => format!("carries {o}"),
+            None if bt.refuse_easyconfigs.iter().any(|p| fnmatch(p, file)) => {
+                format!("builds {file}")
+            }
+            None => continue,
+        };
+        log(
+            "ERROR",
+            "run",
+            "-",
+            &format!(
+                "a {build_type} build refuses this line, which {why}: {}",
+                l.raw
+            ),
+        );
+        bad += 1;
+    }
+    if bad == 0 {
+        return Ok(());
+    }
+    Err(Fail::new(
+        exit::REFUSED,
+        format!("{bad} line(s) of the list are not built in a {build_type} build: build_types.{build_type} refuses them"),
+    ))
+}
+
 fn force_lines(
     mut lines: Vec<util::ListLine>,
     force: &[String],
@@ -1324,7 +1377,7 @@ fn cmd_plan_or_run(c: &Common, m: Mode) -> Result<i32, Fail> {
         )));
     }
     let (mut s, errs) = {
-        let s = site::load(&c.site)?;
+        let s = site::load_for(&c.site, Some(&c.build_type))?;
         let e = site::validate(&s, None);
         (s, e)
     };
@@ -1434,6 +1487,7 @@ fn cmd_plan_or_run(c: &Common, m: Mode) -> Result<i32, Fail> {
         (name.to_string(), lines)
     };
     let (lines, forced) = force_lines(lines, &c.force)?;
+    refuse_strays(&s, &c.build_type, &lines)?;
     if lines.is_empty() {
         return Err(Fail::usage(format!("input {input_name} holds no lines")));
     }
@@ -1757,7 +1811,7 @@ fn cmd_watch(w: &WatchArgs) -> Result<i32, Fail> {
     .map_err(Fail::usage)?;
     util::refuse_output_alias("--result", w.result, &[("--site", Some(w.site))])
         .map_err(Fail::usage)?;
-    let s = load_valid(w.site, None)?;
+    let s = load_valid(w.site, None, Some(w.build_type))?;
     let target = s.target(w.target)?;
     let Some(conf) = s.watch_on() else {
         return Err(Fail::new(
@@ -2153,10 +2207,11 @@ fn cmd_verify(
     list_path: Option<&Path>,
     recorded_list: bool,
     target: &str,
+    build_type: &str,
     from: &Path,
 ) -> Result<i32, Fail> {
     let (s, errs) = {
-        let s = site::load(site_path)?;
+        let s = site::load_for(site_path, Some(build_type))?;
         let e = site::validate(&s, None);
         (s, e)
     };
@@ -2417,9 +2472,16 @@ fn main() {
             list,
             recorded_list,
             target,
-            build_type: _,
+            build_type,
             from,
-        } => cmd_verify(site, list.as_deref(), *recorded_list, target, from),
+        } => cmd_verify(
+            site,
+            list.as_deref(),
+            *recorded_list,
+            target,
+            build_type,
+            from,
+        ),
         Cmd::Watch {
             site,
             target,

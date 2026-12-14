@@ -108,6 +108,7 @@ So every job that a run or =watch= starts needs the directory, whatever its phas
 | =watch=          | table          | none     | Recording what each install was built against in EESSI.                         |
 | =closure=        | table          | none     | Signed relocatable closure publication and verification, for =closure publish= and =closure verify=. |
 | =build_wrappers= | table of arrays | ={}= | A command that runs one line's build in place of =eb=, by easyconfig file name: ="X.eb" = ["bash", "wrap.sh"]= builds =X.eb= as =bash wrap.sh eb X.eb ...=. Only the build; a fetch or probe runs =eb= itself. =plan= refuses one for a staged rebuild. |
+| =build_types=    | table of tables | ={}= | Values a build type changes over the whole file, =[build_types.NAME]=, applied when a command reads the file with =--build-type NAME=. |
 
 ** =[site]=
 
@@ -732,6 +733,34 @@ With the table and =enabled = true=, =eb-pipeline closure publish= exports a rel
 | =ledger_pubkey=   | string  | none      | Absolute path to the Ed25519 public key (PEM or 64 hex) passed to =eb-stack ledger prove --public-key= and =eb-local closure verify --ledger-pubkey=. |
 | =stack=           | string  | none      | Stack label recorded in the =eb-stack= ledger entry; defaults to =site.stack_generation= or =site.name=.                                     |
 | =actor=           | string  | none      | Actor label recorded in the =eb-stack= ledger entry; defaults to =site.name=.                                                                |
+
+** =[build_types.NAME]=
+
+A command that takes =--build-type NAME= reads the file with this table applied; =check= reads it once as written and once per build type. A test build of the production file, for example, installs under its own root, writes its logs elsewhere, leaves the install directory writable, and refuses a line that names its own destination:
+
+#+begin_src toml
+[build_types.test]
+install_root = "/sw/arch/RHEL9/EB_testing/2026"
+refuse_text = ["EB_production"]
+refuse_options = ["--installp*", "--pref*", "--subdir-*", "--configf*"]
+refuse_easyconfigs = ["ORCA-6.1.1-gompi-2026.1-avx2.eb"]
+[build_types.test.set]
+"filesystems.log_root" = "/sw/arch/RHEL9/EB_testing/2026/logs"
+"filesystems.read_only_installdir" = false
+"filesystems.configs_repo" = "/home/jenkins/easyconfigs-surf-testing"
+"caches.enabled" = false
+"rebuild.enabled" = false
+#+end_src
+
+| Key                  | Type            | Default | Meaning |
+|----------------------+-----------------+---------+---------|
+| =install_root=       | string          | none    | Sets =filesystems.install_root=, and in every target the =site_prefix=, =software_root=, =modules_root= and =fetch_profile.software_prefix= it sets, to this path. |
+| =set=                | table           | ={}=    | Values set by dotted key after =install_root=. A key reaches tables only, never into =targets=; =site.env_overrides= and =build_types= are not set here. |
+| =refuse_text=        | array of string | =[]=    | Text no value of the result may hold, such as the name of the production tree; a value left behind is a usage error that names its key. |
+| =refuse_options=     | array of string | =[]=    | =fnmatch(3)= patterns of option names a list line may not carry, matched against each =--word= of a line before any ===. |
+| =refuse_easyconfigs= | array of string | =[]=    | =fnmatch(3)= patterns of easyconfig file names this build type does not build. |
+
+The order is: this table, then the =EB_PIPELINE__*= variables, then the recipes. When =filesystems.configs_repo= of the result differs from the file's, every value that names the file's one, whole or as one part of a colon-separated list (the =[shards]= =easyconfigs= entry, a robot path in =[scheduler.env]=), names the new one. A run whose list has a refused line stops with 78 before it starts anything, and logs each such line.
 
 ** See also
 
