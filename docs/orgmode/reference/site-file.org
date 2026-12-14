@@ -158,7 +158,7 @@ Each key holds the launch arguments of one role, for every target that does not 
 |---------+--------+---------+--------------------------------------------------------------------------------------------------------|
 | =plan=  | string | none    | =eb-stack stack shard=.                                                                                |
 | =build= | string | none    | The builds of the whole list, of the prelude and of each shard.                                        |
-| =short= | string | none    | Admission, source prefetch, =eb-keep-logs failed= and =eb-keep-logs rotate=.                           |
+| =short= | string | none    | Admission, source prefetch when =[sources].alloc= is unset, =eb-keep-logs failed= and =eb-keep-logs rotate=. |
 | =cpu=   | string | none    | The builds of the CPU-only prerequisites that =stack shard= lifts out, which the target's route wraps. |
 | =cache= | string | none    | =[caches].command=, when the target's entry in =[[caches.targets]]= sets no =alloc=.                   |
 
@@ -450,6 +450,7 @@ The route receipt is the value of the target's =receipt_digest_env= when that va
 | =enabled=         | boolean         | =true=  | =false= turns the phase off.                                                                                                   |
 | =prefetch=        | boolean         | =true=  | Run =eb EASYCONFIG --fetch --robot= for every line before the first build; =false= turns the phase off.                        |
 | =extra_args=      | array of string | =[]=    | Arguments of each prefetch command, after the line's own options.                                                              |
+| =alloc=           | string          | =phase_defaults.short= | Launch arguments of each prefetch command, such as a partition meant for downloads and a time limit a large bundle's sources fit in; unset, those of the =short= role. |
 | =easyconfigs=     | array of string | =[]=    | Robot trees for =stack order= and =stack files= with =--offline-bundle=; falls back to =shards.easyconfigs=.                  |
 | =assets=          | array of table  | =[]=    | Test and runtime files copied into an offline bundle; one =[[sources.assets]]= per file.                                       |
 | =foreign=         | array of table  | =[]=    | Foreign package inputs passed to =eb-stack package inspect=; one =[[sources.foreign]]= per input.                             |

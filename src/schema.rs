@@ -485,6 +485,8 @@ doc_struct! {
         #[serde(default)]
         extra_args: Vec<String> => ("array of string", "[]", false,
             "Extra arguments for the prefetch command, after the line's own. `--disable-robot` drops `--robot`, so a line fetches its own sources only; a line's `--robot=PATH` moves to the front of `--robot-paths`."),
+        alloc: Option<String> => ("string", "phase_defaults.short", false,
+            "Launch arguments of each prefetch command, such as a partition meant for downloads and a time limit a large bundle's sources fit in; unset, those of the `short` role."),
         #[serde(default)]
         easyconfigs: Vec<String> => ("array of string", "[]", false,
             "Robot trees passed to `eb-stack stack order` and `stack files` when `--offline-bundle` is set."),

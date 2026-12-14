@@ -462,7 +462,20 @@ impl<'a> Planner<'a> {
         modules: bool,
         route_phase: Option<&str>,
     ) -> Result<Vec<String>, Fail> {
-        let mut v = self.scope.launch_routed(role, phase, None, route_phase)?;
+        self.wrapped_routed_with(role, phase, None, inner, modules, route_phase)
+    }
+
+    /// `wrapped_routed` with launch arguments that replace the role's.
+    fn wrapped_routed_with(
+        &self,
+        role: Role,
+        phase: &str,
+        args: Option<&str>,
+        inner: Vec<String>,
+        modules: bool,
+        route_phase: Option<&str>,
+    ) -> Result<Vec<String>, Fail> {
+        let mut v = self.scope.launch_routed(role, phase, args, route_phase)?;
         if modules {
             v.extend(self.scope.module_wrap());
         }
@@ -733,6 +746,7 @@ impl<'a> Planner<'a> {
             .sources_on()
             .map(|s| s.extra_args.clone())
             .unwrap_or_default();
+        let alloc = self.site().sources_on().and_then(|s| s.alloc.clone());
         let args = line.args.iter().filter(|x| !x.starts_with("--rebuild"));
         let mut options = vec!["--fetch".into()];
         if extra.iter().any(|x| x == "--disable-robot") {
@@ -751,9 +765,10 @@ impl<'a> Planner<'a> {
         env.extend(self.route_env(unit_role, "sources"));
         Ok(Cmd {
             name: format!("fetch:{name}"),
-            argv: self.wrapped_routed(
+            argv: self.wrapped_routed_with(
                 Role::Short,
                 "sources",
+                alloc.as_deref(),
                 a,
                 true,
                 Self::route_phase(unit_role, "sources"),

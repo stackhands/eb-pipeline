@@ -1590,6 +1590,32 @@ fn fetch_argvs(v: &serde_json::Value) -> Vec<Vec<String>> {
 const ROBOT_LIST: &str = "A-1.eb --robot --rebuild\nB-1.eb --robot=/opt/ec\nC-1.eb --robot=/opt/ec --robot-paths=/opt/x:\nD-1.eb -r\n";
 
 #[test]
+fn sources_alloc_replaces_the_short_role_of_the_prefetch() {
+    // A fetch of a large bundle downloads for longer than the short role's
+    // time limit, and a site may have a partition meant for downloads.
+    let launch = |site: &str| -> Vec<String> {
+        let v = plan_of(site, "Foo-1.0.eb\n", "other");
+        let a = argv_of(&phase(&v, "sources")["commands"][0]);
+        let i = a.iter().position(|x| x == "eb").unwrap();
+        a[..i].to_vec()
+    };
+    let short = launch(&format!("{MINIMAL}\n[sources]\n"));
+    assert!(short.windows(2).any(|w| w == ["-p", "batch"]), "{short:?}");
+    let staged = launch(&format!(
+        "{MINIMAL}\n[sources]\nalloc = \"-p staging -t 2:00:00\"\n"
+    ));
+    assert!(
+        staged.windows(2).any(|w| w == ["-p", "staging"]),
+        "{staged:?}"
+    );
+    assert!(
+        staged.windows(2).any(|w| w == ["-t", "2:00:00"]),
+        "{staged:?}"
+    );
+    assert!(!staged.iter().any(|x| x == "batch"), "{staged:?}");
+}
+
+#[test]
 fn prefetch_keeps_the_robot_by_default() {
     let site = format!("{MINIMAL}\n[sources]\nextra_args = [\"--x\"]\n");
     let v = plan_of(&site, ROBOT_LIST, "other");
