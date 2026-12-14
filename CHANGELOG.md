@@ -4,6 +4,17 @@ All notable changes to this project are documented here.
 
 <!-- towncrier release notes start -->
 
+## 0.10.0 (2026-12-14)
+
+### Features
+
+- `[sources] alloc` gives the prefetch commands launch arguments of their own in place of the `short` role's, such as a partition meant for downloads and a time limit that the sources of a large bundle fit in. A fetch of an R bundle with a thousand extensions ran out of a five-minute `short` limit.
+
+### Fixes
+
+- `run` fetches the sources of the modules a line would build, not of its whole closure. `eb --fetch --robot` takes no account of installed modules, so the prefetch downloaded the sources of every dependency, those EESSI provides included: the CUDA and cuDNN EULAs of lines that only depend on them, and the thousand extensions of an installed R. Each line is now probed with `eb LINE --robot --missing-modules`, logged as `LINE.probe.log`, and only the easyconfigs it names are fetched, with the robot off; a line whose closure is installed fetches nothing, and a line with `--rebuild`, `--force` or `-f` also fetches its own easyconfig. An offline bundle still fetches the whole closure.
+
+
 ## 0.9.3 (2026-12-14)
 
 ### Fixes

@@ -1,1 +1,0 @@
-`[sources] alloc` gives the prefetch commands launch arguments of their own in place of the `short` role's, such as a partition meant for downloads and a time limit that the sources of a large bundle fit in. A fetch of an R bundle with a thousand extensions ran out of a five-minute `short` limit.
