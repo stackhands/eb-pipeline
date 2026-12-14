@@ -37,10 +37,8 @@ struct Args {
     sync: Vec<String>,
 }
 
-enum VerifyCommand {
-    Direct(Vec<String>),
-    Shell(String),
-}
+/// The verifier: a program and its arguments, started with no shell.
+struct VerifyCommand(Vec<String>);
 
 fn main() -> ExitCode {
     let args = match parse(eb_pipeline::util::os_args().into_iter()) {
@@ -679,15 +677,11 @@ fn run(args: &Args, facts: &mut Facts) -> Result<u8, String> {
 
     if let Some(command) = &verify {
         let verify_name = display_verify_command(command);
-        let verify_status = match command {
-            VerifyCommand::Direct(words) => grouped_status(
-                Command::new(&words[0]).args(&words[1..]),
-                args.verify_timeout,
-            ),
-            VerifyCommand::Shell(script) => {
-                grouped_status(Command::new("sh").args(["-c", script]), args.verify_timeout)
-            }
-        };
+        let words = &command.0;
+        let verify_status = grouped_status(
+            Command::new(&words[0]).args(&words[1..]),
+            args.verify_timeout,
+        );
         let verify_status = match verify_status {
             Ok(GroupStatus::Exited(status)) => status,
             Ok(GroupStatus::TimedOut) => {
@@ -924,8 +918,14 @@ fn parse_verify_command(command: &str) -> Result<VerifyCommand, String> {
     if command.trim().is_empty() {
         return Err("`--verify-cmd` must not be empty".into());
     }
+    let no_shell = || {
+        format!(
+            "`--verify-cmd` {} needs a shell, and eb-cvmfs runs none: give a program and its arguments, and put the logic in a program of its own",
+            display_command(&[command])
+        )
+    };
     if requires_shell(command) {
-        return Ok(VerifyCommand::Shell(command.to_string()));
+        return Err(no_shell());
     }
     let words = shell_words::split(command)
         .map_err(|error| format!("cannot parse `--verify-cmd`: {error}"))?;
@@ -933,10 +933,9 @@ fn parse_verify_command(command: &str) -> Result<VerifyCommand, String> {
         return Err("`--verify-cmd` must not be empty".into());
     }
     if is_assignment(&words[0]) || is_shell_word(&words[0]) {
-        Ok(VerifyCommand::Shell(command.to_string()))
-    } else {
-        Ok(VerifyCommand::Direct(words))
+        return Err(no_shell());
     }
+    Ok(VerifyCommand(words))
 }
 
 fn is_assignment(word: &str) -> bool {
@@ -1052,12 +1051,7 @@ fn requires_shell(command: &str) -> bool {
 }
 
 fn display_verify_command(command: &VerifyCommand) -> String {
-    match command {
-        VerifyCommand::Direct(words) => {
-            display_command(&words.iter().map(String::as_str).collect::<Vec<_>>())
-        }
-        VerifyCommand::Shell(script) => display_command(&["sh", "-c", script]),
-    }
+    display_command(&command.0.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
 fn display_command(words: &[&str]) -> String {
@@ -1113,23 +1107,19 @@ mod tests {
     }
 
     #[test]
-    fn verification_uses_a_shell_only_for_shell_syntax() {
+    fn verification_runs_a_program_and_refuses_shell_syntax() {
         let direct = parse_verify_command("check --path 'two words'").unwrap();
         assert_eq!(display_verify_command(&direct), "check --path 'two words'");
-
-        let shell = parse_verify_command("test -s \"$CACHE\" && check").unwrap();
-        assert_eq!(
-            display_verify_command(&shell),
-            "sh -c 'test -s \"$CACHE\" && check'"
-        );
-
-        let builtin = parse_verify_command("command -v check").unwrap();
-        assert_eq!(display_verify_command(&builtin), "sh -c 'command -v check'");
-
-        let heredoc = parse_verify_command("cat <<'EOF'\n'\nEOF").unwrap();
-        assert_eq!(
-            display_verify_command(&heredoc),
-            "sh -c 'cat <<'\\''EOF'\\''\n'\\''\nEOF'"
-        );
+        for shell in [
+            "test -s \"$CACHE\" && check",
+            "command -v check",
+            "A=1 check",
+            "cat <<'EOF'\n'\nEOF",
+        ] {
+            let Err(e) = parse_verify_command(shell) else {
+                panic!("{shell} accepted");
+            };
+            assert!(e.contains("needs a shell, and eb-cvmfs runs none"), "{e}");
+        }
     }
 }

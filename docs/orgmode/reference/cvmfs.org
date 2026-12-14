@@ -44,8 +44,8 @@ eb-cvmfs --verify-cmd '/opt/site/bin/check-cache --root "/cvmfs/repo.example"' \
   repo.example -- /opt/site/bin/sync-module-cache
 #+end_src
 
-When CMD contains only an external command, arguments and quoting, =eb-cvmfs= splits it into an argument vector and starts the command directly.
-Shell built-ins or syntax such as environment expansion, pipelines, =&&=, redirection or globbing make =eb-cvmfs= run =sh -c CMD= instead.
+=eb-cvmfs= splits CMD, by its quoting, into a program and its arguments and starts the program directly; it runs no shell.
+CMD with a shell built-in, an assignment, or syntax such as environment expansion, a pipeline, =&&=, redirection or globbing is refused with exit 2 before the transaction opens.
 Single-quote the complete CMD at the outer command line when expansion should happen in that inner shell rather than in the shell that starts =eb-cvmfs=.
 
 ** Execution order

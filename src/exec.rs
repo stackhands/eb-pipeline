@@ -172,6 +172,17 @@ fn owned_dir_problem(d: &Path) -> Option<&'static str> {
     }
 }
 
+/// The job directory `template` names for `job` and `user`; None when it
+/// names `{user}` and the user is not known, rather than an empty name.
+fn fill_job_dir(template: &str, job: &str, user: Option<&str>) -> Option<String> {
+    let t = template.replace("{job}", job);
+    match user {
+        Some(u) => Some(t.replace("{user}", u)),
+        None if t.contains("{user}") => None,
+        None => Some(t),
+    }
+}
+
 /// `exec job-dir`: replace `{job}` and `{user}` of EB_PIPELINE_JOB_DIR with
 /// the Slurm job id and the job's user, refuse a directory that is a link,
 /// that another user owns or that the job cannot write to, then replace
@@ -184,11 +195,15 @@ pub fn job_dir(resume: bool, cmd: &[String]) -> i32 {
         say("SLURM_JOB_ID is not set, so filesystems.job_dir names no directory");
         return FAILED;
     };
-    let user = var("SLURM_JOB_USER")
-        .or_else(effective_user)
-        .unwrap_or_default();
     let template = std::env::var("EB_PIPELINE_JOB_DIR").unwrap_or_default();
-    let mut d = PathBuf::from(template.replace("{job}", &job).replace("{user}", &user));
+    let user = var("SLURM_JOB_USER").or_else(effective_user);
+    let Some(filled) = fill_job_dir(&template, &job, user.as_deref()) else {
+        say(&format!(
+            "filesystems.job_dir names {{user}}, and neither SLURM_JOB_USER nor the user database gives the user of job {job}"
+        ));
+        return FAILED;
+    };
+    let mut d = PathBuf::from(filled);
     if let Some(why) = owned_dir_problem(&d) {
         return job_dir_refused(&job, &d, why);
     }
@@ -380,6 +395,19 @@ pub fn modules(cmd: &[String]) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_job_dir_with_an_unknown_user_is_refused_not_left_empty() {
+        assert_eq!(
+            super::fill_job_dir("/s/{user}/{job}", "7", Some("ann")).as_deref(),
+            Some("/s/ann/7")
+        );
+        assert_eq!(super::fill_job_dir("/s/{user}/{job}", "7", None), None);
+        assert_eq!(
+            super::fill_job_dir("/s/{job}", "7", None).as_deref(),
+            Some("/s/7")
+        );
+    }
+
     use super::*;
 
     #[test]

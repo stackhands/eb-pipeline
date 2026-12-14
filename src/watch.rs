@@ -1223,17 +1223,15 @@ pub fn abi_baseline(p: &Planner, work: &Path, conf: &AbiDrift) -> Result<AbiBase
     let mut fields = BTreeMap::new();
     for (field, cmd_text) in &conf.probe {
         let out = work.join(format!("abi-{field}.txt"));
-        // The probe is a command line of the site file, which `sh` runs.
-        let argv = vec![
+        // The probe is a program and its arguments; no shell runs it.
+        let mut argv = vec![
             crate::util::self_exe(),
             "exec".into(),
             "capture".into(),
             out.display().to_string(),
             "--".into(),
-            "sh".into(),
-            "-c".into(),
-            cmd_text.clone(),
         ];
+        argv.extend(cmd_text.argv().iter().cloned());
         let cmd = p.plan_role_cmd("watch", argv)?;
         let log_path = work.join(format!("abi-{field}.log"));
         let code = exec_logged(&cmd, &p.scope.env(), &p.scope.eessi_unset_env(), &log_path)?;

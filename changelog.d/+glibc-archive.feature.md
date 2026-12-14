@@ -1,0 +1,1 @@
+Releases carry `eb-pipeline-x86_64-unknown-linux-gnu.tar.xz`, linked against glibc 2.34 (RHEL 9) so that user and group names resolve through NSS: a site whose users or groups are only in a directory service such as SSSD needs it, since a static musl binary reads only `/etc/passwd` and `/etc/group`.

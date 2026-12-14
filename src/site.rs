@@ -1325,10 +1325,18 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
                         "watch.abi_drift.probe.{field}: use letters, digits, `.`, `_` and `-`"
                     ));
                 }
-                if cmd.trim().is_empty() {
-                    e.push(format!(
-                        "watch.abi_drift.probe.{field}: command must not be empty"
-                    ));
+                match cmd {
+                    crate::schema::ProbeCommand::Text(_) => e.push(format!(
+                        "watch.abi_drift.probe.{field}: a string, a shell command line, was removed in 0.11.0; eb-pipeline runs no shell: give the program and its arguments as an array, such as [\"ldd\", \"--version\"]"
+                    )),
+                    crate::schema::ProbeCommand::Argv(v)
+                        if v.first().is_none_or(|w| w.trim().is_empty()) =>
+                    {
+                        e.push(format!(
+                            "watch.abi_drift.probe.{field}: command must not be empty"
+                        ));
+                    }
+                    crate::schema::ProbeCommand::Argv(_) => {}
                 }
             }
             for (field, providers) in &a.providers {

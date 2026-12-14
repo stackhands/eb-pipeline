@@ -1162,7 +1162,7 @@ pub(crate) mod atomic_test_support {
     }
 
     pub(crate) fn spawned_and_reaped_pid() -> libc::pid_t {
-        let mut child = Command::new("sh").arg("-c").arg("exit 0").spawn().unwrap();
+        let mut child = Command::new("true").spawn().unwrap();
         let pid = child.id() as libc::pid_t;
         let _ = child.wait();
         pid

@@ -1,0 +1,1 @@
+`watch.abi_drift.probe` takes each field's command as a program and its arguments, and a string, which `sh` ran before, is refused; `eb-cvmfs --verify-cmd` refuses a value that needs a shell instead of running `sh -c`. `exec job-dir` refuses a `filesystems.job_dir` that names `{user}` when the job's user is not known, instead of leaving the name empty.

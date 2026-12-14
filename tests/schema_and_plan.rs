@@ -2246,6 +2246,25 @@ fn the_removed_module_shell_keys_are_refused() {
 }
 
 #[test]
+fn an_abi_probe_is_a_program_not_a_shell_line() {
+    let with = |probe: &str| {
+        format!(
+            "{MINIMAL}\n[watch.abi_drift]\nenabled = true\n[watch.abi_drift.probe]\nglibc = {probe}\n[watch.abi_drift.providers]\nglibc = [\"glibc-2.39.eb\"]\n"
+        )
+    };
+    let errs = |probe: &str| site::validate(&site::parse(&with(probe)).unwrap(), None);
+    assert!(errs(r#"["ldd", "--version"]"#).is_empty());
+    assert_eq!(
+        errs(r#""ldd --version | head -1""#),
+        ["watch.abi_drift.probe.glibc: a string, a shell command line, was removed in 0.11.0; eb-pipeline runs no shell: give the program and its arguments as an array, such as [\"ldd\", \"--version\"]"]
+    );
+    assert_eq!(
+        errs("[]"),
+        ["watch.abi_drift.probe.glibc: command must not be empty"]
+    );
+}
+
+#[test]
 fn a_build_wrapper_runs_one_line_and_not_the_others() {
     let site = format!("{MINIMAL}\n[build_wrappers]\n\"Foo-1.0.eb\" = [\"bash\", \"wrap.sh\"]\n");
     assert!(site::validate(&site::parse(&site).unwrap(), None).is_empty());

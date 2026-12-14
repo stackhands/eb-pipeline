@@ -712,6 +712,27 @@ fn d_when() -> String {
     "clean".into()
 }
 
+/// A `watch.abi_drift.probe` value: a program and its arguments. A string,
+/// a shell command line before 0.11.0, is read only to be refused.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ProbeCommand {
+    /// The program and its arguments, run with no shell.
+    Argv(Vec<String>),
+    /// A shell command line; refused.
+    Text(String),
+}
+
+impl ProbeCommand {
+    /// The program and its arguments; empty for a refused string.
+    pub fn argv(&self) -> &[String] {
+        match self {
+            ProbeCommand::Argv(v) => v,
+            ProbeCommand::Text(_) => &[],
+        }
+    }
+}
+
 doc_struct! {
     /// Host ABI fingerprint checks that trigger selective watch rebuilds.
     AbiDrift {
@@ -719,8 +740,8 @@ doc_struct! {
         enabled: bool => ("boolean", "false", false,
             "Set true to compare a host ABI fingerprint during `watch`; false leaves `watch` byte-identical to earlier behavior."),
         #[serde(default)]
-        probe: BTreeMap<String, String> => ("table of string", "{}", false,
-            "One shell command per fingerprint field; `watch` runs each in the target environment and stores the field's trimmed standard output."),
+        probe: BTreeMap<String, ProbeCommand> => ("table of array of string", "{}", false,
+            "One command per fingerprint field, as a program and its arguments: `glibc = [\"ldd\", \"--version\"]`; `watch` runs each in the target environment, with no shell, and stores the field's trimmed standard output."),
         #[serde(default)]
         providers: BTreeMap<String, Vec<String>> => ("table of array of string", "{}", false,
             "One list of provider easyconfig file names per field; when a field changes, `watch` gives these names to `eb-stack rebuild-set --changed`."),

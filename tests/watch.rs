@@ -401,7 +401,7 @@ fn abi_drift_can_trigger_selective_rebuilds_from_mapped_providers() {
 [watch.abi_drift]
 enabled = true
 [watch.abi_drift.probe]
-glibc = "printf '%s' \"${GLIBC_ABI:-}\""
+glibc = ["printenv", "GLIBC_ABI"]
 [watch.abi_drift.providers]
 glibc = ["CMake-3.27.6-GCCcore-13.2.0.eb"]
 "#,
@@ -444,7 +444,7 @@ fn abi_drift_does_not_hide_a_gone_install() {
 [watch.abi_drift]
 enabled = true
 [watch.abi_drift.probe]
-glibc = "printf '%s' \"${GLIBC_ABI:-}\""
+glibc = ["printenv", "GLIBC_ABI"]
 [watch.abi_drift.providers]
 glibc = ["CMake-3.27.6-GCCcore-13.2.0.eb"]
 "#,
@@ -478,7 +478,7 @@ fn abi_drift_refuses_changed_fields_without_providers() {
 [watch.abi_drift]
 enabled = true
 [watch.abi_drift.probe]
-glibc = "printf '%s' \"${GLIBC_ABI:-}\""
+glibc = ["printenv", "GLIBC_ABI"]
 "#,
     );
     let mut vars = eessi_vars(&t, "2023.06");

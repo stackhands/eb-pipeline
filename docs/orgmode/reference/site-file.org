@@ -688,13 +688,13 @@ A record that fails is a =WARN= line, and the run exits as it would have without
 
 ** =[watch.abi_drift]=
 
-With the table and =enabled = true=, =watch= runs each command of =probe= in the target environment, trims each command's standard output, and compares the resulting field map with the baseline in the watch state.
+With the table and =enabled = true=, =watch= runs each command of =probe= in the target environment, with no shell, trims each command's standard output, and compares the resulting field map with the baseline in the watch state.
 For each field whose value changed, =watch= reads =providers.FIELD= and passes those easyconfig file names to =eb-stack rebuild-set --changed=.
 
 | Key         | Type                     | Default | Meaning                                                                                                                                             |
 |-------------+--------------------------+---------+-----------------------------------------------------------------------------------------------------------------------------------------------------|
 | =enabled=   | boolean                  | =false= | =true= enables ABI drift checks; =false= leaves =watch= byte-identical to earlier behavior.                                                       |
-| =probe=     | table of string          | ={}=    | One shell command per field; each command's trimmed standard output is the field value. Required when enabled.                                    |
+| =probe=     | table of array of string | ={}=    | One command per field, as a program and its arguments: =glibc = ["ldd", "--version"]=; it runs with no shell, and its trimmed standard output is the field value. Required when enabled. |
 | =providers= | table of array of string | ={}=    | One provider easyconfig file-name list per field. A changed field with no providers is refused, as =watch= cannot compute a selective rebuild set. |
 
 ** =[closure]=
