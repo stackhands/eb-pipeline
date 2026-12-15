@@ -1,0 +1,692 @@
+//! `eb-pipeline exec kvm`: run one job script inside a disposable KVM guest
+//! as the calling, unprivileged user.
+//!
+//! The guest's root and each share are exported by virtiofsd at the same
+//! absolute path; the guest has no network, only loopback. QEMU runs with
+//! `,enforce` on the CPU model, so a model the host cannot provide fails
+//! rather than running with fewer features. Exit status: the job's, read from
+//! the guest's status port; 120 a guest init error; 124 a timeout; 125 no
+//! status from the guest; 2 a refused request.
+
+use std::ffi::CString;
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// What `exec kvm` was asked to run.
+#[derive(Debug, Clone, Default)]
+pub struct KvmJob {
+    /// Pinned QEMU helper directory: `bin/qemu-system-x86_64`,
+    /// `bin/virtiofsd`, `guest/vmlinuz`, `guest/initramfs.img`.
+    pub runtime_root: Option<PathBuf>,
+    /// SHA-256 of the admitted context receipt, lowercase hex.
+    pub receipt_digest: String,
+    /// Guest root filesystem, exported read-only.
+    pub root: PathBuf,
+    /// Extra read-only shares.
+    pub ro: Vec<PathBuf>,
+    /// Writable shares.
+    pub rw: Vec<PathBuf>,
+    /// vCPUs.
+    pub cpus: u32,
+    /// Guest RAM in MiB.
+    pub mem: u64,
+    /// QEMU `-cpu` string; must contain `,enforce`.
+    pub cpu: Option<String>,
+    /// HOME inside the guest; the first writable share when unset.
+    pub home: Option<PathBuf>,
+    /// Working directory inside the guest; HOME when unset.
+    pub cwd: Option<PathBuf>,
+    /// Host directory for console.log, status and the virtiofsd logs.
+    pub logdir: Option<PathBuf>,
+    /// Seconds before the guest is stopped.
+    pub timeout: Option<u64>,
+    /// An interactive guest shell on this terminal instead of the job.
+    pub shell: bool,
+    /// The site architecture root the guest builds into, `kb.arch`; a
+    /// physical directory.
+    pub site_arch: Option<PathBuf>,
+    /// The identity files (passwd, group, hosts) the guest uses, `kb.identity`.
+    pub identity: Option<PathBuf>,
+    /// The KVM device; QEMU never falls back to TCG.
+    pub kvm_device: PathBuf,
+    /// The job script.
+    pub job: Option<PathBuf>,
+}
+
+/// The Ice Lake candidate the KVM route was proven with.
+pub const DEFAULT_CPU: &str = "Icelake-Server-v7,vendor=GenuineIntel,hle=off,rtm=off,ibrs-all=off,la57=off,pcid=off,taa-no=off,enforce";
+
+/// The longest kernel command line the guest kernel takes, in bytes.
+pub const APPEND_LIMIT: usize = 2000;
+
+const REFUSED: i32 = 2;
+const TIMED_OUT: i32 = 124;
+const NO_STATUS: i32 = 125;
+
+fn say(msg: &str) {
+    let _ = writeln!(std::io::stderr(), "kvm-job: {msg}");
+}
+
+/// Whether the `-cpu` string enforces its model and is not a passthrough.
+pub fn cpu_problem(cpu: &str) -> Option<&'static str> {
+    if !format!(",{cpu},").contains(",enforce,") {
+        return Some("--cpu must contain ,enforce");
+    }
+    if cpu.starts_with("host") || cpu.starts_with("max") {
+        return Some("host/max CPU passthrough is not allowed");
+    }
+    None
+}
+
+/// `kb.admission=DIGEST`, for a SHA-256 in lowercase hex only.
+pub fn admission_argument(digest: &str) -> Option<String> {
+    let ok = digest.len() == 64
+        && digest
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    ok.then(|| format!("kb.admission={digest}"))
+}
+
+/// The physical directory `p` names, refused when it is not a directory or
+/// holds a blank, a colon or a comma, which the kernel command line and the
+/// share list would split on.
+pub fn canon(p: &Path) -> Result<PathBuf, String> {
+    let c = std::fs::canonicalize(p).map_err(|_| format!("not a directory: {}", p.display()))?;
+    if !c.is_dir() {
+        return Err(format!("not a directory: {}", p.display()));
+    }
+    let s = c.to_string_lossy();
+    if s.chars()
+        .any(|ch| ch.is_whitespace() || ch == ':' || ch == ',')
+    {
+        return Err(format!("unsupported character in path: {s}"));
+    }
+    Ok(c)
+}
+
+/// Whether `p` is visible in the guest: inside a share, or anywhere when the
+/// root is the host's.
+pub fn visible(p: &Path, root: &Path, shares: &[PathBuf]) -> bool {
+    shares.iter().any(|d| p.starts_with(d)) || root == Path::new("/")
+}
+
+/// The last `KB_EXIT=N` the guest wrote to its status port.
+pub fn guest_exit(status: &str) -> Option<i32> {
+    status.lines().rev().find_map(|l| {
+        let d: String = l
+            .strip_prefix("KB_EXIT=")?
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        d.parse().ok()
+    })
+}
+
+fn access(p: &Path, mode: libc::c_int) -> bool {
+    let Ok(c) = CString::new(p.as_os_str().as_encoded_bytes()) else {
+        return false;
+    };
+    // SAFETY: a NUL-terminated path and a mode.
+    unsafe { libc::access(c.as_ptr(), mode) == 0 }
+}
+
+fn user_name(uid: u32) -> String {
+    let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut buf = vec![0 as libc::c_char; 4096];
+    let mut out: *mut libc::passwd = std::ptr::null_mut();
+    // SAFETY: valid buffers; `out` is set only on success.
+    let rc = unsafe { libc::getpwuid_r(uid, &mut pw, buf.as_mut_ptr(), buf.len(), &mut out) };
+    if rc == 0 && !out.is_null() {
+        // SAFETY: getpwuid_r filled pw_name with a NUL-terminated string in buf.
+        let n = unsafe { std::ffi::CStr::from_ptr(pw.pw_name) };
+        if let Ok(s) = n.to_str() {
+            if !s.is_empty() {
+                return s.to_string();
+            }
+        }
+    }
+    std::env::var("USER")
+        .ok()
+        .filter(|u| !u.is_empty())
+        .unwrap_or_else(|| format!("uid{uid}"))
+}
+
+fn groups() -> Vec<u32> {
+    // SAFETY: a first call with size 0 returns the count.
+    let n = unsafe { libc::getgroups(0, std::ptr::null_mut()) };
+    let mut g = vec![0 as libc::gid_t; n.max(0) as usize];
+    // SAFETY: `g` holds `n` entries.
+    let n = unsafe { libc::getgroups(n, g.as_mut_ptr()) };
+    g.truncate(n.max(0) as usize);
+    // SAFETY: no arguments.
+    let primary = unsafe { libc::getegid() };
+    // `id -G` lists the effective group first, then the others once each.
+    let mut out = vec![primary];
+    out.extend(g.into_iter().filter(|x| *x != primary));
+    out
+}
+
+fn uname() -> (String, String) {
+    let mut u: libc::utsname = unsafe { std::mem::zeroed() };
+    // SAFETY: `u` is a valid buffer for uname(2).
+    if unsafe { libc::uname(&mut u) } != 0 {
+        return (String::new(), String::new());
+    }
+    let f = |a: &[libc::c_char]| {
+        // SAFETY: uname(2) NUL-terminates each field.
+        unsafe { std::ffi::CStr::from_ptr(a.as_ptr()) }
+            .to_string_lossy()
+            .into_owned()
+    };
+    (f(&u.nodename), f(&u.release))
+}
+
+fn now() -> String {
+    chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+/// A new directory, mode 0700, under `parent`.
+fn private_dir(parent: &Path) -> Result<PathBuf, String> {
+    let tmpl = parent.join("kvm-job.XXXXXX");
+    let mut b = CString::new(tmpl.as_os_str().as_encoded_bytes())
+        .map_err(|_| "runtime directory path holds a NUL".to_string())?
+        .into_bytes_with_nul();
+    // SAFETY: a writable NUL-terminated template ending in XXXXXX.
+    let p = unsafe { libc::mkdtemp(b.as_mut_ptr().cast()) };
+    if p.is_null() {
+        return Err(format!(
+            "cannot create a directory in {}: {}",
+            parent.display(),
+            std::io::Error::last_os_error()
+        ));
+    }
+    b.pop();
+    let d = PathBuf::from(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(b));
+    std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700))
+        .map_err(|e| format!("cannot restrict {}: {e}", d.display()))?;
+    Ok(d)
+}
+
+fn log_file(p: &Path) -> Result<File, String> {
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o644)
+        .open(p)
+        .map_err(|e| format!("cannot write {}: {e}", p.display()))
+}
+
+/// The children of one guest: stopped and reaped when dropped.
+struct Children(Vec<Child>);
+
+impl Drop for Children {
+    fn drop(&mut self) {
+        for c in &mut self.0 {
+            let _ = c.kill();
+        }
+        for c in &mut self.0 {
+            let _ = c.wait();
+        }
+    }
+}
+
+fn die_with_parent(c: &mut Command) {
+    // SAFETY: prctl is async-signal-safe; no allocation in the closure.
+    unsafe {
+        c.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            Ok(())
+        });
+    }
+}
+
+/// Start virtiofsd for one share and wait for its socket.
+fn start_share(
+    here: &Path,
+    rundir: &Path,
+    logdir: &Path,
+    tag: &str,
+    dir: &Path,
+    readonly: bool,
+    children: &mut Children,
+) -> Result<(), String> {
+    let log = log_file(&logdir.join(format!("virtiofsd-{tag}.log")))?;
+    let err = log.try_clone().map_err(|e| e.to_string())?;
+    let mut c = Command::new(here.join("bin/virtiofsd"));
+    c.current_dir(rundir)
+        .arg(format!("--socket-path={tag}.sock"))
+        .arg(format!("--shared-dir={}", dir.display()))
+        .args([
+            "--sandbox=none",
+            "--inode-file-handles=never",
+            "--rlimit-nofile=0",
+            "--log-level=warn",
+        ]);
+    if readonly {
+        c.arg("--readonly");
+    }
+    c.arg("--cache=never")
+        .stdin(Stdio::null())
+        .stdout(log)
+        .stderr(err);
+    die_with_parent(&mut c);
+    let child = c
+        .spawn()
+        .map_err(|e| format!("cannot start virtiofsd for {}: {e}", dir.display()))?;
+    children.0.push(child);
+    let sock = rundir.join(format!("{tag}.sock"));
+    for _ in 0..100 {
+        if std::fs::symlink_metadata(&sock).is_ok_and(|m| m.file_type().is_socket()) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err(format!(
+        "virtiofsd for {} did not start (see {}/virtiofsd-{tag}.log)",
+        dir.display(),
+        logdir.display()
+    ))
+}
+
+/// Run QEMU, stopping it with SIGTERM after `timeout` and SIGKILL 30 s later.
+/// Returns QEMU's status, 124 when it was stopped for the timeout.
+fn run_qemu(mut c: Command, timeout: Option<u64>) -> Result<i32, String> {
+    die_with_parent(&mut c);
+    let mut child = c.spawn().map_err(|e| format!("cannot start QEMU: {e}"))?;
+    let code = |s: std::process::ExitStatus| {
+        use std::os::unix::process::ExitStatusExt as _;
+        s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0))
+    };
+    let Some(secs) = timeout else {
+        return child.wait().map(code).map_err(|e| e.to_string());
+    };
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    loop {
+        if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
+            return Ok(code(s));
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    // SAFETY: signalling our own child by its pid.
+    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+    let grace = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < grace {
+        if child.try_wait().map_err(|e| e.to_string())?.is_some() {
+            return Ok(TIMED_OUT);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    Ok(TIMED_OUT)
+}
+
+/// `exec kvm`: see the module documentation.
+pub fn run(job: &KvmJob) -> i32 {
+    match run_steps(job) {
+        Ok(rc) => rc,
+        Err(m) => {
+            say(&m);
+            REFUSED
+        }
+    }
+}
+
+fn run_steps(j: &KvmJob) -> Result<i32, String> {
+    let runtime_root = j
+        .runtime_root
+        .clone()
+        .or_else(|| {
+            std::env::var_os("KB_RUNTIME_ROOT")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        })
+        .ok_or("--runtime-root is required")?;
+    let admission =
+        admission_argument(&j.receipt_digest).ok_or("invalid admission receipt digest")?;
+    // SAFETY: no arguments.
+    let uid = unsafe { libc::getuid() };
+    if uid == 0 {
+        return Err("run as the unprivileged build user, not root".into());
+    }
+    if !j.shell && j.job.is_none() {
+        return Err("no job script given".into());
+    }
+    let cpu = j
+        .cpu
+        .clone()
+        .or_else(|| std::env::var("KB_CPU").ok().filter(|v| !v.is_empty()))
+        .unwrap_or_else(|| DEFAULT_CPU.to_string());
+    if let Some(p) = cpu_problem(&cpu) {
+        return Err(p.into());
+    }
+    let kvm = &j.kvm_device;
+    if !access(kvm, libc::R_OK | libc::W_OK) {
+        return Err(format!(
+            "{} not accessible; refusing to fall back to TCG",
+            kvm.display()
+        ));
+    }
+    let here = canon(&runtime_root)?;
+    let root = canon(&j.root)?;
+    let ro: Vec<PathBuf> = j.ro.iter().map(|p| canon(p)).collect::<Result<_, _>>()?;
+    let mut rw = Vec::new();
+    for p in &j.rw {
+        let c = canon(p)?;
+        if !access(&c, libc::W_OK) {
+            return Err(format!("not writable by uid {uid}: {}", c.display()));
+        }
+        rw.push(c);
+    }
+    let home = j
+        .home
+        .clone()
+        .or_else(|| rw.first().cloned())
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    let cwd = j.cwd.clone().unwrap_or_else(|| home.clone());
+    let job = match &j.job {
+        None => None,
+        Some(p) => {
+            let c = std::fs::canonicalize(p)
+                .ok()
+                .filter(|c| c.is_file())
+                .ok_or("job script not found")?;
+            let shares: Vec<PathBuf> = rw.iter().chain(ro.iter()).cloned().collect();
+            if !visible(&c, &root, &shares) {
+                return Err(format!(
+                    "job script {} is not inside a shared directory",
+                    c.display()
+                ));
+            }
+            Some(c)
+        }
+    };
+    let logdir = match &j.logdir {
+        Some(d) => d.clone(),
+        None => std::env::current_dir()
+            .map_err(|e| e.to_string())?
+            .join(format!(
+                "kvm-job-logs.{}",
+                chrono::Local::now().format("%Y%m%dT%H%M%S")
+            )),
+    };
+    std::fs::create_dir_all(&logdir)
+        .map_err(|e| format!("cannot create {}: {e}", logdir.display()))?;
+    let logdir = std::fs::canonicalize(&logdir).map_err(|e| e.to_string())?;
+    let runtime_parent = std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .ok_or("XDG_RUNTIME_DIR: Slurm job-local runtime directory required")?;
+    let rundir = private_dir(&runtime_parent)?;
+    let result = guest(
+        j,
+        &here,
+        &root,
+        &ro,
+        &rw,
+        &home,
+        &cwd,
+        job.as_deref(),
+        &logdir,
+        &rundir,
+        &cpu,
+        &admission,
+        uid,
+    );
+    let _ = std::fs::remove_dir_all(&rundir);
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn guest(
+    j: &KvmJob,
+    here: &Path,
+    root: &Path,
+    ro: &[PathBuf],
+    rw: &[PathBuf],
+    home: &Path,
+    cwd: &Path,
+    job: Option<&Path>,
+    logdir: &Path,
+    rundir: &Path,
+    cpu: &str,
+    admission: &str,
+    uid: u32,
+) -> Result<i32, String> {
+    let mut append =
+        format!("console=ttyS0 panic=-1 quiet loglevel=4 nopv rdinit=/init {admission}");
+    if let Some(arch) = &j.site_arch {
+        if canon(arch)? != *arch {
+            return Err(format!(
+                "the site architecture root {} is not a physical directory",
+                arch.display()
+            ));
+        }
+        append.push_str(&format!(" kb.arch={}", arch.display()));
+    }
+    if let Some(id) = &j.identity {
+        append.push_str(&format!(" kb.identity={}", canon(id)?.display()));
+    }
+    let mut children = Children(Vec::new());
+    let mut devs: Vec<String> = Vec::new();
+    let mut share =
+        |tag: &str, dir: &Path, readonly: bool, children: &mut Children| -> Result<(), String> {
+            start_share(here, rundir, logdir, tag, dir, readonly, children)?;
+            devs.extend([
+                "-chardev".into(),
+                format!("socket,id={tag},path={tag}.sock"),
+                "-device".into(),
+                format!("vhost-user-fs-pci,chardev={tag},tag={tag}"),
+            ]);
+            Ok(())
+        };
+    share("r0", root, true, &mut children)?;
+    let mut n = 1;
+    for d in ro {
+        let tag = format!("s{n}");
+        share(&tag, d, true, &mut children)?;
+        append.push_str(&format!(" kb.share={tag}:ro:{}", d.display()));
+        n += 1;
+    }
+    for d in rw {
+        let tag = format!("s{n}");
+        share(&tag, d, false, &mut children)?;
+        append.push_str(&format!(" kb.share={tag}:rw:{}", d.display()));
+        n += 1;
+    }
+    // SAFETY: no arguments.
+    let gid = unsafe { libc::getgid() };
+    let groups = groups()
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    append.push_str(&format!(
+        " kb.uid={uid} kb.gid={gid} kb.groups={groups} kb.user={} kb.home={} kb.cwd={}",
+        user_name(uid),
+        home.display(),
+        cwd.display()
+    ));
+    if let Some(job) = job {
+        append.push_str(&format!(" kb.job={}", job.display()));
+    }
+    if j.shell {
+        append.push_str(" kb.shell=1");
+    }
+    if append.len() >= APPEND_LIMIT {
+        for part in append.split(' ') {
+            say(&format!(
+                "cmdline {:5} {}",
+                part.len(),
+                part.split('=').next().unwrap_or(part)
+            ));
+        }
+        return Err(format!(
+            "kernel command line too long ({} bytes); use fewer/shorter shares",
+            append.len()
+        ));
+    }
+    log_file(&logdir.join("status"))?;
+    let console = if j.shell {
+        vec!["-serial".to_string(), "mon:stdio".into()]
+    } else {
+        vec![
+            "-serial".to_string(),
+            format!("file:{}/console.log", logdir.display()),
+        ]
+    };
+    let mut argv: Vec<String> = vec![
+        here.join("bin/qemu-system-x86_64").display().to_string(),
+        "-name".into(),
+        "kvm-job".into(),
+        "-nodefaults".into(),
+        "-no-user-config".into(),
+        "-display".into(),
+        "none".into(),
+        "-no-reboot".into(),
+        "-machine".into(),
+        "q35,accel=kvm,usb=off,dump-guest-core=off".into(),
+        "-cpu".into(),
+        cpu.into(),
+        "-smp".into(),
+        j.cpus.to_string(),
+        "-m".into(),
+        j.mem.to_string(),
+        "-object".into(),
+        format!("memory-backend-memfd,id=mem,size={}M,share=on", j.mem),
+        "-numa".into(),
+        "node,memdev=mem".into(),
+        "-sandbox".into(),
+        "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny".into(),
+        "-nic".into(),
+        "none".into(),
+        "-device".into(),
+        "virtio-rng-pci".into(),
+        "-kernel".into(),
+        here.join("guest/vmlinuz").display().to_string(),
+        "-initrd".into(),
+        here.join("guest/initramfs.img").display().to_string(),
+        "-append".into(),
+        append,
+    ];
+    argv.extend(console);
+    argv.extend([
+        "-serial".into(),
+        format!("file:{}/status", logdir.display()),
+    ]);
+    argv.extend(devs);
+    let line = argv
+        .iter()
+        .map(|a| crate::util::quote(a))
+        .collect::<Vec<_>>()
+        .join(" ");
+    crate::util::write_atomic(
+        &logdir.join("qemu-cmdline.txt"),
+        format!("{line}\n").as_bytes(),
+    )
+    .map_err(|e| format!("cannot write qemu-cmdline.txt: {e}"))?;
+    let (host, kernel) = uname();
+    let mut info = format!(
+        "start: {} host={host} kernel={kernel} uid={uid}\ncpu: {cpu}\nroot(ro): {}\n",
+        now(),
+        root.display()
+    );
+    for d in ro {
+        info.push_str(&format!("ro: {}\n", d.display()));
+    }
+    for d in rw {
+        info.push_str(&format!("rw: {}\n", d.display()));
+    }
+    info.push_str(&format!(
+        "job: {}\n",
+        job.map_or_else(|| "<shell>".to_string(), |p| p.display().to_string())
+    ));
+    let info_path = logdir.join("run-info.txt");
+    crate::util::write_atomic(&info_path, info.as_bytes())
+        .map_err(|e| format!("cannot write run-info.txt: {e}"))?;
+    let stderr_path = logdir.join("qemu-stderr.log");
+    let mut c = Command::new(&argv[0]);
+    c.args(&argv[1..])
+        .current_dir(rundir)
+        .stderr(log_file(&stderr_path)?);
+    if !j.shell {
+        c.stdin(Stdio::null());
+    }
+    let qrc = run_qemu(c, j.timeout)?;
+    drop(children);
+    let status = std::fs::read_to_string(logdir.join("status")).unwrap_or_default();
+    let rc = if qrc == TIMED_OUT {
+        TIMED_OUT
+    } else {
+        guest_exit(&status).unwrap_or(NO_STATUS)
+    };
+    let mut f = OpenOptions::new()
+        .append(true)
+        .open(&info_path)
+        .map_err(|e| format!("cannot append to {}: {e}", info_path.display()))?;
+    let _ = writeln!(f, "end: {} qemu_exit={qrc} job_exit={rc}", now());
+    let qerr = std::fs::read_to_string(&stderr_path).unwrap_or_default();
+    for l in qerr.lines() {
+        let _ = writeln!(std::io::stderr(), "qemu: {l}");
+    }
+    say(&format!("exit {rc} (logs: {})", logdir.display()));
+    Ok(rc)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_cpu_model_is_enforced_and_never_a_passthrough() {
+        assert_eq!(cpu_problem(DEFAULT_CPU), None);
+        assert!(cpu_problem("Icelake-Server-v7").is_some());
+        assert!(cpu_problem("Icelake-Server-v7,enforced").is_some());
+        assert!(cpu_problem("host,enforce").is_some());
+        assert!(cpu_problem("max,enforce").is_some());
+        assert_eq!(cpu_problem("enforce"), None);
+    }
+
+    #[test]
+    fn the_admission_argument_takes_a_lowercase_sha256_only() {
+        let d = "a".repeat(64);
+        assert_eq!(admission_argument(&d), Some(format!("kb.admission={d}")));
+        assert_eq!(admission_argument(&"A".repeat(64)), None);
+        assert_eq!(admission_argument(&"a".repeat(63)), None);
+        assert_eq!(admission_argument(""), None);
+    }
+
+    #[test]
+    fn the_guest_exit_is_the_last_status_line() {
+        assert_eq!(guest_exit("boot\nKB_EXIT=3\nKB_EXIT=0 done\n"), Some(0));
+        assert_eq!(guest_exit("KB_EXIT=120\r\n"), Some(120));
+        assert_eq!(guest_exit("KB_EXIT=\nnothing\n"), None);
+    }
+
+    #[test]
+    fn a_path_is_visible_inside_a_share_or_under_the_host_root() {
+        let s = vec![PathBuf::from("/a/b")];
+        assert!(visible(Path::new("/a/b/c"), Path::new("/x"), &s));
+        assert!(!visible(Path::new("/a/bc"), Path::new("/x"), &s));
+        assert!(visible(Path::new("/q"), Path::new("/"), &s));
+    }
+
+    #[test]
+    fn a_share_with_a_separator_in_its_path_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let bad = d.path().join("a,b");
+        std::fs::create_dir(&bad).unwrap();
+        assert!(canon(&bad).unwrap_err().contains("unsupported character"));
+        assert!(canon(&d.path().join("missing")).is_err());
+        assert!(canon(d.path()).is_ok());
+    }
+}

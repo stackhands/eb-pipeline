@@ -549,6 +549,59 @@ enum ExecCmd {
     /// Remove $EASYBUILD_INSTALLPATH_SOFTWARE/.locks, the EasyBuild
     /// installation locks an earlier run left.
     ClearLocks,
+    /// Run one job script in a disposable KVM guest as this user.
+    Kvm {
+        /// Pinned QEMU helper directory (KB_RUNTIME_ROOT when absent).
+        #[arg(long)]
+        runtime_root: Option<PathBuf>,
+        /// SHA-256 of the admitted context receipt, lowercase hex.
+        #[arg(long, default_value = "")]
+        receipt_digest: String,
+        /// Guest root filesystem, exported read-only.
+        #[arg(long, default_value = "/")]
+        root: PathBuf,
+        /// Extra read-only share at the same absolute path.
+        #[arg(long)]
+        ro: Vec<PathBuf>,
+        /// Writable share at the same absolute path.
+        #[arg(long)]
+        rw: Vec<PathBuf>,
+        /// vCPUs.
+        #[arg(long, default_value_t = 4)]
+        cpus: u32,
+        /// Guest RAM, MiB.
+        #[arg(long, default_value_t = 8192)]
+        mem: u64,
+        /// QEMU -cpu string; must contain ,enforce (KB_CPU, else the Ice Lake candidate).
+        #[arg(long)]
+        cpu: Option<String>,
+        /// HOME inside the guest; the first --rw share when absent.
+        #[arg(long)]
+        home: Option<PathBuf>,
+        /// Working directory inside the guest; HOME when absent.
+        #[arg(long)]
+        cwd: Option<PathBuf>,
+        /// Host directory for console.log, status and the virtiofsd logs.
+        #[arg(long)]
+        logdir: Option<PathBuf>,
+        /// Stop the guest after SEC seconds.
+        #[arg(long)]
+        timeout: Option<u64>,
+        /// The site architecture root, kb.arch; a physical directory.
+        #[arg(long)]
+        site_arch: Option<PathBuf>,
+        /// The guest's identity files, kb.identity.
+        #[arg(long)]
+        identity: Option<PathBuf>,
+        /// The KVM device.
+        #[arg(long, default_value = "/dev/kvm")]
+        kvm_device: PathBuf,
+        /// Debug: an interactive guest shell instead of the job.
+        #[arg(long)]
+        shell: bool,
+        /// The job script.
+        job: Option<PathBuf>,
+    },
     /// Run a site's cache finaliser as `[caches] finalize` describes it:
     /// modules through Lmod, then the pinned configuration's private copy.
     CacheFinalize {
@@ -644,6 +697,43 @@ fn cmd_exec(step: &ExecCmd) -> i32 {
         ExecCmd::Modules { argv } => exec::modules(argv),
         ExecCmd::LogDir { dir } => exec::log_dir(dir),
         ExecCmd::ClearLocks => exec::clear_locks(),
+        ExecCmd::Kvm {
+            runtime_root,
+            receipt_digest,
+            root,
+            ro,
+            rw,
+            cpus,
+            mem,
+            cpu,
+            home,
+            cwd,
+            logdir,
+            timeout,
+            site_arch,
+            identity,
+            kvm_device,
+            shell,
+            job,
+        } => eb_pipeline::kvm::run(&eb_pipeline::kvm::KvmJob {
+            runtime_root: runtime_root.clone(),
+            receipt_digest: receipt_digest.clone(),
+            root: root.clone(),
+            ro: ro.clone(),
+            rw: rw.clone(),
+            cpus: *cpus,
+            mem: *mem,
+            cpu: cpu.clone(),
+            home: home.clone(),
+            cwd: cwd.clone(),
+            logdir: logdir.clone(),
+            timeout: *timeout,
+            shell: *shell,
+            site_arch: site_arch.clone(),
+            identity: identity.clone(),
+            kvm_device: kvm_device.clone(),
+            job: job.clone(),
+        }),
         ExecCmd::CacheFinalize { argv } => exec::cache_finalize(argv),
         ExecCmd::EnvDump { file } => exec::env_dump(file),
         ExecCmd::Capture { file, argv } => exec::capture(file, argv),

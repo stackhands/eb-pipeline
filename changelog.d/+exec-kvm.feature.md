@@ -1,0 +1,1 @@
+`exec kvm` runs one job script in a disposable KVM guest as the calling user: virtiofsd shares at the same absolute paths, QEMU with `,enforce` on the CPU model, no network, the admission receipt digest and the site architecture root on the kernel command line, and the job's status from the guest's status port (124 on a timeout, 125 with none). The children die with eb-pipeline.
