@@ -3236,7 +3236,6 @@ fn main() {
     std::process::exit(code);
 }
 
-
 /// Leave `run` the environment the site file names: the variables of `keep`
 /// that the job set, and the values of `set`. Everything else goes, so no
 /// command the run starts depends on what the job happened to inherit.
@@ -3262,7 +3261,9 @@ fn name_the_environment(
         site,
         &format!(
             "environment named by the site file: {} kept, {} set, {} removed",
-            keep.iter().filter(|n| std::env::var_os(n).is_some()).count(),
+            keep.iter()
+                .filter(|n| std::env::var_os(n).is_some())
+                .count(),
             set.len(),
             removed.len()
         ),
