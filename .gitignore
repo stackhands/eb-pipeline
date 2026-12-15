@@ -38,3 +38,5 @@ rustc-ice-*.txt
 /docs/**/__pycache__/
 /.pixi/
 /.lycheecache
+/.zig-cache/
+/zig-out/

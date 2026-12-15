@@ -1,5 +1,7 @@
 #![allow(clippy::disallowed_methods)]
 
+mod common;
+
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -19,7 +21,7 @@ struct BinarySpec {
 }
 
 fn binary(name: &str) -> Command {
-    let path = match name {
+    let default = match name {
         "eb-pipeline" => env!("CARGO_BIN_EXE_eb-pipeline"),
         "eb-cvmfs" => env!("CARGO_BIN_EXE_eb-cvmfs"),
         "eb-junit" => env!("CARGO_BIN_EXE_eb-junit"),
@@ -28,7 +30,7 @@ fn binary(name: &str) -> Command {
         "eb-test-map" => env!("CARGO_BIN_EXE_eb-test-map"),
         _ => unreachable!("unknown binary"),
     };
-    Command::new(path)
+    common::bin_cmd(name, default)
 }
 
 fn run_with_full_stdout(mut command: Command) -> (i32, String) {

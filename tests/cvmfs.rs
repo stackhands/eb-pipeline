@@ -113,7 +113,7 @@ impl Fixture {
         verify: Option<&str>,
         extra: &[&str],
     ) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_eb-cvmfs"));
+        let mut command = common::bin_cmd("eb-cvmfs", env!("CARGO_BIN_EXE_eb-cvmfs"));
         command
             .env("PATH", &self.bin)
             .env("BIN", &self.bin)
@@ -824,7 +824,7 @@ fn cvmfs_setup_and_publish_failures_stop_at_the_failing_command() {
 fn a_sync_command_that_cannot_start_is_aborted_and_returns_127() {
     let fixture = Fixture::new();
     let missing = fixture.dir.path().join("missing-sync");
-    let mut command = Command::new(env!("CARGO_BIN_EXE_eb-cvmfs"));
+    let mut command = common::bin_cmd("eb-cvmfs", env!("CARGO_BIN_EXE_eb-cvmfs"));
     let output = command
         .env("PATH", &fixture.bin)
         .env("CALLS", &fixture.calls)
@@ -916,7 +916,7 @@ fn dry_run_prints_every_possible_command_without_running_one() {
             ],
             _ => unreachable!(),
         };
-        let output = Command::new(env!("CARGO_BIN_EXE_eb-cvmfs"))
+        let output = common::bin_cmd("eb-cvmfs", env!("CARGO_BIN_EXE_eb-cvmfs"))
             .arg("--dry-run")
             .args(&extra)
             .arg("repo.example")
@@ -954,7 +954,7 @@ const HISTORICAL_CALLS: &[u8] =
 fn default_outputs_match_the_bytes_from_before_archive_manifests() {
     let sync = "/opt/site/bin/sync-module-cache";
     let empty = tempfile::tempdir().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_eb-cvmfs"))
+    let output = common::bin_cmd("eb-cvmfs", env!("CARGO_BIN_EXE_eb-cvmfs"))
         .env("PATH", empty.path())
         .args(["--dry-run", "repo.example", "--", sync, "--delete"])
         .output()
@@ -1012,7 +1012,7 @@ fn absent_timeout_options_preserve_stdout_stderr_and_exit_status_bytes() {
     assert_eq!(fixture.calls().as_bytes(), HISTORICAL_CALLS);
 
     let sync = "/opt/site/bin/sync-module-cache";
-    let output = Command::new(env!("CARGO_BIN_EXE_eb-cvmfs"))
+    let output = common::bin_cmd("eb-cvmfs", env!("CARGO_BIN_EXE_eb-cvmfs"))
         .args(["--dry-run", "repo.example", "--", sync, "--delete"])
         .output()
         .unwrap();
@@ -1073,7 +1073,7 @@ fn a_refused_archive_does_not_open_a_transaction_or_change_dry_run_bytes() {
     assert!(stderr(&output).contains("missing explicit directory `pkg`"));
     assert!(fixture.calls().is_empty());
 
-    let preview = Command::new(env!("CARGO_BIN_EXE_eb-cvmfs"))
+    let preview = common::bin_cmd("eb-cvmfs", env!("CARGO_BIN_EXE_eb-cvmfs"))
         .env("PATH", &fixture.bin)
         .args(["--dry-run", "--archive-manifest"])
         .arg(&manifest)
@@ -1120,7 +1120,7 @@ fn an_accepted_archive_keeps_the_historical_command_bytes() {
     assert_eq!(fixture.calls().as_bytes(), HISTORICAL_CALLS);
 
     let sync = "/opt/site/bin/sync-module-cache";
-    let preview = Command::new(env!("CARGO_BIN_EXE_eb-cvmfs"))
+    let preview = common::bin_cmd("eb-cvmfs", env!("CARGO_BIN_EXE_eb-cvmfs"))
         .env("PATH", &fixture.bin)
         .args(["--dry-run", "--archive-manifest"])
         .arg(&manifest)
@@ -1199,7 +1199,7 @@ fn manifest_for(fixture: &Fixture, name: &str, id_type: &str) -> PathBuf {
 fn dry_run_updates_only_invocation_metrics() {
     let fixture = Fixture::new();
     let metrics = fixture.dir.path().join("cvmfs.prom");
-    let output = Command::new(env!("CARGO_BIN_EXE_eb-cvmfs"))
+    let output = common::bin_cmd("eb-cvmfs", env!("CARGO_BIN_EXE_eb-cvmfs"))
         .args(["--dry-run", "--metrics-file"])
         .arg(&metrics)
         .args(["repo.example", "--"])
@@ -1379,7 +1379,7 @@ fn invalid_arguments_are_usage_errors() {
             "sync",
         ],
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_eb-cvmfs"))
+        let output = common::bin_cmd("eb-cvmfs", env!("CARGO_BIN_EXE_eb-cvmfs"))
             .args(args)
             .output()
             .unwrap();
@@ -1426,7 +1426,7 @@ fn archive_manifest_accepts_equals_form_and_rejects_empty_or_duplicate() {
     assert!(status.success());
     let manifest = manifest_for(&fixture, "cache.tar", "i32");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_eb-cvmfs"))
+    let output = common::bin_cmd("eb-cvmfs", env!("CARGO_BIN_EXE_eb-cvmfs"))
         .env("PATH", &fixture.bin)
         .arg(format!("--archive-manifest={}", manifest.display()))
         .args(["--dry-run", "repo.example", "--"])
@@ -1435,7 +1435,7 @@ fn archive_manifest_accepts_equals_form_and_rejects_empty_or_duplicate() {
         .unwrap();
     assert_eq!(code(&output), 0, "{}", stderr(&output));
 
-    let empty = Command::new(env!("CARGO_BIN_EXE_eb-cvmfs"))
+    let empty = common::bin_cmd("eb-cvmfs", env!("CARGO_BIN_EXE_eb-cvmfs"))
         .env("PATH", &fixture.bin)
         .args(["--archive-manifest=", "--dry-run", "repo.example", "--"])
         .arg(&fixture.sync)
@@ -1444,7 +1444,7 @@ fn archive_manifest_accepts_equals_form_and_rejects_empty_or_duplicate() {
     assert_eq!(code(&empty), 2);
     assert!(stderr(&empty).contains("`--archive-manifest` needs a path"));
 
-    let dup = Command::new(env!("CARGO_BIN_EXE_eb-cvmfs"))
+    let dup = common::bin_cmd("eb-cvmfs", env!("CARGO_BIN_EXE_eb-cvmfs"))
         .env("PATH", &fixture.bin)
         .args([
             &format!("--archive-manifest={}", manifest.display()),
@@ -1463,7 +1463,7 @@ fn archive_manifest_accepts_equals_form_and_rejects_empty_or_duplicate() {
 #[test]
 fn metrics_file_equals_separator_is_a_usage_error() {
     let dir = tempfile::tempdir().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_eb-cvmfs"))
+    let output = common::bin_cmd("eb-cvmfs", env!("CARGO_BIN_EXE_eb-cvmfs"))
         .current_dir(dir.path())
         .args([
             "--dry-run",
@@ -1543,7 +1543,7 @@ fn value_options_do_not_consume_the_next_long_option() {
     ];
 
     for (args, message) in cases {
-        let output = Command::new(env!("CARGO_BIN_EXE_eb-cvmfs"))
+        let output = common::bin_cmd("eb-cvmfs", env!("CARGO_BIN_EXE_eb-cvmfs"))
             .env("PATH", &fixture.bin)
             .current_dir(fixture.dir.path())
             .arg("--dry-run")
@@ -1593,7 +1593,7 @@ const LIMIT: Duration = Duration::from_secs(60);
 fn diagnostic_scenarios() -> Vec<Scenario> {
     vec![
         ("an unknown option", 2, |_| {
-            let mut command = Command::new(env!("CARGO_BIN_EXE_eb-cvmfs"));
+            let mut command = common::bin_cmd("eb-cvmfs", env!("CARGO_BIN_EXE_eb-cvmfs"));
             command.arg("--no-such-option");
             command
         }),
@@ -1617,7 +1617,7 @@ fn diagnostic_scenarios() -> Vec<Scenario> {
         }),
         ("a sync command that cannot start", 127, |fixture| {
             let missing = fixture.dir.path().join("missing-sync");
-            let mut command = Command::new(env!("CARGO_BIN_EXE_eb-cvmfs"));
+            let mut command = common::bin_cmd("eb-cvmfs", env!("CARGO_BIN_EXE_eb-cvmfs"));
             command
                 .env("PATH", &fixture.bin)
                 .env("CALLS", &fixture.calls)

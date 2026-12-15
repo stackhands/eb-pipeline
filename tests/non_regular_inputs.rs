@@ -1,6 +1,8 @@
 //! Non-regular input paths are refused promptly across sibling binaries.
 #![allow(clippy::disallowed_methods)]
 
+mod common;
+
 use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -158,7 +160,7 @@ fn binaries_refuse_or_finish_promptly_for_fifo_and_directory_inputs() {
         );
 
         // eb-cvmfs --metrics-file
-        let output = Command::new(env!("CARGO_BIN_EXE_eb-cvmfs"))
+        let output = common::bin_cmd("eb-cvmfs", env!("CARGO_BIN_EXE_eb-cvmfs"))
             .args(["--dry-run", "--metrics-file"])
             .arg(&metrics)
             .arg("repo.example.org")

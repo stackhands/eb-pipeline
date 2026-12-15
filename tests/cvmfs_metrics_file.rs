@@ -1,11 +1,13 @@
 //! Non-regular metrics files must not block `eb-cvmfs`.
 
+mod common;
+
 use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
 use std::process::Command;
 
 fn bin() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_eb-cvmfs"))
+    common::bin_cmd("eb-cvmfs", env!("CARGO_BIN_EXE_eb-cvmfs"))
 }
 
 fn make_fifo(path: &std::path::Path) {

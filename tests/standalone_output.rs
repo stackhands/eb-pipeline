@@ -29,15 +29,16 @@ exit 2
 "#;
 
 fn help_and_version() {
-    for binary in [
-        env!("CARGO_BIN_EXE_eb-cvmfs"),
-        env!("CARGO_BIN_EXE_eb-junit"),
-        env!("CARGO_BIN_EXE_eb-retry-list"),
-        env!("CARGO_BIN_EXE_eb-shard-weights"),
-        env!("CARGO_BIN_EXE_eb-test-map"),
+    for (name, default) in [
+        ("eb-cvmfs", env!("CARGO_BIN_EXE_eb-cvmfs")),
+        ("eb-junit", env!("CARGO_BIN_EXE_eb-junit")),
+        ("eb-retry-list", env!("CARGO_BIN_EXE_eb-retry-list")),
+        ("eb-shard-weights", env!("CARGO_BIN_EXE_eb-shard-weights")),
+        ("eb-test-map", env!("CARGO_BIN_EXE_eb-test-map")),
     ] {
+        let binary = common::bin_path(name, default);
         for option in ["--help", "--version"] {
-            let output = Command::new(binary)
+            let output = Command::new(&binary)
                 .arg(option)
                 .stdout(closed_stdout())
                 .stderr(Stdio::piped())
@@ -46,7 +47,8 @@ fn help_and_version() {
             assert_eq!(
                 output.status.code(),
                 Some(0),
-                "{binary} {option}: {}",
+                "{} {option}: {}",
+                binary.display(),
                 String::from_utf8_lossy(&output.stderr)
             );
         }
@@ -165,7 +167,7 @@ fn retry_list_closed() {
 }
 
 fn cvmfs_dry_run_closed() {
-    let output = Command::new(env!("CARGO_BIN_EXE_eb-cvmfs"))
+    let output = common::bin_cmd("eb-cvmfs", env!("CARGO_BIN_EXE_eb-cvmfs"))
         .args(["--dry-run", "repo.example", "--", "sync"])
         .stdout(closed_stdout())
         .stderr(Stdio::piped())

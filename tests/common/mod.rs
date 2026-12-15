@@ -15,6 +15,37 @@ use std::time::{Duration, Instant};
 
 pub const STAMP: &str = "20260101_000000";
 
+/// Resolve the path of an `eb-pipeline` binary under test.
+///
+/// Resolution order (enables differential parity testing of Zig binaries
+/// against the full Rust black-box CLI integration suite):
+/// 1. `EB_PIPELINE_TEST_BIN_<UPPER_SNAKE_NAME>` (e.g. `EB_PIPELINE_TEST_BIN_EB_CVMFS`),
+///    when set and non-empty.
+/// 2. `$EB_PIPELINE_TEST_BIN_DIR/<name>`, when `EB_PIPELINE_TEST_BIN_DIR` is
+///    set and that executable path exists on disk.
+/// 3. `default` (typically `env!("CARGO_BIN_EXE_...")`).
+pub fn bin_path(name: &str, default: &'static str) -> PathBuf {
+    let env_key = format!(
+        "EB_PIPELINE_TEST_BIN_{}",
+        name.to_ascii_uppercase().replace('-', "_")
+    );
+    if let Some(override_path) = std::env::var_os(&env_key).filter(|v| !v.is_empty()) {
+        return PathBuf::from(override_path);
+    }
+    if let Some(dir) = std::env::var_os("EB_PIPELINE_TEST_BIN_DIR").filter(|v| !v.is_empty()) {
+        let candidate = PathBuf::from(dir).join(name);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    PathBuf::from(default)
+}
+
+/// Build a `Command` targeting the resolved `eb-pipeline` binary `name`.
+pub fn bin_cmd(name: &str, default: &'static str) -> Command {
+    Command::new(bin_path(name, default))
+}
+
 /// A standard-output handle whose pipeline consumer has already closed.
 pub fn closed_stdout() -> Stdio {
     let mut fds = [0; 2];

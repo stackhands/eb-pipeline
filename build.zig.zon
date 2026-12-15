@@ -1,0 +1,22 @@
+.{
+    .name = .eb_pipeline,
+    .version = "0.10.1",
+    .fingerprint = 0x2a23d7cc7d8fe7c0,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        // During staged Rust->Zig migration, point at the sibling zig-common
+        // checkout. Phase 5 (cutover) replaces this with an immutable git URL
+        // + hash pin via `zig fetch` / `ship-ecosystem.sh`.
+        .zig_common = .{
+            .path = "../zig-common",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "zig",
+        "src/bin/eb-cvmfs-help.txt",
+        "LICENSE",
+        "README.md",
+    },
+}
