@@ -288,6 +288,9 @@ fn start_share(
             "--inode-file-handles=never",
             "--rlimit-nofile=0",
             "--log-level=warn",
+            // The guest reads and keeps the POSIX ACLs of the trees it
+            // publishes into; without this every ACL read is EOPNOTSUPP.
+            "--posix-acl",
         ]);
     if readonly {
         c.arg("--readonly");

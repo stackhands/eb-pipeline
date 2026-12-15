@@ -134,12 +134,15 @@ fn the_guest_exit_status_is_the_job_status() {
     assert!(lines.iter().any(|l| l.ends_with(",enforce")));
     let rt = std::fs::canonicalize(g.p("rt")).unwrap();
     assert_eq!(
-        std::fs::read_to_string(g.p("qemu-args.env")).unwrap().trim(),
+        std::fs::read_to_string(g.p("qemu-args.env"))
+            .unwrap()
+            .trim(),
         format!("{0}/lib {0}/lib/qemu-modules", rt.display())
     );
     let calls = std::fs::read_to_string(g.p("calls")).unwrap();
     assert_eq!(calls.lines().count(), 3, "{calls}");
     assert!(calls.lines().next().unwrap().contains("--readonly"));
+    assert!(calls.lines().all(|l| l.contains("--posix-acl")), "{calls}");
     assert!(!calls.lines().nth(2).unwrap().contains("--readonly"));
     let info = std::fs::read_to_string(g.p("logs/run-info.txt")).unwrap();
     assert!(info.contains("qemu_exit=0 job_exit=7"), "{info}");
