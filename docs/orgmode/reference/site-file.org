@@ -706,8 +706,12 @@ Groups are set by their ids from =gids=, so a node without the site's directory 
 |----------+-----------------+---------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | =refuse= | array of string | =[]=    | Variables that stop =run= with 78 when they are set and not empty: each loads code into the programs a run starts, such as =LD_PRELOAD= or =PYTHONSTARTUP=.               |
 | =drop=   | array of string | =[]=    | Variables =run= removes from its own environment, and so from every command it starts, with a =WARN= for each that was set, such as =PYTHONPATH= or =EASYBUILD_HOOKS=. |
+| =keep=   | array of string | =[]=    | Variables =run= takes from the environment of the job, such as =HOME= or =USER=. With =keep= or =set= given, =run= removes every other variable of its own environment. |
+| =set=    | table           | ={}=    | Variables =run= sets in its own environment, by name and value, such as =MODULEPATH= or =PATH=: the environment a login shell would have given, written down.          |
 
-=run= reads the table before it starts anything, a dry run too; =check= refuses a name that is not a variable name, a duplicate, and a name in both lists.
+=run= reads the table before it starts anything, a dry run too.
+With =keep= or =set=, the commands a run starts see the variables of =keep= that the job set, the values of =set=, and the variables =run= sets for its phases, and nothing the job happened to inherit.
+=check= refuses a name that is not a variable name, a duplicate, a name in both =refuse= and =drop=, a name of =keep= or =set= that is also in another list, and a value of =set= that holds a NUL byte.
 
 ** =[notify]=
 

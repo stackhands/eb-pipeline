@@ -2079,6 +2079,9 @@ fn cmd_plan_or_run(c: &Common, m: Mode) -> Result<i32, Fail> {
                     std::env::remove_var(n);
                 }
             }
+            if !env.keep.is_empty() || !env.set.is_empty() {
+                name_the_environment(&s.site.name, &env.keep, &env.set);
+            }
         }
     }
     physical_log_root(&mut s);
@@ -3231,4 +3234,37 @@ fn main() {
         }
     };
     std::process::exit(code);
+}
+
+
+/// Leave `run` the environment the site file names: the variables of `keep`
+/// that the job set, and the values of `set`. Everything else goes, so no
+/// command the run starts depends on what the job happened to inherit.
+/// Runs before any thread starts, as `std::env::remove_var` requires.
+fn name_the_environment(
+    site: &str,
+    keep: &[String],
+    set: &std::collections::BTreeMap<String, String>,
+) {
+    let removed: Vec<std::ffi::OsString> = std::env::vars_os()
+        .map(|(k, _)| k)
+        .filter(|k| !k.to_str().is_some_and(|k| keep.iter().any(|n| n == k)))
+        .collect();
+    for k in &removed {
+        std::env::remove_var(k);
+    }
+    for (k, v) in set {
+        std::env::set_var(k, v);
+    }
+    log(
+        "INFO",
+        "run",
+        site,
+        &format!(
+            "environment named by the site file: {} kept, {} set, {} removed",
+            keep.iter().filter(|n| std::env::var_os(n).is_some()).count(),
+            set.len(),
+            removed.len()
+        ),
+    );
 }

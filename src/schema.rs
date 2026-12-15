@@ -826,6 +826,12 @@ doc_struct! {
         #[serde(default)]
         drop: Vec<String> => ("array of string", "[]", false,
             "Variables `run` removes from its own environment, and so from every command it starts, with a WARN for each that was set, such as `PYTHONPATH` or `EASYBUILD_HOOKS`."),
+        #[serde(default)]
+        keep: Vec<String> => ("array of string", "[]", false,
+            "Variables `run` takes from the environment of the job, such as `HOME` or `USER`. With `keep` or `set` given, `run` removes every other variable of its own environment before it starts anything, so the commands it starts see what the site file names and nothing the job happened to inherit."),
+        #[serde(default)]
+        set: BTreeMap<String, String> => ("table", "{}", false,
+            "Variables `run` sets in its own environment, by name and value, such as `MODULEPATH` or `PATH`: the environment a login shell would have given, written down. A name here is not also in `keep`, `refuse` or `drop`."),
     }
 }
 

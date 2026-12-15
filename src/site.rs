@@ -1925,6 +1925,33 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
                 "environment.drop: `{n}` is in environment.refuse too"
             ));
         }
+        let mut seen = BTreeSet::new();
+        for n in &env.keep {
+            if !env_name_ok(n) {
+                e.push(format!("environment.keep: `{n}` is not a variable name"));
+            }
+            if !seen.insert(n) {
+                e.push(format!("environment.keep: duplicate variable `{n}`"));
+            }
+            if env.refuse.contains(n) || env.drop.contains(n) {
+                e.push(format!(
+                    "environment.keep: `{n}` is in environment.refuse or environment.drop too"
+                ));
+            }
+        }
+        for (n, v) in &env.set {
+            if !env_name_ok(n) {
+                e.push(format!("environment.set: `{n}` is not a variable name"));
+            }
+            if env.keep.contains(n) || env.refuse.contains(n) || env.drop.contains(n) {
+                e.push(format!(
+                    "environment.set: `{n}` is in environment.keep, refuse or drop too"
+                ));
+            }
+            if v.contains('\0') {
+                e.push(format!("environment.set.{n}: the value holds a NUL byte"));
+            }
+        }
     }
     if let Some(c) = &site.closure {
         if !matches!(

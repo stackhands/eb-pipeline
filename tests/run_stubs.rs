@@ -656,6 +656,48 @@ fn the_environment_table_refuses_or_drops_before_anything_starts() {
 }
 
 #[test]
+fn a_named_environment_is_all_the_commands_of_a_run_see() {
+    let env = setup(
+        "[environment]\nkeep = [\"PATH\", \"STUB_DIR\", \"SLURM_JOB_ID\"]\n\
+         [environment.set]\nMODULEPATH = \"/site/modules\"\n",
+    );
+    let dump = env.dir.path().join("eb.env");
+    write_exec(
+        &env.stubs.join("eb"),
+        &EB.replacen('\n', &format!("\nenv >> {}\n", dump.display()), 1),
+    );
+    let o = go(
+        &env,
+        LIST,
+        &[("EBP_TEST_LEAK", "1"), ("MODULEPATH", "/inherited")],
+    );
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    assert!(
+        o.stderr.contains("environment named by the site file: 3 kept, 1 set"),
+        "{}",
+        o.stderr
+    );
+    let seen = std::fs::read_to_string(&dump).unwrap();
+    let names: Vec<&str> = seen.lines().filter_map(|l| l.split('=').next()).collect();
+    assert!(seen.lines().any(|l| l == "MODULEPATH=/site/modules"), "{seen}");
+    assert!(!seen.contains("/inherited"), "{seen}");
+    assert!(!names.contains(&"EBP_TEST_LEAK"), "{seen}");
+    assert!(names.contains(&"STUB_DIR"), "{seen}");
+}
+
+#[test]
+fn a_kept_variable_the_site_also_refuses_is_invalid_input() {
+    let env = setup("[environment]\nrefuse = [\"LD_PRELOAD\"]\nkeep = [\"LD_PRELOAD\"]\n");
+    let o = go(&env, LIST, &[]);
+    assert_eq!(o.code, 2, "{}", o.stderr);
+    assert!(
+        o.stderr.contains("environment.keep: `LD_PRELOAD` is in environment.refuse"),
+        "{}",
+        o.stderr
+    );
+}
+
+#[test]
 fn the_summary_gets_one_row_per_line_of_the_result() {
     let env = setup("");
     let summary = env.dir.path().join("summary.log");
