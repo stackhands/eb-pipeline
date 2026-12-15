@@ -2315,6 +2315,53 @@ pub fn run(planner: &Planner, lines: &[ListLine], opts: &Options<'_>) -> RunResu
         );
     }
 
+    // signed per-shard module inventory after a clean build (for `eb-stack where`)
+    if !st.failed && !st.refused && !st.pending {
+        match p.inventory_cmd() {
+            Ok(Some(cmd)) => {
+                log("INFO", "inventory", &target, "start");
+                match st.exec(
+                    "inventory",
+                    &cmd,
+                    &env,
+                    &unset_env,
+                    &log_dir.join("inventory.log"),
+                ) {
+                    Ok(_) if interrupted().is_some() => {}
+                    Ok(ex) => {
+                        if ex.code == 0 {
+                            st.phase("inventory", "ok", Some(0), None);
+                        } else {
+                            let msg = format!("inventory emit exited {}", ex.code);
+                            log("ERROR", "inventory", &target, &msg);
+                            st.phase("inventory", "failed", Some(ex.code), Some(msg));
+                            st.failed = true;
+                        }
+                    }
+                    Err(f) => {
+                        st.res.message = Some(f.msg);
+                        return finish(st, Some(f.code));
+                    }
+                }
+                if let Some(c) = stop_if_signalled(&mut st, "inventory") {
+                    return finish(st, Some(c));
+                }
+            }
+            Ok(None) => {}
+            Err(f) => {
+                st.res.message = Some(f.msg);
+                return finish(st, Some(f.code));
+            }
+        }
+    } else if p.inventory_cmd().ok().flatten().is_some() {
+        st.phase(
+            "inventory",
+            "skipped",
+            None,
+            Some("the build did not finish cleanly".into()),
+        );
+    }
+
     // rotation, by a run that holds the rotation lock alone
     if let Ok(Some(cmd)) = p.rotate_cmd(true) {
         let lock = p.rotate_lock().unwrap_or_default();

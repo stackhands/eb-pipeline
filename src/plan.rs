@@ -100,7 +100,7 @@ pub struct Deselected {
 }
 
 /// Every phase, in the order a run goes through them.
-pub const PHASES: [&str; 10] = [
+pub const PHASES: [&str; 11] = [
     "preflight",
     "licences",
     "shard",
@@ -110,6 +110,7 @@ pub const PHASES: [&str; 10] = [
     "checks",
     "verification",
     "caches",
+    "inventory",
     "logs",
 ];
 
@@ -1588,6 +1589,54 @@ impl<'a> Planner<'a> {
             note: None,
         }))
     }
+
+    /// Emit a signed per-shard module inventory after a clean build when
+    /// `[inventory]` is enabled, so login nodes can answer `eb-stack where`.
+    pub fn inventory_cmd(&self) -> Result<Option<Cmd>, Fail> {
+        let Some(inv) = self.site().inventory_on() else {
+            return Ok(None);
+        };
+        let Some(out_dir) = inv.out_dir.as_deref().filter(|s| !s.trim().is_empty()) else {
+            return Ok(None);
+        };
+        let modules_dir = inv
+            .modules_dir
+            .clone()
+            .unwrap_or_else(|| format!("{}/all", self.scope.modules_root()));
+        let shard = inv
+            .shard
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| self.scope.run_id.clone());
+        let mut inner = vec![
+            Tool::EbWhere.bin(self.site()),
+            "emit".into(),
+            "--target".into(),
+            self.scope.target.name.clone(),
+            "--shard".into(),
+            shard,
+            "--modules-dir".into(),
+            modules_dir,
+            "--out-dir".into(),
+            out_dir.to_string(),
+        ];
+        if let Some(scope) = &inv.scope {
+            inner.push("--scope".into());
+            inner.push(scope.clone());
+        }
+        if let Some(key) = &inv.key {
+            inner.push("--key".into());
+            inner.push(key.clone());
+        }
+        let mut v = self.scope.launch_with(Role::Short, "inventory", None)?;
+        v.extend(inner);
+        Ok(Some(Cmd {
+            name: "inventory".into(),
+            argv: v,
+            env: BTreeMap::new(),
+            note: None,
+        }))
+    }
 }
 
 /// Refuse a plan whose `[modules] init` names an EESSI generation other than
@@ -1859,6 +1908,10 @@ pub fn build_plan(
         Some(c) => planned("caches", Some(Role::Cache), vec![c]),
         None => skip("caches", "not configured"),
     });
+
+    if let Some(c) = p.inventory_cmd()? {
+        phases.push(planned("inventory", Some(Role::Short), vec![c]));
+    }
 
     phases.push(match p.rotate_cmd(true)? {
         Some(c) => planned("logs", Some(Role::Short), vec![c]),
@@ -2737,5 +2790,65 @@ init = ["{init}"]
             );
             assert!(page.contains("watch --adopt"), "{name}");
         }
+    }
+
+    #[test]
+    fn inventory_cmd_plans_eb_where_emit_when_enabled() {
+        let toml = r#"
+schema_version = 1
+kind = "site"
+[site]
+name = "cluster"
+[site.tools.eb_where]
+bin = "/opt/bin/eb-where"
+[scheduler]
+kind = "local"
+[[targets]]
+name = "x86_64-zen4"
+build_lists = ["software.list"]
+default = true
+[filesystems]
+scratch = "/srv/scratch"
+tmp = "/srv/tmp"
+build_path = "/srv/build"
+install_root = "/srv/sw/zen4"
+log_root = "/srv/logs"
+[inventory]
+enabled = true
+out_dir = "/srv/sw/noarch/inventory"
+key = "/etc/eb-stack/inventory.pem"
+shard = "shard-01"
+"#;
+        let site = crate::site::parse(toml).expect("parse site with [inventory]");
+        assert!(site.inventory_on().is_some());
+        let target = site.target("x86_64-zen4").unwrap();
+        let scope = Scope {
+            site: &site,
+            site_file: None,
+            target,
+            build_type: Some("production"),
+            run_id: "run-42".into(),
+            log_stamp: "20261215_120000".into(),
+        };
+        let planner = Planner::new(scope, "software.list".into());
+        let cmd = planner.inventory_cmd().unwrap().expect("inventory cmd");
+        assert_eq!(cmd.name, "inventory");
+        assert_eq!(
+            cmd.argv,
+            vec![
+                "/opt/bin/eb-where",
+                "emit",
+                "--target",
+                "x86_64-zen4",
+                "--shard",
+                "shard-01",
+                "--modules-dir",
+                "/srv/sw/zen4/modules/all",
+                "--out-dir",
+                "/srv/sw/noarch/inventory",
+                "--key",
+                "/etc/eb-stack/inventory.pem",
+            ]
+        );
     }
 }

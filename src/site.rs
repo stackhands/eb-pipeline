@@ -1376,6 +1376,18 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
             );
         }
     }
+    if let Some(inv) = site.inventory_on() {
+        if inv.out_dir.as_deref().is_none_or(|s| s.trim().is_empty()) {
+            e.push("inventory.out_dir is required when inventory.enabled is true".into());
+        }
+        if let Some(scope) = &inv.scope {
+            if !matches!(scope.as_str(), "arch" | "noarch") {
+                e.push(format!(
+                    "inventory.scope: expected `arch` or `noarch`, found `{scope}`"
+                ));
+            }
+        }
+    }
     e
 }
 
@@ -1441,6 +1453,10 @@ impl Site {
     /// `[watch]` when active.
     pub fn watch_on(&self) -> Option<&Watch> {
         self.watch.as_ref().filter(|w| w.enabled)
+    }
+    /// `[inventory]` when active.
+    pub fn inventory_on(&self) -> Option<&Inventory> {
+        self.inventory.as_ref().filter(|i| i.enabled)
     }
     /// The target called `name`.
     ///
