@@ -1,0 +1,1 @@
+Replace 10 ms `try_wait()` polling loops and the unconditional 1 s termination sleep in `eb-cvmfs` process-group supervision with event-driven Linux `pidfd_open(2)` + `poll(2)` waiting (with automatic fallback on kernels returning `ENOSYS`).

@@ -359,6 +359,149 @@ pub fn exec_logged(
     exec(cmd, base_env, unset_env, log).map(|e| e.code)
 }
 
+fn open_nofollow_trunc(path: &Path) -> Result<File, Fail> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| {
+            Fail::new(
+                exit::FAILED,
+                format!("cannot create {}: {e}", dir.display()),
+            )
+        })?;
+    }
+    std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|e| {
+            Fail::new(
+                exit::FAILED,
+                format!("cannot create {}: {e}", path.display()),
+            )
+        })
+}
+
+fn wait_with_signal_forward(child: &mut std::process::Child) -> Result<i32, Fail> {
+    let mut forwarded = 0;
+    let status = loop {
+        if let Some(sig) = interrupted() {
+            if forwarded != sig {
+                // SAFETY: the negative pid names the process group created for this child.
+                unsafe {
+                    libc::kill(-(child.id() as libc::pid_t), sig);
+                }
+                forwarded = sig;
+            }
+        }
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) => {}
+            Err(e) => {
+                return Err(Fail::new(exit::FAILED, format!("wait failed: {e}")));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    use std::os::unix::process::ExitStatusExt;
+    Ok(status
+        .code()
+        .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)))
+}
+
+/// Run `cmd` with stdout written to `stdout_path` and stderr written to `stderr_log`,
+/// refusing symlinks (`O_NOFOLLOW`) on both outputs.
+pub fn exec_logged_split(
+    cmd: &Cmd,
+    base_env: &BTreeMap<String, String>,
+    unset_env: &BTreeSet<String>,
+    stdout_path: &Path,
+    stderr_log: &Path,
+) -> Result<i32, Fail> {
+    let out = open_nofollow_trunc(stdout_path)?;
+    let err = open_nofollow_trunc(stderr_log)?;
+    let mut c = Command::new(&cmd.argv[0]);
+    for name in unset_env {
+        c.env_remove(name);
+    }
+    c.args(&cmd.argv[1..])
+        .envs(base_env)
+        .envs(&cmd.env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(out))
+        .stderr(Stdio::from(err));
+    // SAFETY: setpgid is async-signal-safe and runs before the child execs.
+    unsafe {
+        c.pre_exec(|| {
+            if libc::setpgid(0, 0) == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        });
+    }
+    let mut child = match c.spawn() {
+        Ok(ch) => ch,
+        Err(e) => {
+            let start_error = format!("cannot start {}: {e}\n", cmd.argv[0]);
+            let _ = crate::util::write_atomic(stderr_log, start_error.as_bytes());
+            return Ok(127);
+        }
+    };
+    wait_with_signal_forward(&mut child)
+}
+
+/// Run `cmd`, capturing stdout in memory (so secrets such as environment dumps
+/// never touch disk) while logging stderr to `stderr_log` with `O_NOFOLLOW`.
+pub fn exec_capture_stdout(
+    cmd: &Cmd,
+    base_env: &BTreeMap<String, String>,
+    unset_env: &BTreeSet<String>,
+    stderr_log: &Path,
+) -> Result<(i32, Vec<u8>), Fail> {
+    let err = open_nofollow_trunc(stderr_log)?;
+    let mut c = Command::new(&cmd.argv[0]);
+    for name in unset_env {
+        c.env_remove(name);
+    }
+    c.args(&cmd.argv[1..])
+        .envs(base_env)
+        .envs(&cmd.env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::from(err));
+    // SAFETY: setpgid is async-signal-safe and runs before the child execs.
+    unsafe {
+        c.pre_exec(|| {
+            if libc::setpgid(0, 0) == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        });
+    }
+    let mut child = match c.spawn() {
+        Ok(ch) => ch,
+        Err(e) => {
+            let start_error = format!("cannot start {}: {e}\n", cmd.argv[0]);
+            let _ = crate::util::write_atomic(stderr_log, start_error.as_bytes());
+            return Ok((127, Vec::new()));
+        }
+    };
+    let mut stdout_pipe = child.stdout.take();
+    let reader = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stdout_pipe.take() {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let code = wait_with_signal_forward(&mut child)?;
+    let bytes = reader.join().unwrap_or_default();
+    Ok((code, bytes))
+}
+
 fn last_json_line(path: &Path) -> Option<String> {
     let text = std::fs::read_to_string(path).ok()?;
     text.lines()
