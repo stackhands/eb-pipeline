@@ -11,6 +11,7 @@ pub mod easystack;
 pub mod eessi;
 pub mod exec;
 pub mod exit;
+pub mod force_flags;
 pub mod from_commit;
 pub mod gap;
 pub mod guest;

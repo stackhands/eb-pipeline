@@ -625,6 +625,22 @@ enum ExecCmd {
         /// The run's prepare-context.json.
         context: PathBuf,
     },
+    /// Name the lines of LIST that force a reinstall (`-f`, `--force`) with
+    /// the commit and author `git blame` records for each; with `--sendmail`,
+    /// remind each author to remove the flag once the install is done.
+    ForceFlags {
+        /// git, by absolute path.
+        #[arg(long)]
+        git: PathBuf,
+        /// sendmail, by absolute path; without it nothing is sent.
+        #[arg(long)]
+        sendmail: Option<PathBuf>,
+        /// The checkout that holds LIST.
+        #[arg(long)]
+        repo: PathBuf,
+        /// The build list.
+        list: PathBuf,
+    },
     /// Check the private home the host selected for a guest job and record
     /// the check in VERIFIED (status 120 when it does not hold).
     GuestHome {
@@ -783,6 +799,12 @@ fn cmd_exec(step: &ExecCmd) -> i32 {
         }
         ExecCmd::Receipt { args } => eb_pipeline::receipt::main(args),
         ExecCmd::StagedPrepare { gid, context } => eb_pipeline::staged_prepare::main(*gid, context),
+        ExecCmd::ForceFlags {
+            git,
+            sendmail,
+            repo,
+            list,
+        } => eb_pipeline::force_flags::main(git, sendmail.as_deref(), repo, list),
         ExecCmd::CacheFinalize { argv } => exec::cache_finalize(argv),
         ExecCmd::EnvDump { file } => exec::env_dump(file),
         ExecCmd::Capture { file, argv } => exec::capture(file, argv),
