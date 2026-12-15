@@ -653,6 +653,10 @@ exec \"$@\""
     };
 }
 
+/// Shell wrapper that expands `filesystems.job_dir` placeholders (`{job}`,
+/// `{user}`) inside a Slurm job, verifies the directory is owned and writable
+/// without being a symlink, rewrites `EASYBUILD_BUILDPATH` and
+/// `EASYBUILD_TMPDIR`, and `exec`s the command.
 pub const JOB_DIR_SCRIPT: &str = concat!(job_dir_head!(), job_dir_tail!());
 
 /// [`JOB_DIR_SCRIPT`] plus a workspace for a requeued Slurm job.
