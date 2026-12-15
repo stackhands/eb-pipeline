@@ -183,6 +183,7 @@ An option with a variable in the table takes its value from that variable when t
 | =--generation NAME=         |                         | Toolchain generation passed to =stack gap=, such as =2026.1=. Requires =--gap-out= and =--site=.                                                                                                                                               |
 | =--shadow=                  |                         | Also run =eb-stack stack shadow --json=, write its JavaScript Object Notation (JSON) output to =DIR/shadow.json=, and preserve its failure when a local recipe shadows the base stack. Requires =--gap-out= and =--site=.                       |
 | =--licences=               |                         | Check every easyconfig of a licensed package in =filesystems.configs_repo= against =[licences]=, as the licence step decides for it. Requires =--site=. |
+| =--installed [ROOT...]=    |                         | Check what is installed under these software trees, or under =licences.audit_roots= when none is named, against =[licences]=. Requires =--site= and an id in =licences.gids= for every group. |
 
 =check= writes =INFO [check] NAME: site file is valid= to stderr when the file is valid, where =NAME= is =site.name=.
 With =--licences=, =check= reads every =LETTER/DIR/*.eb= of the recipe repository whose package, the file name up to its first =-=, is licensed (a key of =licences.groups= or a name of =[licences.required]=), and writes an =ERROR [licences]= line for each recipe the licence step would leave unprotected:
@@ -193,6 +194,16 @@ With =--licences=, =check= reads every =LETTER/DIR/*.eb= of the recipe repositor
 - one that declares a =name=, the directory it installs into, with no group or another group than its file name's package.
 
 It then exits 1. A version that is not plain dotted numbers counts as below its threshold, as in the licence step.
+
+With =--installed=, =check= reads each =ROOT/NAME/VERSION= directory of a package of =licences.groups=, through links, and the =NAME= directory itself, and writes an =ERROR [licences]= line for:
+
+- a version below its threshold, or of a package with none, that lacks the package's group or gives others any permission;
+- a version at or above its threshold whose =bin/= holds no file with the package's =licences.evidence= string, or that has no =bin/=, or whose package has no evidence;
+- a =NAME= directory without the group, or that others can do more than traverse (and traverse only when an exempt version lies below it);
+- an =easybuild/= log directory in a version directory that others can read;
+- a file under the tree's sibling =logs= directory that carries a licence number (=-DLICENSE==) and that others can read.
+
+Each version found as configured gets an =INFO= line beginning =ok=. An empty exempt version and an unreadable =bin/= get a note. The check changes nothing; it exits 1 when it writes an =ERROR= line.
 When =--check-from-commit= runs, =eb-pipeline= forwards =eb-stack='s report and exits with its status; exit 1 means at least one pin is already in the release tag. See [[file:../howto/check-from-commit-pins.org][Check from-commit pins before building]].
 Before that line it writes a =WARN= line for each of these settings:
 

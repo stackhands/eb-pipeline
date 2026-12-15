@@ -713,6 +713,12 @@ doc_struct! {
         exempt: Vec<String> => ("array of string", "[]", false,
             "Required names that deliberately have no group."),
         #[serde(default)]
+        evidence: BTreeMap<String, String> => ("table of string", "{}", false,
+            "Package name to a string its own licence check compiles into its binaries, such as the revoked-keys path. `check --installed` calls a version at or above `below_version` exempt only when a file under its `bin/` holds it."),
+        #[serde(default)]
+        audit_roots: Vec<String> => ("array of string", "[]", false,
+            "Absolute software trees `check --installed` reads when it names none; `*` in a component matches any name that does not start with `.`. Each tree's sibling `logs` directory is read too."),
+        #[serde(default)]
         env: BTreeMap<String, BTreeMap<String, String>> => ("table of tables", "{}", false,
             "Environment per package name, `[licences.env.<Name>]`."),
         #[serde(default)]

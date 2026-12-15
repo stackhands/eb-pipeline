@@ -946,6 +946,296 @@ fn search(d: &Path, file: &str) -> Option<PathBuf> {
         .find_map(|p| search(p, file))
 }
 
+// --------------------------------------------------------- installed trees
+
+/// What `check_installed` found under the software trees.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct InstalledCheck {
+    /// Each installation or log that the site's configuration does not hold.
+    pub problems: Vec<String>,
+    /// Facts worth seeing that are no problem.
+    pub notes: Vec<String>,
+    /// One line per installation found as configured.
+    pub ok: Vec<String>,
+    /// Version directories looked at.
+    pub checked: usize,
+}
+
+/// Others' bits as `ls` shows them.
+fn rwx(bits: u32) -> String {
+    [(4, 'r'), (2, 'w'), (1, 'x')]
+        .iter()
+        .map(|(b, c)| if bits & b != 0 { *c } else { '-' })
+        .collect()
+}
+
+/// Whether the file at `p` holds `needle`, read in pieces so a large log is
+/// never held whole.
+pub fn file_contains(p: &Path, needle: &[u8]) -> io::Result<bool> {
+    use std::io::Read;
+    if needle.is_empty() {
+        return Ok(true);
+    }
+    let mut f = std::fs::File::open(p)?;
+    let mut buf = vec![0u8; 1 << 16];
+    let keep = needle.len() - 1;
+    let mut have = 0;
+    loop {
+        let n = f.read(&mut buf[have..])?;
+        if n == 0 {
+            return Ok(false);
+        }
+        have += n;
+        if buf[..have].windows(needle.len()).any(|w| w == needle) {
+            return Ok(true);
+        }
+        let from = have.saturating_sub(keep);
+        buf.copy_within(from..have, 0);
+        have -= from;
+    }
+}
+
+/// Whether any regular file below `d`, links not followed, holds `needle`;
+/// an error when one cannot be read.
+fn tree_contains(d: &Path, needle: &[u8]) -> io::Result<bool> {
+    for p in sorted_dir(d)? {
+        let m = std::fs::symlink_metadata(&p)?;
+        if m.is_dir() {
+            if tree_contains(&p, needle)? {
+                return Ok(true);
+            }
+        } else if m.is_file() && file_contains(&p, needle)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Regular files below `d`, links not followed; unreadable directories are
+/// skipped.
+fn files_below(d: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = sorted_dir(d) else { return };
+    for p in entries {
+        match std::fs::symlink_metadata(&p) {
+            Ok(m) if m.is_dir() => files_below(&p, out),
+            Ok(m) if m.is_file() => out.push(p),
+            _ => {}
+        }
+    }
+}
+
+/// Whether `name` matches `pat`, where `*` stands for any run of bytes.
+fn wildcard(pat: &[u8], name: &[u8]) -> bool {
+    match pat.split_first() {
+        None => name.is_empty(),
+        Some((b'*', rest)) => (0..=name.len()).any(|i| wildcard(rest, &name[i..])),
+        Some((c, rest)) => name.first() == Some(c) && wildcard(rest, &name[1..]),
+    }
+}
+
+/// The directories an absolute `pattern` names, a `*` in a component
+/// matching any name in that directory that does not start with `.`, in
+/// sorted order.
+pub fn expand_root(pattern: &str) -> Vec<PathBuf> {
+    let mut found = vec![PathBuf::from("/")];
+    for comp in pattern.split('/').filter(|c| !c.is_empty()) {
+        let mut next = Vec::new();
+        for base in &found {
+            if !comp.contains('*') {
+                next.push(base.join(comp));
+                continue;
+            }
+            let Ok(entries) = sorted_dir(base) else {
+                continue;
+            };
+            for p in entries {
+                let n = p
+                    .file_name()
+                    .map(|n| n.as_bytes().to_vec())
+                    .unwrap_or_default();
+                if !n.starts_with(b".") && wildcard(comp.as_bytes(), &n) {
+                    next.push(p);
+                }
+            }
+        }
+        found = next;
+    }
+    found.retain(|p| p.is_dir());
+    found
+}
+
+/// Check what is installed under each software tree in `roots` against
+/// `cfg`: each version directory of a package with a group carries that
+/// group and nothing for others, unless it is at or above the package's
+/// threshold; then its `bin/` has to hold the package's `evidence`, a
+/// string the vendor's own licence check compiles in, or nothing restricts
+/// it. A package directory is closed to others, or only traversable when
+/// an exempt version below it has to stay reachable. `easybuild/` in a
+/// version directory, and every log under the tree's sibling `logs` that
+/// carries a licence number (`-DLICENSE=`), are closed to others. Version
+/// directories are read through links; package directories and logs are
+/// not. `group_names` names group ids for messages.
+pub fn check_installed(
+    cfg: &Config,
+    evidence: &BTreeMap<String, String>,
+    group_names: &BTreeMap<u32, String>,
+    roots: &[PathBuf],
+) -> InstalledCheck {
+    let mut out = InstalledCheck::default();
+    let gname = |gid: u32| {
+        group_names
+            .get(&gid)
+            .cloned()
+            .unwrap_or_else(|| gid.to_string())
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    let mut trees = Vec::new();
+    for r in roots {
+        let real = std::fs::canonicalize(r).unwrap_or_else(|_| r.clone());
+        if real.is_dir() && seen.insert(real.clone()) {
+            trees.push(real);
+        }
+    }
+    for root in &trees {
+        for (name, want) in &cfg.groups {
+            let parent = root.join(name);
+            let Ok(pm) = std::fs::symlink_metadata(&parent) else {
+                continue;
+            };
+            if !pm.is_dir() {
+                continue;
+            }
+            let threshold = cfg.below.get(name).map(String::as_str).unwrap_or("");
+            let exempt = |verstr: &str| {
+                !threshold.is_empty() && !group_applies(version_of_install(verstr), threshold)
+            };
+            let versions = dirs_under(&parent);
+            let want_parent = if versions
+                .iter()
+                .any(|d| exempt(&d.file_name().unwrap_or_default().to_string_lossy()))
+            {
+                0o1
+            } else {
+                0
+            };
+            if pm.gid() != want.gid || pm.mode() & 0o7 != want_parent {
+                out.problems.push(format!(
+                    "parent {name}: group={} other={} (want group={} other={}) {}",
+                    gname(pm.gid()),
+                    rwx(pm.mode() & 0o7),
+                    want.name,
+                    rwx(want_parent),
+                    parent.display()
+                ));
+            }
+            for d in versions {
+                out.checked += 1;
+                let verstr = d
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                let Ok(m) = std::fs::metadata(&d) else {
+                    continue;
+                };
+                let (gid, other) = (m.gid(), m.mode() & 0o7);
+                let logs = d.join("easybuild");
+                if let Ok(lm) = std::fs::symlink_metadata(&logs) {
+                    if lm.is_dir() && lm.mode() & 0o7 != 0 {
+                        out.problems.push(format!(
+                            "logs {name} {verstr}: easybuild/ other={} (want ---) {}",
+                            rwx(lm.mode() & 0o7),
+                            logs.display()
+                        ));
+                    }
+                }
+                if exempt(&verstr) {
+                    let Some(ev) = evidence.get(name) else {
+                        out.problems.push(format!(
+                            "exempt {name} {verstr}: group={} other={}, at or above {threshold} with no licences.evidence for {name}, so nothing can tell whether it enforces its own licence; add the evidence, or remove the threshold so the group applies {}",
+                            gname(gid),
+                            rwx(other),
+                            d.display()
+                        ));
+                        continue;
+                    };
+                    if std::fs::read_dir(&d).is_ok_and(|mut r| r.next().is_none()) {
+                        out.notes.push(format!(
+                            "{name} {verstr}: nothing installed here; stale build directory"
+                        ));
+                        continue;
+                    }
+                    let bin = d.join("bin");
+                    if !bin.is_dir() {
+                        out.problems.push(format!(
+                            "exempt {name} {verstr}: no bin/ to check for licence enforcement {}",
+                            d.display()
+                        ));
+                        continue;
+                    }
+                    match tree_contains(&bin, ev.as_bytes()) {
+                        Err(_) => out.notes.push(format!(
+                            "{name} {verstr}: cannot read bin/ to check licence enforcement"
+                        )),
+                        Ok(true) => out.ok.push(format!(
+                            "exempt {name} {verstr}: group={} other={} (enforces its own licence)",
+                            gname(gid),
+                            rwx(other)
+                        )),
+                        Ok(false) => out.problems.push(format!(
+                            "exempt {name} {verstr}: group={} other={} NO LICENCE ENFORCEMENT: at or above the {name} threshold {threshold}, so no group is applied, and its binaries do not carry the vendor's licence check; restrict it under the group or remove it {}",
+                            gname(gid),
+                            rwx(other),
+                            d.display()
+                        )),
+                    }
+                    continue;
+                }
+                let version = version_of_install(&verstr);
+                if !threshold.is_empty() && !plain_version(version) {
+                    out.notes.push(format!(
+                        "{name} {verstr}: version cannot be compared with {threshold}; treated as group-managed"
+                    ));
+                }
+                if gid == want.gid && other == 0 {
+                    out.ok.push(format!(
+                        "group {name} {verstr}: group={} other=---",
+                        want.name
+                    ));
+                } else {
+                    out.problems.push(format!(
+                        "group {name} {verstr}: group={} other={} (want group={} other=---) {}",
+                        gname(gid),
+                        rwx(other),
+                        want.name,
+                        d.display()
+                    ));
+                }
+            }
+        }
+        let tree_logs = match root.file_name() {
+            Some(n) if n == "software" => root.with_file_name("logs"),
+            _ => continue,
+        };
+        let mut files = Vec::new();
+        files_below(&tree_logs, &mut files);
+        for f in files {
+            let Ok(m) = std::fs::symlink_metadata(&f) else {
+                continue;
+            };
+            if m.mode() & 0o7 != 0 && file_contains(&f, b"-DLICENSE=").unwrap_or(false) {
+                out.problems.push(format!(
+                    "logs {}: other={} (want ---) carries a licence number {}",
+                    f.file_name().unwrap_or_default().to_string_lossy(),
+                    rwx(m.mode() & 0o7),
+                    f.display()
+                ));
+            }
+        }
+    }
+    out
+}
+
 // ------------------------------------------------------------ recipe check
 
 /// What a recipe at or above its package's threshold has to carry, in
@@ -1219,6 +1509,151 @@ mod tests {
             crate::util::write_atomic(&p, text.as_bytes()).unwrap();
         }
         root
+    }
+
+    fn mode(p: &Path, m: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+    }
+
+    fn installed_cfg(gid: u32) -> Config {
+        Config {
+            licensed: vec!["VASP6".into()],
+            groups: BTreeMap::from([(
+                "VASP6".into(),
+                Group {
+                    name: "vasp6".into(),
+                    gid,
+                },
+            )]),
+            below: BTreeMap::from([("VASP6".into(), "6.6.1".into())]),
+        }
+    }
+
+    #[test]
+    fn installed_trees_are_checked_as_the_step_leaves_them() {
+        let tree = recipe_repo(&[
+            ("2026/software/VASP6/6.5.1-foss-2026.1/bin/vasp_std", "x"),
+            ("2026/software/VASP6/6.5.1-foss-2026.1/easybuild/log", "x"),
+            (
+                "2026/software/VASP6/6.6.1-foss-2026.1/bin/vasp_std",
+                "/srv/revoked.txt",
+            ),
+            (
+                "2026/software/VASP6/6.6.1.pl2-foss-2026.1/bin/vasp_std",
+                "nothing",
+            ),
+            ("2026/logs/eb-VASP6.log", "mpif90 -DLICENSE=1234"),
+            ("2026/logs/eb-zlib.log", "gcc -O2"),
+        ]);
+        let soft = tree.join("2026/software");
+        let v = soft.join("VASP6");
+        let own = std::fs::metadata(&v).unwrap().gid();
+        std::fs::create_dir(v.join("6.7.0-empty")).unwrap();
+        mode(&v.join("6.5.1-foss-2026.1"), 0o750);
+        mode(&v.join("6.5.1-foss-2026.1/easybuild"), 0o755);
+        mode(&v, 0o751);
+        mode(&tree.join("2026/logs/eb-VASP6.log"), 0o644);
+        mode(&tree.join("2026/logs/eb-zlib.log"), 0o644);
+        let ev = BTreeMap::from([("VASP6".to_string(), "/srv/revoked.txt".to_string())]);
+        let names = BTreeMap::from([(own, "mine".to_string())]);
+        let r = check_installed(
+            &installed_cfg(own),
+            &ev,
+            &names,
+            &[soft.clone(), soft.join(".")],
+        );
+        std::fs::remove_dir_all(&tree).unwrap();
+        assert_eq!(r.checked, 4);
+        assert_eq!(r.problems.len(), 3, "{:#?}", r.problems);
+        assert!(r.problems[0].starts_with("logs VASP6 6.5.1-foss-2026.1: easybuild/ other=r-x"));
+        assert!(
+            r.problems[1].contains("6.6.1.pl2-foss-2026.1")
+                && r.problems[1].contains("NO LICENCE ENFORCEMENT")
+        );
+        assert!(r.problems[2].starts_with("logs eb-VASP6.log: other=r--"));
+        assert_eq!(r.ok.len(), 2, "{:#?}", r.ok);
+        assert!(r.ok[0].starts_with("group VASP6 6.5.1-foss-2026.1: group=vasp6"));
+        assert!(r.ok[1].contains("enforces its own licence"));
+        assert!(
+            r.notes.iter().any(|n| n.contains("stale build directory")),
+            "{:#?}",
+            r.notes
+        );
+    }
+
+    #[test]
+    fn a_wrong_group_or_open_parent_is_a_problem() {
+        let tree = recipe_repo(&[("s/software/VASP6/6.5.1/bin/vasp", "x")]);
+        let soft = tree.join("s/software");
+        let own = std::fs::metadata(&soft).unwrap().gid();
+        mode(&soft.join("VASP6/6.5.1"), 0o755);
+        mode(&soft.join("VASP6"), 0o755);
+        let r = check_installed(
+            &installed_cfg(own.wrapping_add(1)),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &[soft],
+        );
+        std::fs::remove_dir_all(&tree).unwrap();
+        assert_eq!(r.problems.len(), 2, "{:#?}", r.problems);
+        assert!(
+            r.problems[0].starts_with("parent VASP6:")
+                && r.problems[0].contains("(want group=vasp6 other=---)")
+        );
+        assert!(
+            r.problems[1].starts_with("group VASP6 6.5.1:") && r.problems[1].contains("other=r-x")
+        );
+    }
+
+    #[test]
+    fn an_exempt_version_without_evidence_is_a_problem() {
+        let tree = recipe_repo(&[("software/VASP6/6.6.1/bin/vasp", "x")]);
+        let own = std::fs::metadata(tree.join("software")).unwrap().gid();
+        mode(&tree.join("software/VASP6"), 0o751);
+        let r = check_installed(
+            &installed_cfg(own),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &[tree.join("software")],
+        );
+        std::fs::remove_dir_all(&tree).unwrap();
+        assert_eq!(r.problems.len(), 1, "{:#?}", r.problems);
+        assert!(r.problems[0].contains("no licences.evidence for VASP6"));
+    }
+
+    #[test]
+    fn file_contains_finds_a_needle_across_reads() {
+        let tree = recipe_repo(&[]);
+        std::fs::create_dir_all(&tree).unwrap();
+        let p = tree.join("big");
+        let mut body = vec![b'a'; (1 << 16) - 3];
+        body.extend_from_slice(b"-DLICENSE=9");
+        crate::util::write_atomic(&p, &body).unwrap();
+        assert!(file_contains(&p, b"-DLICENSE=").unwrap());
+        assert!(!file_contains(&p, b"-DREVOKED").unwrap());
+        std::fs::remove_dir_all(&tree).unwrap();
+    }
+
+    #[test]
+    fn root_patterns_expand_per_component() {
+        let tree = recipe_repo(&[
+            ("arch/A/EB/2026/software/x", ""),
+            ("arch/B/EB/2026/software/x", ""),
+            ("arch/.hidden/EB/2026/software/x", ""),
+            ("arch/C/EB/2025/software/x", ""),
+        ]);
+        let pat = format!("{}/arch/*/EB/2026/soft*", tree.display());
+        let got = expand_root(&pat);
+        std::fs::remove_dir_all(&tree).unwrap();
+        assert_eq!(
+            got,
+            [
+                tree.join("arch/A/EB/2026/software"),
+                tree.join("arch/B/EB/2026/software")
+            ]
+        );
+        assert!(wildcard(b"*a*b", b"xaab") && !wildcard(b"a*", b"ba"));
     }
 
     const KEYED: &str = "name = 'VASP6'\nversion = '6.6.1'\npatches = ['VASP6-%(version)s_licence.patch']\nchecksums = ['VASP6-6.6.1_licence.patch']\n";

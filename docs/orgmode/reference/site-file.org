@@ -651,7 +651,7 @@ A pin that is not a full commit, or that git cannot give, stops the run with 78 
 ** =[licences]=
 
 The licence gate checks the site file only: every package that needs a licence has a group, a version threshold or an exemption.
-It does not check file permissions or group membership on the host.
+It does not check file permissions or group membership on the host; =check --licences= checks the recipes and =check --installed= the installed trees against this table.
 
 | Key             | Type            | Default | Meaning                                                                                                                                                            |
 |-----------------+-----------------+---------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -661,6 +661,8 @@ It does not check file permissions or group membership on the host.
 | =below_version= | table of string | ={}=    | Package name to a version in dotted numbers; the package's group applies below that version only, and to a version that does not parse. The package needs a group. |
 | =required=      | table           | none    | A second list of the packages that need a licence, kept apart from =groups=.                                                                                       |
 | =exempt=        | array of string | =[]=    | Names of =[licences.required]= that have no group on purpose.                                                                                                      |
+| =evidence=      | table of string | ={}=    | Package name to a string its own licence check compiles into its binaries, such as its revoked-keys path. =check --installed= calls a version at or above =below_version= exempt only when a file under its =bin/= holds it. |
+| =audit_roots=   | array of string | =[]=    | Absolute software trees that =check --installed= reads when it names none; a =*= in a component matches any name that does not start with =.=. |
 | =env=           | table of tables | ={}=    | Variables per package name, =[licences.env.NAME]=, for the prefetch and build commands of the lines of that package.                                               |
 | =gids=          | table of integer | ={}=    | Unix group name to its numeric id, for every group of =groups=. With it and no =apply=, eb-pipeline applies the permissions itself; no group database of the node is read. |
 | =apply=         | string          | none    | The command run after the build of each line whose package is in =groups= or =[licences.required]=, whatever the line's result.                                    |

@@ -140,6 +140,13 @@ enum Cmd {
         /// carries the licence key check. Exits 1 on a problem. Needs `--site`.
         #[arg(long, requires = "site")]
         licences: bool,
+        /// Check what is installed under these software trees, or under
+        /// licences.audit_roots when none is named, against [licences]: the
+        /// group and others' permissions of each version directory, the
+        /// licence check in the binaries of an exempt version, and closed
+        /// build logs. Exits 1 on a problem. Needs `--site`.
+        #[arg(long, requires = "site", num_args = 0.., value_name = "ROOT")]
+        installed: Option<Vec<PathBuf>>,
     },
     /// Print the site file reference: every key, type, default and meaning.
     Schema,
@@ -818,28 +825,19 @@ struct OptInChecks<'a> {
     from_commit: Option<(&'a Path, from_commit::Options<'a>)>,
     gap: &'a eb_pipeline::gap::GapArgs,
     licences: bool,
+    installed: Option<&'a [PathBuf]>,
 }
 
 /// `check --licences`: the easyconfigs of the site's recipe repository
 /// against its `[licences]`, as the licence step decides for each.
-fn check_licence_recipes(s: &schema::Site) -> Result<i32, Fail> {
+/// The site's `[licences]` as the licence step reads it.
+fn licence_config(l: &schema::Licences) -> eb_pipeline::licence::Config {
     use eb_pipeline::licence;
-    let name = &s.site.name;
-    let Some(l) = s.licences.as_ref().filter(|l| l.enabled) else {
-        return Err(Fail::usage(
-            "--licences: the site file has no enabled [licences] table",
-        ));
-    };
-    let Some(repo) = s.filesystems.configs_repo.as_deref() else {
-        return Err(Fail::usage(
-            "--licences: filesystems.configs_repo names no recipe repository",
-        ));
-    };
     let mut licensed: Vec<String> = l.groups.keys().cloned().collect();
     if let Some(r) = &l.required {
         licensed.extend(r.software.iter().cloned());
     }
-    let cfg = licence::Config {
+    licence::Config {
         licensed,
         groups: l
             .groups
@@ -855,7 +853,23 @@ fn check_licence_recipes(s: &schema::Site) -> Result<i32, Fail> {
             })
             .collect(),
         below: l.below_version.clone(),
+    }
+}
+
+fn check_licence_recipes(s: &schema::Site) -> Result<i32, Fail> {
+    use eb_pipeline::licence;
+    let name = &s.site.name;
+    let Some(l) = s.licences.as_ref().filter(|l| l.enabled) else {
+        return Err(Fail::usage(
+            "--licences: the site file has no enabled [licences] table",
+        ));
     };
+    let Some(repo) = s.filesystems.configs_repo.as_deref() else {
+        return Err(Fail::usage(
+            "--licences: filesystems.configs_repo names no recipe repository",
+        ));
+    };
+    let cfg = licence_config(l);
     let r = licence::check_recipes(&cfg, &l.exempt, Path::new(repo))
         .map_err(|e| Fail::new(exit::FAILED, format!("--licences: cannot read {repo}: {e}")))?;
     for n in &r.notes {
@@ -883,6 +897,69 @@ fn check_licence_recipes(s: &schema::Site) -> Result<i32, Fail> {
         &format!(
             "{} group-managed and {} self-enforcing easyconfigs, all covered",
             r.restricted, r.exempt
+        ),
+    );
+    Ok(exit::OK)
+}
+
+/// `check --installed`: the software trees against the site's `[licences]`.
+fn check_licence_installed(s: &schema::Site, roots: &[PathBuf]) -> Result<i32, Fail> {
+    use eb_pipeline::licence;
+    let name = &s.site.name;
+    let Some(l) = s.licences.as_ref().filter(|l| l.enabled) else {
+        return Err(Fail::usage(
+            "--installed: the site file has no enabled [licences] table",
+        ));
+    };
+    let roots: Vec<PathBuf> = if roots.is_empty() {
+        l.audit_roots
+            .iter()
+            .flat_map(|p| licence::expand_root(p))
+            .collect()
+    } else {
+        roots.to_vec()
+    };
+    if roots.is_empty() {
+        return Err(Fail::usage(
+            "--installed: no software tree named, and licences.audit_roots matches none",
+        ));
+    }
+    if let Some((p, g)) = l.groups.iter().find(|(_, g)| !l.gids.contains_key(*g)) {
+        return Err(Fail::usage(format!(
+            "--installed: licences.gids has no id for group `{g}` of `{p}`; the check compares numeric group ids and reads no group database"
+        )));
+    }
+    let names = l.gids.iter().map(|(g, id)| (*id, g.clone())).collect();
+    let r = licence::check_installed(&licence_config(l), &l.evidence, &names, &roots);
+    for o in &r.ok {
+        log("INFO", "licences", name, &format!("ok {o}"));
+    }
+    for n in &r.notes {
+        log("INFO", "licences", name, n);
+    }
+    for p in &r.problems {
+        log("ERROR", "licences", name, p);
+    }
+    if !r.problems.is_empty() {
+        log(
+            "ERROR",
+            "licences",
+            name,
+            &format!(
+                "{} problem(s) across {} installation(s) of licensed software: fix a group problem with chgrp -R and chmod -R o-rwx as the tree's owner, a logs problem with chmod -R o-rwx; never restrict an exempt installation reported as enforcing its own licence",
+                r.problems.len(),
+                r.checked
+            ),
+        );
+        return Ok(exit::FAILED);
+    }
+    log(
+        "INFO",
+        "licences",
+        name,
+        &format!(
+            "{} installation(s) of licensed software, all as configured",
+            r.checked
         ),
     );
     Ok(exit::OK)
@@ -977,6 +1054,12 @@ fn cmd_check(
         log("INFO", "check", &s.site.name, "site file is valid");
         if opt_in.licences {
             code = check_licence_recipes(s)?;
+        }
+        if let Some(roots) = opt_in.installed {
+            let c = check_licence_installed(s, roots)?;
+            if c != exit::OK {
+                code = c;
+            }
         }
     }
     if let Some((list, opts)) = opt_in.from_commit {
@@ -2584,6 +2667,7 @@ fn main() {
             easybuild_version,
             gap,
             licences,
+            installed,
         } => {
             let fc = check_from_commit.then(|| {
                 (
@@ -2606,6 +2690,7 @@ fn main() {
                     from_commit: fc,
                     gap,
                     licences: *licences,
+                    installed: installed.as_deref(),
                 },
             )
         }

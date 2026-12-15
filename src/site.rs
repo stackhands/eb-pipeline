@@ -1708,6 +1708,23 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
                 ));
             }
         }
+        for (n, v) in &l.evidence {
+            if v.is_empty() {
+                e.push(format!("licences.evidence.{n}: empty"));
+            }
+            if !l.below_version.contains_key(n) {
+                e.push(format!(
+                    "licences.evidence.{n}: no below_version for `{n}`, so no version of it is exempt"
+                ));
+            }
+        }
+        for r in &l.audit_roots {
+            if !r.starts_with('/') {
+                e.push(format!(
+                    "licences.audit_roots: `{r}` is not an absolute path"
+                ));
+            }
+        }
         for (package, values) in &l.env {
             validate_env_map(&format!("licences.env.{package}"), values, &mut e);
         }
