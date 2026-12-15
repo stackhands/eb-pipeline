@@ -615,6 +615,16 @@ enum ExecCmd {
         /// The job spec.
         spec: PathBuf,
     },
+    /// eb-staged-rebuild's preparation program: with `--gid`, the staged
+    /// trees and prepared module files of CONTEXT get the group and lose
+    /// every permission of others before the swap.
+    StagedPrepare {
+        /// The numeric group of the line's licence; none changes nothing.
+        #[arg(long)]
+        gid: Option<u32>,
+        /// The run's prepare-context.json.
+        context: PathBuf,
+    },
     /// Check the private home the host selected for a guest job and record
     /// the check in VERIFIED (status 120 when it does not hold).
     GuestHome {
@@ -772,6 +782,7 @@ fn cmd_exec(step: &ExecCmd) -> i32 {
             eb_pipeline::guest::guest_home(selected, verified)
         }
         ExecCmd::Receipt { args } => eb_pipeline::receipt::main(args),
+        ExecCmd::StagedPrepare { gid, context } => eb_pipeline::staged_prepare::main(*gid, context),
         ExecCmd::CacheFinalize { argv } => exec::cache_finalize(argv),
         ExecCmd::EnvDump { file } => exec::env_dump(file),
         ExecCmd::Capture { file, argv } => exec::capture(file, argv),

@@ -1989,6 +1989,61 @@ fn a_staged_line_waits_a_bounded_time_for_the_state_root_lock() {
 }
 
 #[test]
+fn with_gids_eb_pipeline_prepares_a_staged_line_itself() {
+    let d = tempfile::tempdir().unwrap();
+    for m in ["VASP6/6.5.1-foss-2025a", "Foo/1.0"] {
+        std::fs::create_dir_all(d.path().join("all").join(m).parent().unwrap()).unwrap();
+        #[allow(clippy::disallowed_methods)]
+        std::fs::write(d.path().join(format!("all/{m}.lua")), "").unwrap();
+    }
+    let target = with_target(&format!("modules_root = \"{}\"", d.path().display()));
+    let licences =
+        "[licences]\n[licences.groups]\nVASP6 = \"vasp6\"\n[licences.gids]\nvasp6 = 4242\n";
+    let site = format!("{target}\n[rebuild]\nstaged = true\n{licences}");
+    let v = plan_of(
+        &site,
+        "VASP6-6.5.1-foss-2025a.eb --rebuild\nFoo-1.0.eb --rebuild\n",
+        "other",
+    );
+    let builds: Vec<Vec<String>> = phase(&v, "build")["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(argv_of)
+        .filter(|a| a.iter().any(|x| x == "--prepare"))
+        .collect();
+    assert_eq!(builds.len(), 2, "{builds:?}");
+    let prepare_of = |n: usize| {
+        let a = &builds[n];
+        let i = a.iter().position(|x| x == "--prepare").unwrap();
+        let end = i + a[i..].iter().position(|x| x == "--").unwrap();
+        a[i + 1..end].to_vec()
+    };
+    let licensed = prepare_of(0);
+    assert!(licensed[0].ends_with("eb-pipeline"), "{licensed:?}");
+    assert_eq!(
+        licensed[1..],
+        [
+            "--prepare-arg=exec",
+            "--prepare-arg=staged-prepare",
+            "--prepare-arg=--gid=4242"
+        ]
+    );
+    assert_eq!(
+        prepare_of(1)[1..],
+        ["--prepare-arg=exec", "--prepare-arg=staged-prepare"]
+    );
+    // A site's own program wins.
+    let own =
+        format!("{target}\n[rebuild]\nstaged = true\nprepare = \"/site/prepare\"\n{licences}");
+    let v = plan_of(&own, "VASP6-6.5.1-foss-2025a.eb --rebuild\n", "other");
+    let a = argv_of(&phase(&v, "build")["commands"][0]);
+    let i = a.iter().position(|x| x == "--prepare").unwrap();
+    assert_eq!(a[i + 1], "/site/prepare");
+    assert!(!a.iter().any(|x| x.starts_with("--prepare-arg")), "{a:?}");
+}
+
+#[test]
 fn per_target_paths_take_the_target_placeholder_only() {
     let errs = |text: String| site::validate(&site::parse(&text).unwrap(), None);
     let build_path = |p: &str| MINIMAL.replace("/scratch/x/build", p);

@@ -1350,6 +1350,17 @@ impl<'a> Planner<'a> {
             if let Some(p) = &r.prepare {
                 staged.push("--prepare".into());
                 staged.push(p.clone());
+            } else if let Some(l) = self.site().licences_on().filter(|l| !l.gids.is_empty()) {
+                // eb-pipeline prepares the stage itself: the line's licence
+                // group, by the id the site file gives it.
+                staged.push("--prepare".into());
+                staged.push(crate::util::self_exe());
+                staged.push("--prepare-arg=exec".into());
+                staged.push("--prepare-arg=staged-prepare".into());
+                let (name, version) = crate::util::package_of(&line.easyconfig);
+                if let Some(g) = crate::resolve::licence_group(l, &name, version.as_deref()) {
+                    staged.push(format!("--prepare-arg=--gid={}", l.gids[&g]));
+                }
             }
             if let Some(c) = self.scope.ledger_config() {
                 staged.push("--ledger-config".into());

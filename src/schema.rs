@@ -691,7 +691,7 @@ doc_struct! {
         #[serde(default = "d_backend")]
         backend: String => ("string", "auto", false, "`auto`, `bwrap`, `userns` or `installpath`."),
         grace_hours: Option<u32> => ("integer", "tool default", false, "`--grace-hours`."),
-        prepare: Option<String> => ("string", "none", false, "Executable passed as `--prepare`."),
+        prepare: Option<String> => ("string", "none", false, "Executable passed as `--prepare`. Without it and with `[licences.gids]`, eb-pipeline is the preparation program (`exec staged-prepare`): a licensed line's staged tree and module file get its group and lose others' access before the swap."),
         ledger_config: Option<String> => ("string", "none", false,
             "JSON file passed as `--ledger-config`. A target can override this with `ledger_config`."),
     }
