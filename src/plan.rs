@@ -1783,6 +1783,14 @@ impl<'a> Planner<'a> {
                 entry.keep_env.join(" "),
             );
         }
+        let module_env = &self.site().modules.env;
+        if !module_env.is_empty() {
+            env.insert(
+                "EB_PIPELINE_CACHE_MODULE_ENV".into(),
+                serde_json::to_string(module_env)
+                    .expect("a validated [[modules.env]] table serializes"),
+            );
+        }
         let inner = match &c.command {
             Some(command) => crate::util::split_args(command)?,
             None => {

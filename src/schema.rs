@@ -567,6 +567,22 @@ doc_struct! {
 }
 
 doc_struct! {
+    /// Settings a site adds to a module it does not build, one
+    /// `[[modules.env]]` entry. The module cache projection writes them into
+    /// the projected modulefile as `setenv` lines.
+    ModuleEnv {
+        module: String => ("string", "", true,
+            "Module name glob, `Name/version` with `*` and `?`, matched against each module of the cache projection, such as `OpenMPI/*`."),
+        provider: Option<String> => ("string", "none", false,
+            "Projection provider key (`providers[].key` in the cache configuration) whose modules may match; without it, every provider."),
+        reason: String => ("string", "", true,
+            "Why the site adds the settings, one line, such as a ticket; written into the module as a comment."),
+        set: BTreeMap<String, String> => ("table", "", true,
+            "Variables the module sets, appended to its projected modulefile as `setenv` lines, so Lmod sets them on load and unsets them on unload, as for any line of the module."),
+    }
+}
+
+doc_struct! {
     /// Environment modules.
     Modules {
         #[serde(default)]
@@ -584,6 +600,9 @@ doc_struct! {
         #[serde(default)]
         package_env: BTreeMap<String, BTreeMap<String, String>> => ("table of tables", "{}", false,
             "Environment per package name, `[modules.package_env.<Name>]`, exported for lines of that package."),
+        #[serde(default)]
+        env: Vec<ModuleEnv> => ("array of tables", "[]", false,
+            "Settings for modules the site does not build, `[[modules.env]]`: passed to the cache finaliser as `projection.module_env` of its bound configuration (EB_PIPELINE_CACHE_MODULE_ENV), for the projection to write into the modules each entry matches."),
     }
 }
 
@@ -598,6 +617,7 @@ impl Default for Modules {
             shell_init: None,
             eessi: None,
             package_env: BTreeMap::new(),
+            env: Vec::new(),
         }
     }
 }
@@ -1136,6 +1156,7 @@ pub const SECTIONS: &[(&str, &[FieldDoc])] = &[
     ("sources.foreign[]", ForeignInput::FIELDS),
     ("modules", Modules::FIELDS),
     ("modules.eessi", Eessi::FIELDS),
+    ("modules.env[]", ModuleEnv::FIELDS),
     ("caches", Caches::FIELDS),
     ("caches.targets[]", CacheTarget::FIELDS),
     ("checks", Checks::FIELDS),
@@ -1277,6 +1298,7 @@ mod tests {
             Watch,
             Closure,
             BuiltSource,
+            ModuleEnv,
         );
         // Every documented table appears in the printed reference.
         for (_, fields) in SECTIONS {

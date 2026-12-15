@@ -757,6 +757,53 @@ fn cache_finalize_loads_checks_and_hands_over_a_private_copy() {
     assert_eq!(calls(k.dir.path()), ["purge", "load Init", "load Py"]);
 }
 
+#[test]
+fn cache_finalize_binds_the_module_env_table_into_the_copy() {
+    let k = CacheCase::new();
+    let d = k.dir.path();
+    let config = b"{\"projection\": {\"root\": \"/v\"}, \"c\": 1}\n";
+    std::fs::write(d.join("config.json"), config).unwrap();
+    let table = r#"[{"module":"OpenMPI/*","provider":null,"reason":"why","set":{"SLURM_MPI_TYPE":"pmix"}}]"#;
+    let o = k
+        .cmd()
+        .env("EB_PIPELINE_CACHE_CONFIG_SHA256", sha256_hex(config))
+        .env("EB_PIPELINE_CACHE_MODULE_ENV", table)
+        .output()
+        .unwrap();
+    let out = text(&o.stdout);
+    assert_eq!(o.status.code(), Some(3), "{}{out}", text(&o.stderr));
+    let json = &out[out.find("init 1\n").unwrap() + "init 1\n".len()..];
+    let bound: serde_json::Value = serde_json::from_str(json).unwrap();
+    assert_eq!(bound["c"], 1);
+    assert_eq!(bound["projection"]["root"], "/v");
+    assert_eq!(
+        bound["projection"]["module_env"][0]["set"]["SLURM_MPI_TYPE"],
+        "pmix"
+    );
+    // the pinned file itself is unchanged
+    assert_eq!(std::fs::read(d.join("config.json")).unwrap(), config);
+}
+
+#[test]
+fn cache_finalize_refuses_module_env_without_a_projection() {
+    let k = CacheCase::new();
+    let o = k
+        .cmd()
+        .env("EB_PIPELINE_CACHE_MODULE_ENV", "[]")
+        .output()
+        .unwrap();
+    let err = text(&o.stderr);
+    assert_eq!(o.status.code(), Some(78), "{err}");
+    assert!(
+        err.contains("needs a cache configuration with a projection"),
+        "{err}"
+    );
+    assert!(
+        !k.dir.path().join("copy-path").exists(),
+        "the finaliser ran"
+    );
+}
+
 /// A change to the environment of one cache-finalize case.
 type Tweak = Box<dyn Fn(&mut Command)>;
 

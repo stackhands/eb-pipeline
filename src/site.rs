@@ -535,6 +535,47 @@ fn validate_env_map(path: &str, values: &BTreeMap<String, String>, errs: &mut Ve
     }
 }
 
+/// Check one `[[modules.env]]` entry. Each value goes into a modulefile as a
+/// Lua string, so a value that would need escaping is refused rather than
+/// escaped: the line in the module reads exactly as the site file wrote it.
+fn validate_module_env(path: &str, m: &crate::schema::ModuleEnv, errs: &mut Vec<String>) {
+    let glob_char =
+        |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+' | '*' | '?');
+    match m.module.split_once('/') {
+        Some((name, version))
+            if !name.is_empty()
+                && !version.is_empty()
+                && !version.contains('/')
+                && name.chars().all(glob_char)
+                && version.chars().all(glob_char) => {}
+        _ => errs.push(format!(
+            "{path}.module: `{}` is not a `Name/version` glob of letters, digits, `._-+`, `*` and `?`, such as `OpenMPI/*`",
+            m.module
+        )),
+    }
+    if let Some(k) = &m.provider {
+        if !name_ok(k) {
+            errs.push(format!("{path}.provider: `{k}` is not a provider key"));
+        }
+    }
+    if m.reason.trim().is_empty() || m.reason.chars().any(char::is_control) {
+        errs.push(format!(
+            "{path}.reason: give one line saying why the site adds the settings, such as a ticket"
+        ));
+    }
+    if m.set.is_empty() {
+        errs.push(format!("{path}.set: names no variable"));
+    }
+    validate_env_map(&format!("{path}.set"), &m.set, errs);
+    for (k, v) in &m.set {
+        if v.chars().any(|c| c.is_control() || c == '"' || c == '\\') {
+            errs.push(format!(
+                "{path}.set.{k}: the value has a quote, a backslash or a control character, which the modulefile line cannot carry as written"
+            ));
+        }
+    }
+}
+
 /// Report unknown or unbalanced `{placeholder}` uses in `text`.
 fn check_placeholders(key: &str, text: &str, allowed: &[&str], errs: &mut Vec<String>) {
     let mut rest = text;
@@ -1401,6 +1442,9 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
     }
     for (package, values) in &site.modules.package_env {
         validate_env_map(&format!("modules.package_env.{package}"), values, &mut e);
+    }
+    for (i, m) in site.modules.env.iter().enumerate() {
+        validate_module_env(&format!("modules.env[{i}]"), m, &mut e);
     }
     if let Some(layer) = site.eessi_on() {
         for (key, name) in [

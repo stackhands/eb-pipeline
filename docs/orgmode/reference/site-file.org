@@ -531,8 +531,25 @@ earlier valid bundle.
 | =shell_init=  | string          | none     | Removed in 0.11.0: =check= refuses it. Set =lmod_cmd= for a job without =LMOD_CMD=, and =build_wrappers= for a command that wraps one line's build. |
 | =eessi=       | table           | none     | The site layer of EESSI.                                                                                                                                                                                                                                      |
 | =package_env= | table of tables | ={}=     | Variables per package name, =[modules.package_env.NAME]=, for the prefetch and build commands of the lines of that package.                                                                                                                                   |
+| =env=         | array of tables | =[]=     | Settings for modules the site does not build, one =[[modules.env]]= table each, that the module cache projection writes into the modules they match. |
 
 The module wrapper, =eb-pipeline exec modules=, starts when =init= is not empty or =unuse_path= is =true=; [[file:environment.org][Environment variables]] describes it.
+
+*** =[[modules.env]]=
+| Key        | Type   | Default  | Meaning |
+|------------+--------+----------+---------|
+| =module=   | string | required | A =Name/version= glob, with =*= and =?=, matched against each module of the cache projection, such as =OpenMPI/*=. |
+| =provider= | string | none     | The projection provider key, =providers[].key= of the cache configuration, whose modules may match; without it, every provider. |
+| =reason=   | string | required | One line saying why the site adds the settings, such as a ticket; written into the module as a comment. |
+| =set=      | table  | required | The variables, =NAME = "value"=; each becomes a =setenv= line of the projected module. |
+
+A site sometimes needs a setting on a module it does not build: EESSI's OpenMPI on a cluster whose Slurm defaults to the =pmi2= MPI plugin needs =SLURM_MPI_TYPE=pmix=, which a site's EasyBuild hook gives only to the modules the site builds.
+An Lmod hook could set it, but a hook runs only once its package path is read, which a module that sets =LMOD_PACKAGE_PATH= changes for the next command only, and Lmod does not undo what a hook sets.
+So the table goes where the modules are read: =eb-pipeline exec cache-finalize= adds it to the private copy of the cache configuration as =projection.module_env=, and the projection writes each matched module as a file, the module's own bytes followed by the =setenv= lines, in place of its link.
+Lmod then sets the variables on load and unsets them on unload, as for any line of the module, and =module show= prints them with the reason.
+
+A value goes into the module as written, so =check= refuses one with a quote, a backslash or a control character, and a =set= with no variable.
+A cache configuration without a projection cannot carry the table: =cache-finalize= refuses it before the finaliser runs.
 
 *** =[modules.eessi]=
 

@@ -3499,3 +3499,83 @@ fn admit_reads_the_gpfs_quota_and_the_live_jobs_as_programs() {
         "{out}"
     );
 }
+
+/// `[[modules.env]]` for the cache step: one entry, its parts.
+const MODULE_ENV: &str = "\n[[modules.env]]\nmodule = \"OpenMPI/*\"\nreason = \"HPCV-3479: Slurm defaults to pmi2\"\n[modules.env.set]\nSLURM_MPI_TYPE = \"pmix\"\n";
+
+#[test]
+fn module_env_reaches_the_cache_step_as_json() {
+    let site = format!(
+        "{MINIMAL}\n[caches]\nfinalize = [\"/usr/bin/python3\"]\ninit_module = \"m\"\n[[caches.targets]]\ntarget = \"cpu\"\nconfig = \"/opt/c\"\nconfig_sha256 = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n{MODULE_ENV}"
+    );
+    let v = plan_of(&site, "Foo-1.0.eb\n", "cpu");
+    let env = &phase(&v, "caches")["commands"][0]["env"];
+    let table: serde_json::Value =
+        serde_json::from_str(env["EB_PIPELINE_CACHE_MODULE_ENV"].as_str().unwrap()).unwrap();
+    assert_eq!(table[0]["module"], "OpenMPI/*");
+    assert_eq!(table[0]["set"]["SLURM_MPI_TYPE"], "pmix");
+    assert!(table[0]["provider"].is_null());
+    // no table: nothing exported
+    let site = site.replace(MODULE_ENV, "");
+    let v = plan_of(&site, "Foo-1.0.eb\n", "cpu");
+    assert!(phase(&v, "caches")["commands"][0]["env"]
+        .get("EB_PIPELINE_CACHE_MODULE_ENV")
+        .is_none());
+}
+
+#[test]
+fn module_env_entries_are_checked() {
+    let errs = |text: &str| site::validate(&site::parse(text).unwrap(), None);
+    let good = format!("{MINIMAL}{MODULE_ENV}");
+    assert!(errs(&good).is_empty(), "{:?}", errs(&good));
+    for (from, to, want) in [
+        (
+            "module = \"OpenMPI/*\"",
+            "module = \"OpenMPI\"",
+            "is not a `Name/version` glob",
+        ),
+        (
+            "module = \"OpenMPI/*\"",
+            "module = \"Open MPI/*\"",
+            "is not a `Name/version` glob",
+        ),
+        (
+            "reason = \"HPCV-3479: Slurm defaults to pmi2\"",
+            "reason = \" \"",
+            "give one line",
+        ),
+        (
+            "SLURM_MPI_TYPE = \"pmix\"",
+            "SLURM_MPI_TYPE = \"pm\\\"ix\"",
+            "has a quote",
+        ),
+        (
+            "SLURM_MPI_TYPE = \"pmix\"",
+            "SLURM_MPI_TYPE = \"pm\\\\ix\"",
+            "a backslash",
+        ),
+        (
+            "SLURM_MPI_TYPE = \"pmix\"",
+            "SLURM_MPI_TYPE = \"pm\\nix\"",
+            "control character",
+        ),
+        (
+            "SLURM_MPI_TYPE = \"pmix\"",
+            "9BAD = \"pmix\"",
+            "is not an environment variable name",
+        ),
+        ("SLURM_MPI_TYPE = \"pmix\"\n", "", "names no variable"),
+    ] {
+        let bad = good.replace(from, to);
+        assert_ne!(bad, good, "{want}: the case changed nothing");
+        let e = errs(&bad);
+        assert!(e.iter().any(|m| m.contains(want)), "{want}: {e:?}");
+    }
+    let bad = good.replace(
+        "module = \"OpenMPI/*\"",
+        "module = \"OpenMPI/*\"\nprovider = \"no key\"",
+    );
+    assert!(errs(&bad)
+        .iter()
+        .any(|m| m.contains("is not a provider key")));
+}

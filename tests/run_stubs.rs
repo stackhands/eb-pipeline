@@ -673,13 +673,17 @@ fn a_named_environment_is_all_the_commands_of_a_run_see() {
     );
     assert_eq!(o.code, 0, "{}", o.stderr);
     assert!(
-        o.stderr.contains("environment named by the site file: 3 kept, 1 set"),
+        o.stderr
+            .contains("environment named by the site file: 3 kept, 1 set"),
         "{}",
         o.stderr
     );
     let seen = std::fs::read_to_string(&dump).unwrap();
     let names: Vec<&str> = seen.lines().filter_map(|l| l.split('=').next()).collect();
-    assert!(seen.lines().any(|l| l == "MODULEPATH=/site/modules"), "{seen}");
+    assert!(
+        seen.lines().any(|l| l == "MODULEPATH=/site/modules"),
+        "{seen}"
+    );
     assert!(!seen.contains("/inherited"), "{seen}");
     assert!(!names.contains(&"EBP_TEST_LEAK"), "{seen}");
     assert!(names.contains(&"STUB_DIR"), "{seen}");
@@ -691,7 +695,8 @@ fn a_kept_variable_the_site_also_refuses_is_invalid_input() {
     let o = go(&env, LIST, &[]);
     assert_eq!(o.code, 2, "{}", o.stderr);
     assert!(
-        o.stderr.contains("environment.keep: `LD_PRELOAD` is in environment.refuse"),
+        o.stderr
+            .contains("environment.keep: `LD_PRELOAD` is in environment.refuse"),
         "{}",
         o.stderr
     );

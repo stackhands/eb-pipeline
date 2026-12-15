@@ -474,7 +474,9 @@ pub fn cache_operation(run_id: &str, target: &str) -> String {
 /// those bytes as EB_PIPELINE_CACHE_BOUND_CONFIG, removed when CMD ends. The
 /// bindings file, when set, is compared with its pin and passed as
 /// EB_LMOD_CACHE_BINDINGS and EB_LMOD_CACHE_BINDINGS_SHA256. The operation
-/// id is EB_PIPELINE_CACHE_OPERATION. `${NAME}` in a word of CMD expands
+/// id is EB_PIPELINE_CACHE_OPERATION. With EB_PIPELINE_CACHE_MODULE_ENV set
+/// (the site's `[[modules.env]]`), the copy also carries that table as
+/// `projection.module_env`. `${NAME}` in a word of CMD expands
 /// from the environment after the loads. Exit 78 on any refusal, else CMD's
 /// status.
 pub fn cache_finalize(cmd: &[String]) -> i32 {
@@ -563,6 +565,10 @@ fn cache_finalize_steps(cmd: &[String]) -> Result<i32, (i32, String)> {
         std::env::set_var("EB_LMOD_CACHE_BINDINGS_SHA256", s);
     }
     let body = read_pinned(Path::new(&config), &want).map_err(refuse)?;
+    let body = match var("EB_PIPELINE_CACHE_MODULE_ENV") {
+        None => body,
+        Some(table) => bind_module_env(&body, &table).map_err(refuse)?,
+    };
     let operation = cache_operation(
         &var("EB_PIPELINE_RUN_ID").unwrap_or_else(|| "run".into()),
         &var("EB_PIPELINE_TARGET").unwrap_or_else(|| "target".into()),
@@ -591,6 +597,34 @@ fn cache_finalize_steps(cmd: &[String]) -> Result<i32, (i32, String)> {
     };
     let _ = std::fs::remove_file(&copy);
     result
+}
+
+/// Add the site's `[[modules.env]]` table (EB_PIPELINE_CACHE_MODULE_ENV) to
+/// the bound copy of a cache configuration as `projection.module_env`, for
+/// the projection to write into the modules each entry matches. The pinned
+/// bytes were checked before this; only the private copy carries the table,
+/// so the site file stays the one place it is written.
+fn bind_module_env(body: &[u8], table: &str) -> Result<Vec<u8>, String> {
+    let entries: serde_json::Value = serde_json::from_str(table)
+        .map_err(|e| format!("EB_PIPELINE_CACHE_MODULE_ENV is not JSON: {e}"))?;
+    if !entries.is_array() {
+        return Err("EB_PIPELINE_CACHE_MODULE_ENV is not a list of [[modules.env]] entries".into());
+    }
+    let mut config: serde_json::Value = serde_json::from_slice(body)
+        .map_err(|e| format!("the cache configuration is not JSON: {e}"))?;
+    let projection = config
+        .get_mut("projection")
+        .and_then(|p| p.as_object_mut())
+        .ok_or_else(|| {
+            "[[modules.env]] needs a cache configuration with a projection: only a projected module can carry site settings".to_string()
+        })?;
+    if projection.contains_key("module_env") {
+        return Err("the cache configuration already has projection.module_env: write the settings in the site file's [[modules.env]] instead".into());
+    }
+    projection.insert("module_env".into(), entries);
+    let mut out = serde_json::to_vec_pretty(&config).map_err(|e| e.to_string())?;
+    out.push(b'\n');
+    Ok(out)
 }
 
 /// `exec env-dump FILE`: write this process's environment to FILE as
