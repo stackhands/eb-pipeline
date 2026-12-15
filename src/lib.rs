@@ -24,6 +24,7 @@ pub mod notify;
 pub mod offline;
 pub mod package_plan;
 pub mod plan;
+pub mod receipt;
 pub mod resolve;
 pub mod resume;
 pub mod run;

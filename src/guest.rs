@@ -267,6 +267,148 @@ pub fn guest_job(path: &Path) -> i32 {
     }
 }
 
+/// `exec guest-home SELECTED VERIFIED`: check the private home the host
+/// selected for this guest job (identity, real mount flags, permissions and a
+/// durable write), and record what was verified in VERIFIED.
+pub fn guest_home(selected: &Path, verified: &Path) -> i32 {
+    match verify_home(selected, verified, &|k| std::env::var(k).ok()) {
+        Ok(v) => {
+            let line = format!("GUEST_HOME_VERIFIED {v}\n");
+            if crate::util::write_stdout_checked(line.as_bytes()).is_err() {
+                return GUEST_INIT;
+            }
+            0
+        }
+        Err(e) => {
+            let _ = writeln!(std::io::stderr(), "guest home: {e}");
+            GUEST_INIT
+        }
+    }
+}
+
+fn passwd_home(uid: u32) -> Option<String> {
+    // SAFETY: getpwuid returns NULL or a pointer valid until the next call.
+    unsafe {
+        let pw = libc::getpwuid(uid);
+        if pw.is_null() || (*pw).pw_dir.is_null() {
+            return None;
+        }
+        Some(
+            std::ffi::CStr::from_ptr((*pw).pw_dir)
+                .to_string_lossy()
+                .into_owned(),
+        )
+    }
+}
+
+fn read_only(p: &Path) -> Result<bool, String> {
+    let c = cstr(p);
+    // SAFETY: a valid path and a zeroed buffer.
+    unsafe {
+        let mut st: libc::statvfs = std::mem::zeroed();
+        if libc::statvfs(c.as_ptr(), &mut st) != 0 {
+            return Err(format!("{}: {}", p.display(), errno()));
+        }
+        Ok(st.f_flag & libc::ST_RDONLY != 0)
+    }
+}
+
+fn write_private(p: &Path, data: &[u8]) -> Result<(), String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(p)
+        .map_err(|e| format!("{}: {e}", p.display()))?;
+    f.write_all(data)
+        .map_err(|e| format!("{}: {e}", p.display()))?;
+    f.sync_all().map_err(|e| format!("{}: {e}", p.display()))?;
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600))
+        .map_err(|e| format!("{}: {e}", p.display()))
+}
+
+fn verify_home(
+    selected: &Path,
+    verified: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<serde_json::Value, String> {
+    let need = |ok: bool, msg: &str| if ok { Ok(()) } else { Err(msg.to_string()) };
+    let text =
+        std::fs::read_to_string(selected).map_err(|e| format!("{}: {e}", selected.display()))?;
+    let sel: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", selected.display()))?;
+    let field = |k: &str| sel.get(k).ok_or_else(|| format!("selection has no {k}"));
+    // SAFETY: no arguments.
+    let uid = unsafe { libc::getuid() };
+    let home = PathBuf::from(
+        field("guest_home")?
+            .as_str()
+            .ok_or("guest_home is not a path")?,
+    );
+    let host = PathBuf::from(
+        field("host_home")?
+            .as_str()
+            .ok_or("host_home is not a path")?,
+    );
+    let job = field("job")?.as_str().ok_or("job is not text")?.to_string();
+    need(
+        field("uid")?.as_u64() == Some(u64::from(uid))
+            && env("SLURM_JOB_ID").as_deref() == Some(job.as_str()),
+        "guest home selection identity mismatch",
+    )?;
+    need(
+        field("mode")?.as_str() == Some("0700")
+            && field("host_home_readonly_required")? == &serde_json::Value::Bool(true),
+        "guest home selection must require private permissions and a read-only real home",
+    )?;
+    let home_s = home.to_string_lossy().into_owned();
+    need(
+        env("HOME").as_deref() == Some(home_s.as_str()),
+        "HOME differs from the selected guest home",
+    )?;
+    let pw = passwd_home(uid);
+    need(
+        pw.as_deref() == Some(home_s.as_str()),
+        "passwd home differs from HOME",
+    )?;
+    let meta = std::fs::symlink_metadata(&home);
+    need(
+        home.is_absolute()
+            && meta.as_ref().is_ok_and(|m| m.is_dir())
+            && std::fs::canonicalize(&home).ok().as_deref() == Some(home.as_path()),
+        "guest home must be a real directory without aliases",
+    )?;
+    use std::os::unix::fs::MetadataExt;
+    let m = meta.map_err(|e| e.to_string())?;
+    need(
+        m.uid() == uid && m.mode() & 0o7777 == 0o700,
+        "guest home must be owned by the guest UID with mode 0700",
+    )?;
+    need(
+        host.is_absolute() && host.is_dir() && host != home,
+        "guest home must differ from the real host home",
+    )?;
+    need(read_only(&host)?, "real host home is not mounted read-only")?;
+    need(!read_only(&home)?, "guest home is mounted read-only")?;
+    let probe = home.join(".private-home-writable");
+    write_private(&probe, format!("job={job}\n").as_bytes())?;
+    let mut out = sel.clone();
+    out.insert("guest_home_writable".into(), true.into());
+    out.insert("host_home_readonly".into(), true.into());
+    out.insert("passwd_home".into(), pw.unwrap_or_default().into());
+    out.insert(
+        "write_probe".into(),
+        probe.to_string_lossy().into_owned().into(),
+    );
+    let v = serde_json::Value::Object(out);
+    write_private(verified, format!("{v}\n").as_bytes())?;
+    Ok(v)
+}
+
 // ---------------------------------------------------------------- kernel command line
 
 /// The guest's parameters, from the kernel command line.

@@ -1,0 +1,1 @@
+`exec receipt` seals and checks the admission receipt of a guest phase (`freeze`, `check`, `verify`, `check-running`) and `exec guest-home` checks the private home of a guest job, so a guest job needs no interpreter for its checks.

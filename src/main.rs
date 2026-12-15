@@ -615,6 +615,22 @@ enum ExecCmd {
         /// The job spec.
         spec: PathBuf,
     },
+    /// Check the private home the host selected for a guest job and record
+    /// the check in VERIFIED (status 120 when it does not hold).
+    GuestHome {
+        /// The host's selection (JSON).
+        selected: PathBuf,
+        /// Where the verified record goes.
+        verified: PathBuf,
+    },
+    /// The admission receipt of a guest phase: `freeze RECEIPT CONTEXT`,
+    /// `check|verify RECEIPT CMDLINE CONTEXT`, or `check-running RECEIPT
+    /// CMDLINE CONTEXT LIST FOOTPRINT ARGV...` (status 2 on a refusal).
+    Receipt {
+        /// The operation and its arguments.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        args: Vec<String>,
+    },
     /// Run a site's cache finaliser as `[caches] finalize` describes it:
     /// modules through Lmod, then the pinned configuration's private copy.
     CacheFinalize {
@@ -752,6 +768,10 @@ fn cmd_exec(step: &ExecCmd) -> i32 {
             job: job.clone(),
         }),
         ExecCmd::GuestJob { spec } => eb_pipeline::guest::guest_job(spec),
+        ExecCmd::GuestHome { selected, verified } => {
+            eb_pipeline::guest::guest_home(selected, verified)
+        }
+        ExecCmd::Receipt { args } => eb_pipeline::receipt::main(args),
         ExecCmd::CacheFinalize { argv } => exec::cache_finalize(argv),
         ExecCmd::EnvDump { file } => exec::env_dump(file),
         ExecCmd::Capture { file, argv } => exec::capture(file, argv),
