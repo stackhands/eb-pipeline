@@ -599,8 +599,21 @@ enum ExecCmd {
         /// Debug: an interactive guest shell instead of the job.
         #[arg(long)]
         shell: bool,
-        /// The job script.
+        /// A static eb-pipeline that becomes the guest's PID 1; the job is
+        /// then a guest job spec (JSON) and no shell runs in the guest.
+        #[arg(long)]
+        guest_init: Option<PathBuf>,
+        /// A link in the guest's view directory, LINK=TARGET (with --guest-init).
+        #[arg(long, value_name = "LINK=TARGET")]
+        guest_link: Vec<String>,
+        /// The job script, or the guest job spec with --guest-init.
         job: Option<PathBuf>,
+    },
+    /// Run a guest job spec (JSON): its checks, directories and working
+    /// directory, then its program in place of this process.
+    GuestJob {
+        /// The job spec.
+        spec: PathBuf,
     },
     /// Run a site's cache finaliser as `[caches] finalize` describes it:
     /// modules through Lmod, then the pinned configuration's private copy.
@@ -714,6 +727,8 @@ fn cmd_exec(step: &ExecCmd) -> i32 {
             identity,
             kvm_device,
             shell,
+            guest_init,
+            guest_link,
             job,
         } => eb_pipeline::kvm::run(&eb_pipeline::kvm::KvmJob {
             runtime_root: runtime_root.clone(),
@@ -732,8 +747,11 @@ fn cmd_exec(step: &ExecCmd) -> i32 {
             site_arch: site_arch.clone(),
             identity: identity.clone(),
             kvm_device: kvm_device.clone(),
+            guest_init: guest_init.clone(),
+            guest_links: guest_link.clone(),
             job: job.clone(),
         }),
+        ExecCmd::GuestJob { spec } => eb_pipeline::guest::guest_job(spec),
         ExecCmd::CacheFinalize { argv } => exec::cache_finalize(argv),
         ExecCmd::EnvDump { file } => exec::env_dump(file),
         ExecCmd::Capture { file, argv } => exec::capture(file, argv),
@@ -2869,6 +2887,9 @@ fn refuse_list_with_recorded_list(cli: &Cli, matches: &ArgMatches) {
 }
 
 fn main() {
+    if std::process::id() == 1 {
+        eb_pipeline::guest::pid1();
+    }
     let matches = match Cli::command().try_get_matches() {
         Ok(matches) => matches,
         Err(error) => match error.kind() {

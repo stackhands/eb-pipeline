@@ -13,6 +13,7 @@ pub mod exec;
 pub mod exit;
 pub mod from_commit;
 pub mod gap;
+pub mod guest;
 pub mod host;
 pub mod install;
 pub mod kvm;

@@ -55,6 +55,11 @@ pub struct KvmJob {
     pub identity: Option<PathBuf>,
     /// The KVM device; QEMU never falls back to TCG.
     pub kvm_device: PathBuf,
+    /// A static eb-pipeline that becomes the guest's PID 1 from an
+    /// initramfs built at launch; the job is then a guest job spec.
+    pub guest_init: Option<PathBuf>,
+    /// Links of the guest's view directory, `LINK=TARGET` (with `guest_init`).
+    pub guest_links: Vec<String>,
     /// The job script.
     pub job: Option<PathBuf>,
 }
@@ -354,6 +359,67 @@ fn run_qemu(mut c: Command, timeout: Option<u64>) -> Result<i32, String> {
     Ok(TIMED_OUT)
 }
 
+/// The `kb.view` and `kb.link` words for the guest's links, `LINK=TARGET`
+/// each, all in one directory of the guest.
+fn own_init_words(links: &[String]) -> Result<String, String> {
+    let mut words = String::new();
+    let mut view: Option<PathBuf> = None;
+    for l in links {
+        let (link, target) = l
+            .split_once('=')
+            .ok_or_else(|| format!("--guest-link {l:?} is not LINK=TARGET"))?;
+        let (link, target) = (Path::new(link), Path::new(target));
+        let clean = |p: &Path| {
+            p.is_absolute()
+                && !p
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+                && !p.to_string_lossy().contains([' ', ':', ','])
+        };
+        if !clean(link) || !clean(target) {
+            return Err(format!(
+                "--guest-link {l:?}: both sides must be absolute, without .., spaces, : or ,"
+            ));
+        }
+        let parent = link.parent().unwrap_or(Path::new("/")).to_path_buf();
+        if parent == Path::new("/") {
+            return Err(format!("--guest-link {l:?}: the link may not sit in /"));
+        }
+        match &view {
+            None => {
+                words.push_str(&format!(" kb.view={}", parent.display()));
+                view = Some(parent);
+            }
+            Some(v) if *v == parent => {}
+            Some(v) => {
+                return Err(format!(
+                    "--guest-link {l:?} is outside {}, the view of the others",
+                    v.display()
+                ))
+            }
+        }
+        words.push_str(&format!(" kb.link={}:{}", link.display(), target.display()));
+    }
+    Ok(words)
+}
+
+/// Write the initramfs whose PID 1 is INIT, a static eb-pipeline, with the
+/// runtime's guest kernel modules, into RUNDIR.
+fn own_initramfs(init: &Path, here: &Path, rundir: &Path) -> Result<PathBuf, String> {
+    let bytes = std::fs::read(init).map_err(|e| format!("--guest-init {}: {e}", init.display()))?;
+    if !crate::guest::static_elf(&bytes) {
+        return Err(format!(
+            "--guest-init {} is not a static 64-bit ELF; the guest has no loader",
+            init.display()
+        ));
+    }
+    let modules = crate::guest::runtime_modules(&here.join("guest/modules"))?;
+    let path = rundir.join("initramfs.cpio");
+    crate::util::write_atomic(&path, &crate::guest::initramfs(&bytes, &modules))
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    Ok(path)
+}
+
 /// `exec kvm`: see the module documentation.
 pub fn run(job: &KvmJob) -> i32 {
     match run_steps(job) {
@@ -500,6 +566,24 @@ fn guest(
     if let Some(id) = &j.identity {
         append.push_str(&format!(" kb.identity={}", canon(id)?.display()));
     }
+    let initrd = match &j.guest_init {
+        None => {
+            if !j.guest_links.is_empty() {
+                return Err("--guest-link needs --guest-init".into());
+            }
+            here.join("guest/initramfs.img")
+        }
+        Some(init) => {
+            if j.shell {
+                return Err("--shell needs the runtime's own init, not --guest-init".into());
+            }
+            if let Some(job) = job {
+                crate::guest::read_spec(job)?;
+            }
+            append.push_str(&own_init_words(&j.guest_links)?);
+            own_initramfs(init, here, rundir)?
+        }
+    };
     let mut children = Children(Vec::new());
     let mut devs: Vec<String> = Vec::new();
     let mut share =
@@ -598,7 +682,7 @@ fn guest(
         "-kernel".into(),
         here.join("guest/vmlinuz").display().to_string(),
         "-initrd".into(),
-        here.join("guest/initramfs.img").display().to_string(),
+        initrd.display().to_string(),
         "-append".into(),
         append,
     ];

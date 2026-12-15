@@ -254,3 +254,152 @@ fn a_kernel_command_line_too_long_is_refused_with_its_parts() {
     assert!(err.contains("kvm-job: cmdline"), "{err}");
     assert!(!g.p("qemu-args").exists());
 }
+
+/// A 64-bit ELF header with one PT_LOAD and no interpreter.
+fn static_elf() -> Vec<u8> {
+    let mut elf = vec![0u8; 64 + 56];
+    elf[..6].copy_from_slice(b"\x7fELF\x02\x01");
+    elf[32] = 64;
+    elf[54] = 56;
+    elf[56] = 1;
+    elf[64] = 1;
+    elf
+}
+
+/// Like QEMU, and keeps a copy of the `-initrd` file in `$QEMU_ARGS.cpio`.
+const QEMU_INITRD: &str = "#!/bin/sh\nprev=\nfor a; do [ \"$prev\" = -initrd ] && cp \"$a\" \"$QEMU_ARGS.cpio\"; prev=$a; done\nfor a; do echo \"$a\"; done > \"$QEMU_ARGS\"\nfor a; do case $a in file:*status) echo \"KB_EXIT=${CODE:-0}\" > \"${a#file:}\";; esac; done\nexit 0\n";
+
+const SPEC: &str = r#"{"schema":"eb-pipeline-guest-job-1","cwd":"/","argv":["/bin/true"]}"#;
+
+#[test]
+fn an_own_init_boots_from_an_initramfs_built_at_launch() {
+    let g = Guest::new(QEMU_INITRD);
+    std::fs::create_dir_all(g.p("rt/guest/modules")).unwrap();
+    std::fs::write(g.p("rt/guest/modules/virtiofs.ko"), "V").unwrap();
+    std::fs::write(g.p("rt/guest/modules/fuse.ko"), "F").unwrap();
+    std::fs::write(g.p("init"), static_elf()).unwrap();
+    std::fs::write(g.p("rw/job.json"), SPEC).unwrap();
+    let o = run(g
+        .cmd()
+        .env("CODE", "3")
+        .arg("--guest-init")
+        .arg(g.p("init"))
+        .args([
+            "--guest-link",
+            "/sw/eb=/opt/eb",
+            "--guest-link",
+            "/sw/arch=/opt/arch",
+        ])
+        .arg(g.p("rw/job.json")));
+    let err = text(&o.stderr);
+    assert_eq!(o.status.code(), Some(3), "{err}");
+    let args = std::fs::read_to_string(g.p("qemu-args")).unwrap();
+    let lines: Vec<&str> = args.lines().collect();
+    let append = lines[lines.iter().position(|l| *l == "-append").unwrap() + 1];
+    assert!(
+        append.contains(" kb.view=/sw kb.link=/sw/eb:/opt/eb kb.link=/sw/arch:/opt/arch"),
+        "{append}"
+    );
+    let initrd = lines[lines.iter().position(|l| *l == "-initrd").unwrap() + 1];
+    assert!(initrd.ends_with("/initramfs.cpio"), "{initrd}");
+    let cpio = std::fs::read(g.p("qemu-args.cpio")).unwrap();
+    assert!(cpio.starts_with(b"070701"));
+    let body = String::from_utf8_lossy(&cpio);
+    assert!(body.contains("fuse.ko\nvirtiofs.ko\n"), "fuse loads first");
+    assert!(body.contains("init\0"));
+    assert!(
+        std::fs::read_dir(g.p("run")).unwrap().next().is_none(),
+        "the initramfs goes with the run directory"
+    );
+}
+
+#[test]
+fn an_own_init_needs_a_static_program_and_a_job_spec() {
+    let g = Guest::new(QEMU_INITRD);
+    std::fs::write(g.p("init"), static_elf()).unwrap();
+    std::fs::write(g.p("rw/job.json"), SPEC).unwrap();
+    let cases: Vec<(Vec<std::ffi::OsString>, &str)> = vec![
+        (
+            vec![
+                "--guest-init".into(),
+                g.p("rw/job.sh").into(),
+                g.p("rw/job.json").into(),
+            ],
+            "not a static 64-bit ELF",
+        ),
+        (
+            vec![
+                "--guest-init".into(),
+                g.p("init").into(),
+                g.p("rw/job.sh").into(),
+            ],
+            "job.sh",
+        ),
+        (
+            vec![
+                "--guest-link".into(),
+                "/sw/a=/b".into(),
+                g.p("rw/job.sh").into(),
+            ],
+            "--guest-link needs --guest-init",
+        ),
+        (
+            vec!["--guest-init".into(), g.p("init").into(), "--shell".into()],
+            "runtime's own init",
+        ),
+        (
+            vec![
+                "--guest-init".into(),
+                g.p("init").into(),
+                "--guest-link".into(),
+                "/sw/a=/b".into(),
+                "--guest-link".into(),
+                "/other/c=/d".into(),
+                g.p("rw/job.json").into(),
+            ],
+            "the view of the others",
+        ),
+        (
+            vec![
+                "--guest-init".into(),
+                g.p("init").into(),
+                "--guest-link".into(),
+                "/sw/a=/b:c".into(),
+                g.p("rw/job.json").into(),
+            ],
+            "without ..",
+        ),
+    ];
+    for (args, want) in cases {
+        let o = run(g.cmd().args(&args));
+        let err = text(&o.stderr);
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {err}");
+        assert!(err.contains(want), "{args:?}: {err}");
+    }
+    assert!(!g.p("qemu-args").exists(), "no guest started");
+}
+
+#[test]
+fn a_guest_job_runs_its_checks_then_its_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = std::fs::canonicalize(dir.path()).unwrap();
+    let spec = |checks: &str| {
+        format!(
+            r#"{{"schema":"eb-pipeline-guest-job-1","env":{{"KB_T":"x"}},"checks":[{checks}],"mkdirs":["{0}/a/b"],"cwd":"{0}/a","argv":["/usr/bin/env"]}}"#,
+            d.display()
+        )
+    };
+    std::fs::write(d.join("ok.json"), spec(r#"["/bin/true"]"#)).unwrap();
+    let o = run(Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+        .args(["exec", "guest-job"])
+        .arg(d.join("ok.json")));
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    assert!(text(&o.stdout).lines().any(|l| l == "KB_T=x"));
+    assert!(d.join("a/b").is_dir());
+    std::fs::write(d.join("no.json"), spec(r#"["/bin/false"]"#)).unwrap();
+    let o = run(Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+        .args(["exec", "guest-job"])
+        .arg(d.join("no.json")));
+    assert_eq!(o.status.code(), Some(120), "{}", text(&o.stderr));
+    assert!(text(&o.stdout).is_empty(), "the program never ran");
+}
