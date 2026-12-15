@@ -559,6 +559,9 @@ enum ExecCmd {
     /// Remove $EASYBUILD_INSTALLPATH_SOFTWARE/.locks, the EasyBuild
     /// installation locks an earlier run left.
     ClearLocks,
+    /// Empty $EASYBUILD_INSTALLPATH_MODULES and $EASYBUILD_INSTALLPATH_SOFTWARE
+    /// before a regression build; dot-entries stay.
+    CleanTrees,
     /// Run one job script in a disposable KVM guest as this user.
     Kvm {
         /// Pinned QEMU helper directory (KB_RUNTIME_ROOT when absent).
@@ -779,6 +782,7 @@ fn cmd_exec(step: &ExecCmd) -> i32 {
         ExecCmd::Modules { argv } => exec::modules(argv),
         ExecCmd::LogDir { dir } => exec::log_dir(dir),
         ExecCmd::ClearLocks => exec::clear_locks(),
+        ExecCmd::CleanTrees => exec::clean_trees(),
         ExecCmd::Kvm {
             runtime_root,
             receipt_digest,

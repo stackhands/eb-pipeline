@@ -328,6 +328,81 @@ pub fn log_dir(dir: &Path) -> i32 {
     }
 }
 
+/// Whether `p` is absolute, at least three levels deep and free of `..`:
+/// the shape an install tree must have before anything under it is removed.
+fn deep_install_path(p: &Path) -> bool {
+    p.is_absolute()
+        && p.components()
+            .filter(|c| matches!(c, std::path::Component::Normal(_)))
+            .count()
+            >= 3
+        && !p
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+}
+
+/// `exec clean-trees`: empty the module and software install trees,
+/// `$EASYBUILD_INSTALLPATH_MODULES` and `$EASYBUILD_INSTALLPATH_SOFTWARE`,
+/// before a regression build. Both must be set, absolute and three levels
+/// deep, or nothing is removed (78). An absent tree is skipped. Entries whose
+/// name starts with a dot stay, as they did under the shell glob this
+/// replaces; links are removed, never followed.
+pub fn clean_trees() -> i32 {
+    let mut trees = Vec::new();
+    for var in [
+        "EASYBUILD_INSTALLPATH_MODULES",
+        "EASYBUILD_INSTALLPATH_SOFTWARE",
+    ] {
+        let Some(v) = std::env::var_os(var).filter(|v| !v.is_empty()) else {
+            say(&format!("{var} is not set, so no install tree is named"));
+            return crate::exit::REFUSED;
+        };
+        let tree = PathBuf::from(v);
+        if !deep_install_path(&tree) {
+            say(&format!(
+                "refusing to clean {}: not an absolute path three levels deep",
+                tree.display()
+            ));
+            return crate::exit::REFUSED;
+        }
+        trees.push(tree);
+    }
+    for tree in trees {
+        let entries = match std::fs::read_dir(&tree) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                say(&format!("cannot read {}: {e}", tree.display()));
+                return FAILED;
+            }
+            Ok(it) => it,
+        };
+        say(&format!("cleaning {}/*", tree.display()));
+        for entry in entries {
+            let entry = match entry {
+                Ok(e) => e,
+                Err(e) => {
+                    say(&format!("cannot read {}: {e}", tree.display()));
+                    return FAILED;
+                }
+            };
+            if entry.file_name().as_encoded_bytes().starts_with(b".") {
+                continue;
+            }
+            let path = entry.path();
+            let removed = match entry.file_type() {
+                Ok(ft) if ft.is_dir() => std::fs::remove_dir_all(&path),
+                Ok(_) => std::fs::remove_file(&path),
+                Err(e) => Err(e),
+            };
+            if let Err(e) = removed {
+                say(&format!("cannot remove {}: {e}", path.display()));
+                return FAILED;
+            }
+        }
+    }
+    0
+}
+
 /// `exec clear-locks`: remove the EasyBuild installation locks an earlier
 /// run left, `$EASYBUILD_INSTALLPATH_SOFTWARE/.locks`. The software path has
 /// to be absolute and three levels deep; links in the locks tree are removed,
@@ -339,16 +414,7 @@ pub fn clear_locks() -> i32 {
         return crate::exit::REFUSED;
     };
     let sw = PathBuf::from(sw);
-    let deep = sw.is_absolute()
-        && sw
-            .components()
-            .filter(|c| matches!(c, std::path::Component::Normal(_)))
-            .count()
-            >= 3
-        && !sw
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir));
-    if !deep {
+    if !deep_install_path(&sw) {
         say(&format!(
             "refusing to clean {}/.locks: not under an absolute software path three levels deep",
             sw.display()

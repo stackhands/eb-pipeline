@@ -663,6 +663,49 @@ fn the_locks_step_removes_only_a_deep_locks_directory() {
     }
 }
 
+#[test]
+fn the_clean_step_empties_both_deep_trees_and_keeps_dot_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let mods = dir.path().join("a/b/modules");
+    let sw = dir.path().join("a/b/software");
+    std::fs::create_dir_all(mods.join("all/GCC")).unwrap();
+    std::fs::write(mods.join("all/GCC/15.lua"), "m").unwrap();
+    std::fs::create_dir_all(sw.join("GCC/15/bin")).unwrap();
+    std::fs::create_dir_all(sw.join(".locks")).unwrap();
+    let outside = dir.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("keep"), "k").unwrap();
+    std::os::unix::fs::symlink(&outside, sw.join("link")).unwrap();
+    let o = exec("clean-trees")
+        .env("EASYBUILD_INSTALLPATH_MODULES", &mods)
+        .env("EASYBUILD_INSTALLPATH_SOFTWARE", &sw)
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    assert_eq!(std::fs::read_dir(&mods).unwrap().count(), 0);
+    let left: Vec<_> = std::fs::read_dir(&sw)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(left, vec![std::ffi::OsString::from(".locks")]);
+    assert!(outside.join("keep").is_file());
+    let absent = exec("clean-trees")
+        .env("EASYBUILD_INSTALLPATH_MODULES", dir.path().join("x/y/none"))
+        .env("EASYBUILD_INSTALLPATH_SOFTWARE", &sw)
+        .output()
+        .unwrap();
+    assert_eq!(absent.status.code(), Some(0), "{}", text(&absent.stderr));
+    for bad in ["", "/a/b", "rel/a/b/c", "/a/../b/c"] {
+        let o = exec("clean-trees")
+            .env("EASYBUILD_INSTALLPATH_MODULES", &mods)
+            .env("EASYBUILD_INSTALLPATH_SOFTWARE", bad)
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(78), "{bad}: {}", text(&o.stderr));
+    }
+    assert!(sw.join(".locks").is_dir());
+}
+
 // ------------------------------------------------------------ cache-finalize
 
 /// Lmod for cache-finalize: records each call; `load Init` sets INIT=1,
