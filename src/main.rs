@@ -272,6 +272,16 @@ enum Cmd {
         /// Needs `[resume] enabled`.
         #[arg(long, value_name = "FILE")]
         resume_result: Option<PathBuf>,
+        /// Before anything starts, check what `install --verify` checks:
+        /// every installed program has its pinned SHA-256.
+        #[arg(long)]
+        verify_install: bool,
+        /// Before anything starts, run the checks of `check --licences`.
+        #[arg(long)]
+        check_licences: bool,
+        /// Before anything starts, run the checks of `check --built-sources`.
+        #[arg(long)]
+        check_built_sources: bool,
     },
     /// Recompute the input record and check its inclusion proof.
     Verify {
@@ -1416,6 +1426,54 @@ fn cmd_explain(
         }
     }
     Ok(exit::OK)
+}
+
+/// `run --verify-install --check-licences --check-built-sources`: the checks
+/// a run needs to pass before it starts anything. `None` when they pass, else
+/// the refusal status, 78, whatever the check reported.
+fn run_gates(
+    site: &Path,
+    verify_install: bool,
+    licences: bool,
+    built_sources: bool,
+) -> Option<i32> {
+    let refuse = |name: &str, r: Result<i32, Fail>| -> Option<i32> {
+        let why = match r {
+            Ok(c) if c == exit::OK => return None,
+            Ok(c) => format!("{name} exited {c}"),
+            Err(f) => {
+                log("ERROR", "main", "-", &f.msg);
+                format!("{name} failed")
+            }
+        };
+        log("ERROR", "run", "-", &format!("{why}; the run is refused"));
+        Some(exit::REFUSED)
+    };
+    if verify_install {
+        if let Some(c) = refuse("install --verify", cmd_install(site, true, &[])) {
+            return Some(c);
+        }
+    }
+    if !(licences || built_sources) {
+        return None;
+    }
+    let gap = eb_pipeline::gap::GapArgs::default();
+    let checked = cmd_check(
+        Some(site),
+        None,
+        false,
+        None,
+        None,
+        &[],
+        OptInChecks {
+            from_commit: None,
+            gap: &gap,
+            licences,
+            installed: None,
+            built_sources: built_sources.then_some(false),
+        },
+    );
+    refuse("check", checked)
 }
 
 fn cmd_install(site_path: &Path, verify: bool, only: &[String]) -> Result<i32, Fail> {
@@ -3079,7 +3137,18 @@ fn main() {
             node,
             summary,
             resume_result,
-        } => {
+            verify_install,
+            check_licences,
+            check_built_sources,
+        } => 'run: {
+            if let Some(refused) = run_gates(
+                &common.site,
+                *verify_install,
+                *check_licences,
+                *check_built_sources,
+            ) {
+                break 'run Ok(refused);
+            }
             let code = cmd_plan_or_run(
                 common,
                 Mode {

@@ -240,3 +240,51 @@ fn check_refuses_a_pin_that_is_not_one() {
         assert!(err.contains(want), "{want}: {err}");
     }
 }
+
+fn run_with_gate(w: &World) -> (i32, String, PathBuf) {
+    let list = w.dir.path().join("list");
+    std::fs::write(&list, "x-1.0.eb\n").unwrap();
+    let result = w.dir.path().join("result.json");
+    let o = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+        .args([
+            "run",
+            "--target",
+            "cpu",
+            "--build-type",
+            "production",
+            "--dry-run",
+            "--verify-install",
+            "--site",
+        ])
+        .arg(&w.site)
+        .arg("--list")
+        .arg(&list)
+        .arg("--result")
+        .arg(&result)
+        .output()
+        .unwrap();
+    (
+        o.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&o.stderr).into_owned(),
+        result,
+    )
+}
+
+#[test]
+fn run_with_verify_install_is_refused_before_it_starts_until_the_pins_hold() {
+    let p = program("1.2.3");
+    let w = world(p.as_bytes(), &hex(p.as_bytes()), "1.2.3");
+    let (code, err, result) = run_with_gate(&w);
+    assert_eq!(code, 78, "{err}");
+    assert!(
+        err.contains("install --verify exited 1; the run is refused"),
+        "{err}"
+    );
+    assert!(!result.exists());
+
+    let (code, err) = ebp(&w, &[]);
+    assert_eq!(code, 0, "{err}");
+    let (code, err, _) = run_with_gate(&w);
+    assert_ne!(code, 78, "{err}");
+    assert!(!err.contains("the run is refused"), "{err}");
+}

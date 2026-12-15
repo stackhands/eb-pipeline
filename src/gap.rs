@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 /// Options that enable `eb-stack stack gap` from `eb-pipeline check`.
-#[derive(Args, Debug)]
+#[derive(Args, Debug, Default)]
 pub struct GapArgs {
     /// Write eb-stack's gap report files into this directory. Needs `--site`;
     /// with only `--check-from-commit` it has no effect.
