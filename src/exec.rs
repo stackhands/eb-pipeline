@@ -407,7 +407,13 @@ pub fn clean_trees() -> i32 {
 /// run left, `$EASYBUILD_INSTALLPATH_SOFTWARE/.locks`. The software path has
 /// to be absolute and three levels deep; links in the locks tree are removed,
 /// never followed. Absent, there is nothing to do.
-pub fn clear_locks() -> i32 {
+///
+/// With `site_prefix`, the per-target software trees under
+/// `SITE_PREFIX/versions/*/software/linux` are cleared too: EESSI-extend
+/// installs there, so EasyBuild's locks are there. In those trees only the
+/// `*.lock` entries go; anything else in `.locks` (a lock kept under another
+/// name for later inspection) stays.
+pub fn clear_locks(site_prefix: Option<&Path>) -> i32 {
     let Some(sw) = std::env::var_os("EASYBUILD_INSTALLPATH_SOFTWARE").filter(|v| !v.is_empty())
     else {
         say("EASYBUILD_INSTALLPATH_SOFTWARE is not set, so no locks directory is named");
@@ -421,8 +427,27 @@ pub fn clear_locks() -> i32 {
         ));
         return crate::exit::REFUSED;
     }
-    let locks = sw.join(".locks");
-    match std::fs::symlink_metadata(&locks) {
+    if let Some(p) = site_prefix {
+        if !deep_install_path(p) {
+            say(&format!(
+                "refusing to clean under {}: not an absolute path three levels deep",
+                p.display()
+            ));
+            return crate::exit::REFUSED;
+        }
+    }
+    let top = remove_locks_dir(&sw.join(".locks"));
+    let versioned = site_prefix.map_or(0, clear_versioned_locks);
+    if top != 0 {
+        top
+    } else {
+        versioned
+    }
+}
+
+/// Remove a whole `.locks` directory: absent is fine, a non-directory is refused.
+fn remove_locks_dir(locks: &Path) -> i32 {
+    match std::fs::symlink_metadata(locks) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
         Err(e) => {
             say(&format!("cannot read {}: {e}", locks.display()));
@@ -437,12 +462,97 @@ pub fn clear_locks() -> i32 {
         }
         Ok(_) => {
             say(&format!("cleaning {}", locks.display()));
-            match std::fs::remove_dir_all(&locks) {
+            match std::fs::remove_dir_all(locks) {
                 Ok(()) => 0,
                 Err(e) => {
                     say(&format!("cannot remove {}: {e}", locks.display()));
                     FAILED
                 }
+            }
+        }
+    }
+}
+
+/// Directories the walk to the per-target software trees never enters:
+/// the trees themselves are not walked, only their `.locks` is read.
+const NOT_WALKED: [&str; 3] = ["software", "modules", "reprod"];
+
+/// The walk is bounded: `linux/x86_64/amd/zen4/accel/nvidia/cc90/software`
+/// is six levels below `linux`.
+const VERSIONED_DEPTH: usize = 7;
+
+/// Remove the `*.lock` entries of every `.locks` of a software tree under
+/// `SITE_PREFIX/versions/*/software/linux`. Links are never followed.
+fn clear_versioned_locks(prefix: &Path) -> i32 {
+    let versions = prefix.join("versions");
+    let Ok(rd) = std::fs::read_dir(&versions) else {
+        return 0;
+    };
+    let mut status = 0;
+    for v in rd.flatten() {
+        if v.file_type().is_ok_and(|t| t.is_dir()) {
+            let linux = v.path().join("software/linux");
+            if real_dir(&linux) {
+                walk_versioned(&linux, 0, &mut status);
+            }
+        }
+    }
+    status
+}
+
+fn real_dir(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
+}
+
+fn walk_versioned(dir: &Path, depth: usize, status: &mut i32) {
+    if depth >= VERSIONED_DEPTH {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.') || !e.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        if name == "software" {
+            let locks = e.path().join(".locks");
+            if real_dir(&locks) {
+                remove_lock_entries(&locks, status);
+            }
+        }
+        if !NOT_WALKED.contains(&name.as_ref()) {
+            walk_versioned(&e.path(), depth + 1, status);
+        }
+    }
+}
+
+/// Remove the entries of one `.locks` whose name ends in `.lock`.
+fn remove_lock_entries(locks: &Path, status: &mut i32) {
+    let Ok(rd) = std::fs::read_dir(locks) else {
+        say(&format!("cannot read {}", locks.display()));
+        *status = FAILED;
+        return;
+    };
+    for e in rd.flatten() {
+        if !e.file_name().to_string_lossy().ends_with(".lock") {
+            continue;
+        }
+        let path = e.path();
+        let dir = e.file_type().is_ok_and(|t| t.is_dir());
+        let removed = if dir {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        match removed {
+            Ok(()) => say(&format!("removed {}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                say(&format!("cannot remove {}: {e}", path.display()));
+                *status = FAILED;
             }
         }
     }

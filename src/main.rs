@@ -558,7 +558,12 @@ enum ExecCmd {
     },
     /// Remove $EASYBUILD_INSTALLPATH_SOFTWARE/.locks, the EasyBuild
     /// installation locks an earlier run left.
-    ClearLocks,
+    ClearLocks {
+        /// The target's site prefix: also remove the `*.lock` entries of the
+        /// software trees under PREFIX/versions/*/software/linux.
+        #[arg(long)]
+        site_prefix: Option<PathBuf>,
+    },
     /// Empty $EASYBUILD_INSTALLPATH_MODULES and $EASYBUILD_INSTALLPATH_SOFTWARE
     /// before a regression build; dot-entries stay.
     CleanTrees,
@@ -781,7 +786,7 @@ fn cmd_exec(step: &ExecCmd) -> i32 {
         }),
         ExecCmd::Modules { argv } => exec::modules(argv),
         ExecCmd::LogDir { dir } => exec::log_dir(dir),
-        ExecCmd::ClearLocks => exec::clear_locks(),
+        ExecCmd::ClearLocks { site_prefix } => exec::clear_locks(site_prefix.as_deref()),
         ExecCmd::CleanTrees => exec::clean_trees(),
         ExecCmd::Kvm {
             runtime_root,
