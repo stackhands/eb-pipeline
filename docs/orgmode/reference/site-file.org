@@ -556,15 +556,27 @@ With =hooks_chain=, each prefetch and build command gets =--hooks=CHAIN= in plac
 
 ** =[caches]=
 
-| Key           | Type           | Default | Meaning                                                                                                                                                                 |
-|---------------+----------------+---------+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| =enabled=     | boolean        | =true=  | =false= turns the phase off.                                                                                                                                            |
-| =command=     | string         | none    | The command that writes the module caches, run once after a clean build of a target that has an entry in =[[caches.targets]]=; without it, the phase is not configured. |
-| =bindings=    | string         | none    | Passed to =command= as =EB_PIPELINE_CACHE_BINDINGS=.                                                                                                                    |
-| =init_module= | string         | none    | Passed as =EB_PIPELINE_CACHE_INIT_MODULE= for an entry that sets none.                                                                                                  |
-| =targets=     | array of table | =[]=    | One =[[caches.targets]]= table per target that has caches.                                                                                                              |
+| Key               | Type            | Default | Meaning                                                                                                                                                                               |
+|-------------------+-----------------+---------+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| =enabled=         | boolean         | =true=  | =false= turns the phase off.                                                                                                                                                          |
+| =command=         | string          | none    | The command that writes the module caches, run once after a clean build of a target that has an entry in =[[caches.targets]]=; without it or =finalize=, the phase is not configured. |
+| =finalize=        | array of string | =[]=    | The cache finaliser's argv, in place of =command=, run through =eb-pipeline exec cache-finalize= (below). Its program is an absolute path or starts with =${NAME}=.                   |
+| =bindings=        | string          | none    | Passed to =command= as =EB_PIPELINE_CACHE_BINDINGS=.                                                                                                                                  |
+| =bindings_sha256= | string          | none    | The SHA-256 of =bindings=; required with =finalize= when =bindings= is set.                                                                                                           |
+| =init_module=     | string          | none    | Passed as =EB_PIPELINE_CACHE_INIT_MODULE= for an entry that sets none.                                                                                                                |
+| =modules=         | array of string | =[]=    | Modules =finalize= loads after the init module, in order.                                                                                                                             |
+| =targets=         | array of table  | =[]=    | One =[[caches.targets]]= table per target that has caches.                                                                                                                            |
 
 A build is clean when no line failed, was refused or is pending; otherwise the =caches= phase is =skipped=.
+
+With =finalize=, the step runs in the cache allocation:
+1. =module purge=, then =module load= of the init module, through Lmod's JSON interface. A variable of the entry's =keep_env= that was set before the load and differs after it refuses the phase.
+2. =module load= of each name in =modules=.
+3. The bindings file, when set, is compared with =bindings_sha256= and passed as =EB_LMOD_CACHE_BINDINGS= and =EB_LMOD_CACHE_BINDINGS_SHA256=.
+4. The configuration is read once and compared with =config_sha256=. The finaliser gets a private copy of those bytes, mode 0600 in the temporary directory, as =EB_PIPELINE_CACHE_BOUND_CONFIG=, removed when it ends, so what was checked is what it reads.
+5. =EB_PIPELINE_CACHE_OPERATION= is =RUN_ID-TARGET= with each byte outside =[A-Za-z0-9_-]= replaced by =_=, at most 128 bytes.
+6. =${NAME}= in each word of =finalize= expands from the environment after the loads; an unset name refuses the phase.
+Every refusal exits 78; otherwise the phase takes the finaliser's status.
 
 ** =[checks]=
 
@@ -581,12 +593,14 @@ The swapped tree stays where the rebuild left it; =eb-staged-rebuild rollback= p
 
 *** =[[caches.targets]]=
 
-| Key           | Type   | Default                | Meaning                                                                      |
-|---------------+--------+------------------------+------------------------------------------------------------------------------|
-| =target=      | string | required               | The name of a target; each target has one entry at most.                     |
-| =config=      | string | required               | The cache configuration file, passed as =EB_PIPELINE_CACHE_CONFIG=.          |
-| =alloc=       | string | =phase_defaults.cache= | The launch arguments of the cache command for this target.                   |
-| =init_module= | string | none                   | Passed as =EB_PIPELINE_CACHE_INIT_MODULE=, in place of =caches.init_module=. |
+| Key             | Type            | Default                | Meaning                                                                                                               |
+|-----------------+-----------------+------------------------+-----------------------------------------------------------------------------------------------------------------------|
+| =target=        | string          | required               | The name of a target; each target has one entry at most.                                                              |
+| =config=        | string          | required               | The cache configuration file, passed as =EB_PIPELINE_CACHE_CONFIG=.                                                   |
+| =config_sha256= | string          | none                   | The SHA-256 of =config=, 64 lowercase hex digits; required with =[caches] finalize=.                                  |
+| =alloc=         | string          | =phase_defaults.cache= | The launch arguments of the cache command for this target.                                                            |
+| =init_module=   | string          | none                   | Passed as =EB_PIPELINE_CACHE_INIT_MODULE=, in place of =caches.init_module=.                                          |
+| =keep_env=      | array of string | =[]=                   | Variables that loading the init module must leave as they were, with =[caches] finalize=; a change refuses the phase. |
 
 ** =[logs]=
 

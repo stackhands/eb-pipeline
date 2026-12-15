@@ -1643,6 +1643,56 @@ fn cache_init_module_default_and_override() {
         .is_none());
 }
 
+#[test]
+fn cache_finalize_runs_the_argv_through_the_exec_step() {
+    let site = format!(
+        "{MINIMAL}\n[caches]\nfinalize = [\"${{EBROOTPYTHON}}/bin/python3\", \"-I\", \"f.py\"]\nbindings = \"/opt/b.json\"\nbindings_sha256 = \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\ninit_module = \"2026\"\nmodules = [\"Py/3\", \"X/1\"]\n[[caches.targets]]\ntarget = \"cpu\"\nconfig = \"/opt/c\"\nconfig_sha256 = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\nkeep_env = [\"PREFIX\", \"OTHER\"]\n"
+    );
+    let v = plan_of(&site, "Foo-1.0.eb\n", "cpu");
+    let c = &phase(&v, "caches")["commands"][0];
+    let a = argv_of(c);
+    let i = a.iter().position(|x| x == "cache-finalize").unwrap();
+    assert_eq!(a[i - 1], "exec");
+    assert_eq!(
+        a[i + 1..],
+        ["--", "${EBROOTPYTHON}/bin/python3", "-I", "f.py"]
+    );
+    let env = &c["env"];
+    assert_eq!(
+        env["EB_PIPELINE_CACHE_CONFIG_SHA256"],
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    );
+    assert_eq!(
+        env["EB_PIPELINE_CACHE_BINDINGS_SHA256"],
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    );
+    assert_eq!(env["EB_PIPELINE_CACHE_MODULES"], "Py/3 X/1");
+    assert_eq!(env["EB_PIPELINE_CACHE_KEEP_ENV"], "PREFIX OTHER");
+    assert_eq!(env["EB_PIPELINE_CACHE_INIT_MODULE"], "2026");
+}
+
+#[test]
+fn cache_finalize_needs_its_pins_and_an_explicit_program() {
+    let good = format!(
+        "{MINIMAL}\n[caches]\nfinalize = [\"/usr/bin/python3\"]\nbindings = \"/opt/b\"\nbindings_sha256 = \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\ninit_module = \"m\"\n[[caches.targets]]\ntarget = \"cpu\"\nconfig = \"/opt/c\"\nconfig_sha256 = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n"
+    );
+    let errs = |text: &str| site::validate(&site::parse(text).unwrap(), None);
+    assert!(errs(&good).is_empty(), "{:?}", errs(&good));
+    let cases = [
+        (good.replace("config_sha256 = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n", ""), "config_sha256 is required"),
+        (good.replace("config_sha256 = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"", "config_sha256 = \"AB\""), "config_sha256 is not 64"),
+        (good.replace("bindings_sha256 = \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\n", ""), "bindings_sha256: required"),
+        (good.replace("/usr/bin/python3", "python3"), "not an absolute path"),
+        (good.replace("init_module = \"m\"\n", ""), "no init_module"),
+        (good.replace("[caches]\n", "[caches]\ncommand = \"/opt/w\"\n"), "not both"),
+        (good.replace("config_sha256 = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n", "config_sha256 = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\nkeep_env = [\"A-B\"]\n"), "not a variable name"),
+    ];
+    for (text, want) in cases {
+        let e = errs(&text);
+        assert!(e.iter().any(|m| m.contains(want)), "{want}: {e:?}");
+    }
+}
+
 fn fetch_argvs(v: &serde_json::Value) -> Vec<Vec<String>> {
     phase(v, "sources")["commands"]
         .as_array()

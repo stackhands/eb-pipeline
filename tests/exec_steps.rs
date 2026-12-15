@@ -662,3 +662,157 @@ fn the_locks_step_removes_only_a_deep_locks_directory() {
         assert_eq!(o.status.code(), Some(78), "{bad}: {}", text(&o.stderr));
     }
 }
+
+// ------------------------------------------------------------ cache-finalize
+
+/// Lmod for cache-finalize: records each call; `load Init` sets INIT=1,
+/// `load Drift` changes PREFIX, `load Py` sets PYROOT to $ROOT.
+const CACHE_LMOD: &str = r#"#!/bin/sh
+shift
+echo "$*" >> "$CALLS"
+case "$*" in
+  "load Init") echo '{"env":{"INIT":"1"},"unset":{},"_mlstatus":true}' ;;
+  "load Drift") echo '{"env":{"PREFIX":"/elsewhere"},"unset":{},"_mlstatus":true}' ;;
+  "load Py") printf '{"env":{"PYROOT":"%s"},"unset":{},"_mlstatus":true}\n' "$ROOT" ;;
+  *) echo '{"env":{},"unset":{},"_mlstatus":true}' ;;
+esac
+"#;
+
+fn sha256_hex(b: &[u8]) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(b)
+        .iter()
+        .map(|x| format!("{x:02x}"))
+        .collect()
+}
+
+struct CacheCase {
+    dir: tempfile::TempDir,
+}
+
+impl CacheCase {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        write_exec(&d.join("lmod"), CACHE_LMOD);
+        std::fs::write(d.join("config.json"), "{\"c\":1}\n").unwrap();
+        std::fs::write(d.join("bindings.json"), "{\"b\":2}\n").unwrap();
+        std::fs::create_dir(d.join("bin")).unwrap();
+        write_exec(
+            &d.join("bin/show"),
+            "#!/bin/sh\necho \"args $*\"\necho \"op $EB_PIPELINE_CACHE_OPERATION\"\necho \"bind $EB_LMOD_CACHE_BINDINGS_SHA256\"\necho \"init $INIT\"\ncat \"$EB_PIPELINE_CACHE_BOUND_CONFIG\"\necho \"$EB_PIPELINE_CACHE_BOUND_CONFIG\" > \"$ROOT/copy-path\"\nexit 3\n",
+        );
+        CacheCase { dir }
+    }
+    fn cmd(&self) -> Command {
+        let d = self.dir.path();
+        let mut c = exec("cache-finalize");
+        c.env("CALLS", d.join("calls"))
+            .env("ROOT", d)
+            .env("TMPDIR", d)
+            .env("EB_PIPELINE_LMOD_CMD", d.join("lmod"))
+            .env("EB_PIPELINE_CACHE_CONFIG", d.join("config.json"))
+            .env(
+                "EB_PIPELINE_CACHE_CONFIG_SHA256",
+                sha256_hex(b"{\"c\":1}\n"),
+            )
+            .env("EB_PIPELINE_CACHE_BINDINGS", d.join("bindings.json"))
+            .env(
+                "EB_PIPELINE_CACHE_BINDINGS_SHA256",
+                sha256_hex(b"{\"b\":2}\n"),
+            )
+            .env("EB_PIPELINE_CACHE_INIT_MODULE", "Init")
+            .env("EB_PIPELINE_CACHE_MODULES", "Py")
+            .env("EB_PIPELINE_CACHE_KEEP_ENV", "PREFIX UNSET_ONE")
+            .env("PREFIX", "/site")
+            .env_remove("UNSET_ONE")
+            .env("EB_PIPELINE_RUN_ID", "Easy Run#7")
+            .env("EB_PIPELINE_TARGET", "cpu")
+            .args([
+                "--",
+                "${PYROOT}/bin/show",
+                "--config",
+                "${EB_PIPELINE_CACHE_BOUND_CONFIG}",
+            ]);
+        c
+    }
+}
+
+#[test]
+fn cache_finalize_loads_checks_and_hands_over_a_private_copy() {
+    let k = CacheCase::new();
+    let o = k.cmd().output().unwrap();
+    let out = text(&o.stdout);
+    assert_eq!(o.status.code(), Some(3), "{}{out}", text(&o.stderr));
+    let copy = std::fs::read_to_string(k.dir.path().join("copy-path")).unwrap();
+    let copy = copy.trim();
+    assert!(out.contains(&format!("args --config {copy}\n")), "{out}");
+    assert!(out.contains("op Easy_Run_7-cpu\n"), "{out}");
+    assert!(
+        out.contains(&format!("bind {}\n", sha256_hex(b"{\"b\":2}\n"))),
+        "{out}"
+    );
+    assert!(out.contains("init 1\n{\"c\":1}\n"), "{out}");
+    assert!(!Path::new(copy).exists(), "the private copy is removed");
+    assert_eq!(calls(k.dir.path()), ["purge", "load Init", "load Py"]);
+}
+
+/// A change to the environment of one cache-finalize case.
+type Tweak = Box<dyn Fn(&mut Command)>;
+
+#[test]
+fn cache_finalize_refuses_before_the_finaliser_runs() {
+    let k = CacheCase::new();
+    let d = k.dir.path().to_path_buf();
+    let cases: Vec<(Tweak, &str)> = vec![
+        (
+            Box::new(|c: &mut Command| {
+                c.env("EB_PIPELINE_CACHE_CONFIG_SHA256", "0".repeat(64));
+            }),
+            "not the pinned",
+        ),
+        (
+            Box::new(|c: &mut Command| {
+                c.env_remove("EB_PIPELINE_CACHE_CONFIG_SHA256");
+            }),
+            "no pinned SHA-256",
+        ),
+        (
+            Box::new(|c: &mut Command| {
+                c.env("EB_PIPELINE_CACHE_BINDINGS_SHA256", "1".repeat(64));
+            }),
+            "not the pinned",
+        ),
+        (
+            Box::new(|c: &mut Command| {
+                c.env("EB_PIPELINE_CACHE_INIT_MODULE", "Drift");
+            }),
+            "changed PREFIX",
+        ),
+        (
+            Box::new(|c: &mut Command| {
+                c.env("EB_PIPELINE_CACHE_MODULES", "");
+            }),
+            "is not set",
+        ),
+    ];
+    for (tweak, want) in cases {
+        let mut c = k.cmd();
+        tweak(&mut c);
+        let o = c.output().unwrap();
+        let err = text(&o.stderr);
+        assert_eq!(o.status.code(), Some(78), "{want}: {err}");
+        assert!(err.contains(want), "{want}: {err}");
+        assert!(!d.join("copy-path").exists(), "{want}: the finaliser ran");
+    }
+    let left: Vec<_> = std::fs::read_dir(&d)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("eb-pipeline-cache-config")
+        })
+        .collect();
+    assert!(left.is_empty(), "a private copy was left behind");
+}

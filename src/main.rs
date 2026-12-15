@@ -549,6 +549,13 @@ enum ExecCmd {
     /// Remove $EASYBUILD_INSTALLPATH_SOFTWARE/.locks, the EasyBuild
     /// installation locks an earlier run left.
     ClearLocks,
+    /// Run a site's cache finaliser as `[caches] finalize` describes it:
+    /// modules through Lmod, then the pinned configuration's private copy.
+    CacheFinalize {
+        /// The finaliser and its arguments.
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
+    },
     /// Write the environment to FILE, NUL-separated.
     EnvDump {
         /// Output file.
@@ -637,6 +644,7 @@ fn cmd_exec(step: &ExecCmd) -> i32 {
         ExecCmd::Modules { argv } => exec::modules(argv),
         ExecCmd::LogDir { dir } => exec::log_dir(dir),
         ExecCmd::ClearLocks => exec::clear_locks(),
+        ExecCmd::CacheFinalize { argv } => exec::cache_finalize(argv),
         ExecCmd::EnvDump { file } => exec::env_dump(file),
         ExecCmd::Capture { file, argv } => exec::capture(file, argv),
     }

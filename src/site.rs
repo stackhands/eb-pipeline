@@ -1618,6 +1618,34 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
         }
     }
     if let Some(c) = &site.caches {
+        let sha =
+            |s: &str| s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        let name = |s: &str| {
+            s.bytes()
+                .next()
+                .is_some_and(|b| b == b'_' || b.is_ascii_alphabetic())
+                && s.bytes().all(|b| b == b'_' || b.is_ascii_alphanumeric())
+        };
+        let finalize = !c.finalize.is_empty();
+        if finalize && c.command.is_some() {
+            e.push("caches: set `command` or `finalize`, not both".into());
+        }
+        if let Some(p) = c.finalize.first() {
+            if !(p.starts_with('/') || p.starts_with("${")) {
+                e.push(format!(
+                    "caches.finalize: the program `{p}` is not an absolute path or a `${{NAME}}` path"
+                ));
+            }
+        }
+        match (&c.bindings, &c.bindings_sha256) {
+            (_, Some(s)) if !sha(s) => {
+                e.push("caches.bindings_sha256: not 64 lowercase hex digits".into())
+            }
+            (Some(_), None) if finalize => {
+                e.push("caches.bindings_sha256: required with finalize when bindings is set".into())
+            }
+            _ => {}
+        }
         let mut seen = BTreeSet::new();
         for ct in &c.targets {
             if !site.targets.iter().any(|t| t.name == ct.target) {
@@ -1625,6 +1653,29 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
             }
             if !seen.insert(ct.target.clone()) {
                 e.push(format!("caches.targets: duplicate target `{}`", ct.target));
+            }
+            match &ct.config_sha256 {
+                Some(s) if !sha(s) => e.push(format!(
+                    "caches.targets `{}`: config_sha256 is not 64 lowercase hex digits",
+                    ct.target
+                )),
+                None if finalize => e.push(format!(
+                    "caches.targets `{}`: config_sha256 is required with finalize",
+                    ct.target
+                )),
+                _ => {}
+            }
+            if finalize && ct.init_module.is_none() && c.init_module.is_none() {
+                e.push(format!(
+                    "caches.targets `{}`: no init_module, here or in [caches], for finalize",
+                    ct.target
+                ));
+            }
+            for k in ct.keep_env.iter().filter(|k| !name(k)) {
+                e.push(format!(
+                    "caches.targets `{}`: keep_env `{k}` is not a variable name",
+                    ct.target
+                ));
             }
         }
     }

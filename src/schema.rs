@@ -607,8 +607,13 @@ doc_struct! {
     CacheTarget {
         target: String => ("string", "", true, "Name of a `[[targets]]` entry."),
         config: String => ("string", "", true, "Cache configuration file; EB_PIPELINE_CACHE_CONFIG."),
+        config_sha256: Option<String> => ("string", "none", false,
+            "SHA-256 of `config`, 64 lowercase hex digits; required with `[caches] finalize`, which hands the finaliser a private copy with this digest."),
         alloc: Option<String> => ("string", "phase_defaults.cache", false, "Launch arguments of the cache phase."),
         init_module: Option<String> => ("string", "none", false, "EB_PIPELINE_CACHE_INIT_MODULE."),
+        #[serde(default)]
+        keep_env: Vec<String> => ("array of string", "[]", false,
+            "Variables that loading the init module must leave as they were, with `[caches] finalize`; a change refuses the phase."),
     }
 }
 
@@ -631,10 +636,18 @@ doc_struct! {
         #[serde(default = "yes")]
         enabled: bool => ("boolean", "true", false, "Set false to skip the phase."),
         command: Option<String> => ("string", "none", false,
-            "Cache writer, run once per run for the selected target with EB_PIPELINE_CACHE_* in the environment. Without it the phase is not configured."),
+            "Cache writer, run once per run for the selected target with EB_PIPELINE_CACHE_* in the environment. Without it or `finalize` the phase is not configured."),
+        #[serde(default)]
+        finalize: Vec<String> => ("array of string", "[]", false,
+            "Cache finaliser argv, in place of `command`, run through `exec cache-finalize`: module purge, the init module, `modules`, then the pinned configuration's private copy. `${NAME}` in a word expands from the environment after the loads; the program is an absolute path or starts with `${`."),
         bindings: Option<String> => ("string", "none", false, "EB_PIPELINE_CACHE_BINDINGS."),
+        bindings_sha256: Option<String> => ("string", "none", false,
+            "SHA-256 of `bindings`; required with `finalize` when `bindings` is set."),
         init_module: Option<String> => ("string", "none", false,
             "Default EB_PIPELINE_CACHE_INIT_MODULE for entries that set none."),
+        #[serde(default)]
+        modules: Vec<String> => ("array of string", "[]", false,
+            "Modules `finalize` loads after the init module, in order."),
         #[serde(default)]
         targets: Vec<CacheTarget> => ("array of table", "[]", false, "`[[caches.targets]]` entries."),
     }

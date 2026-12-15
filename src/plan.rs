@@ -1739,9 +1739,9 @@ impl<'a> Planner<'a> {
         let Some(c) = self.site().caches_on() else {
             return Ok(None);
         };
-        let Some(command) = &c.command else {
+        if c.command.is_none() && c.finalize.is_empty() {
             return Ok(None);
-        };
+        }
         let Some(entry) = c
             .targets
             .iter()
@@ -1757,11 +1757,39 @@ impl<'a> Planner<'a> {
         if let Some(m) = entry.init_module.as_ref().or(c.init_module.as_ref()) {
             env.insert("EB_PIPELINE_CACHE_INIT_MODULE".into(), m.clone());
         }
+        if let Some(s) = &entry.config_sha256 {
+            env.insert("EB_PIPELINE_CACHE_CONFIG_SHA256".into(), s.clone());
+        }
+        if let Some(s) = &c.bindings_sha256 {
+            env.insert("EB_PIPELINE_CACHE_BINDINGS_SHA256".into(), s.clone());
+        }
+        if !c.modules.is_empty() {
+            env.insert("EB_PIPELINE_CACHE_MODULES".into(), c.modules.join(" "));
+        }
+        if !entry.keep_env.is_empty() {
+            env.insert(
+                "EB_PIPELINE_CACHE_KEEP_ENV".into(),
+                entry.keep_env.join(" "),
+            );
+        }
+        let inner = match &c.command {
+            Some(command) => crate::util::split_args(command)?,
+            None => {
+                let mut v = vec![
+                    crate::util::self_exe(),
+                    "exec".into(),
+                    "cache-finalize".into(),
+                    "--".into(),
+                ];
+                v.extend(c.finalize.iter().cloned());
+                v
+            }
+        };
         let mut v = self
             .scope
             .launch_with(Role::Cache, "caches", entry.alloc.as_deref())?;
         v.extend(self.scope.module_wrap());
-        v.extend(self.offline_inner("caches", crate::util::split_args(command)?));
+        v.extend(self.offline_inner("caches", inner));
         Ok(Some(Cmd {
             name: "cache".into(),
             argv: v,

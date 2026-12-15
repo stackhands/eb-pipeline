@@ -382,6 +382,217 @@ pub fn clear_locks() -> i32 {
     }
 }
 
+/// Whether `s` is a SHA-256 in lowercase hex.
+fn is_sha256(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The bytes of the regular file `path` (a link to one is followed), read
+/// once; Err unless their SHA-256 is `want`.
+fn read_pinned(path: &Path, want: &str) -> Result<Vec<u8>, String> {
+    use sha2::Digest as _;
+    use std::io::Read as _;
+    const LIMIT: u64 = 16 << 20;
+    let f = crate::util::open_regular_file(path).map_err(|e| {
+        format!(
+            "{}: not a regular file that can be read: {e}",
+            path.display()
+        )
+    })?;
+    let mut body = Vec::new();
+    f.take(LIMIT + 1)
+        .read_to_end(&mut body)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    if body.len() as u64 > LIMIT {
+        return Err(format!("{} is larger than {LIMIT} bytes", path.display()));
+    }
+    let got = crate::util::hex_lower(&sha2::Sha256::digest(&body));
+    if got != want {
+        return Err(format!(
+            "{} has SHA-256 {got}, not the pinned {want}; a rollout that rewrites it updates the pin in the site file in the same change",
+            path.display()
+        ));
+    }
+    Ok(body)
+}
+
+/// A new file, mode 0600, in the temporary directory, holding `body`.
+fn private_copy(body: &[u8]) -> Result<PathBuf, String> {
+    let dir = std::env::temp_dir();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    for n in 0..100u32 {
+        let p = dir.join(format!(
+            "eb-pipeline-cache-config.{}.{nanos}.{n}",
+            std::process::id()
+        ));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&p)
+        {
+            Ok(mut f) => {
+                if let Err(e) = f.write_all(body) {
+                    let _ = std::fs::remove_file(&p);
+                    return Err(format!("cannot write {}: {e}", p.display()));
+                }
+                return Ok(p);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("cannot create a file in {}: {e}", dir.display())),
+        }
+    }
+    Err(format!("cannot create a file in {}", dir.display()))
+}
+
+/// The operation id of a cache finalisation: `RUN-TARGET` with every byte
+/// outside `[A-Za-z0-9_-]` replaced by `_`, at most 128 bytes.
+pub fn cache_operation(run_id: &str, target: &str) -> String {
+    format!("{run_id}-{target}")
+        .bytes()
+        .take(128)
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b == b'_' || b == b'-' {
+                b as char
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// `exec cache-finalize -- CMD...`: run a site's cache finaliser as
+/// `[caches] finalize` describes it. Module purge, the init module
+/// (EB_PIPELINE_CACHE_INIT_MODULE), a check that it left each variable of
+/// EB_PIPELINE_CACHE_KEEP_ENV as it was, then each module of
+/// EB_PIPELINE_CACHE_MODULES, all through Lmod's JSON interface. The
+/// configuration (EB_PIPELINE_CACHE_CONFIG) is read once and its SHA-256
+/// compared with EB_PIPELINE_CACHE_CONFIG_SHA256; CMD gets a private copy of
+/// those bytes as EB_PIPELINE_CACHE_BOUND_CONFIG, removed when CMD ends. The
+/// bindings file, when set, is compared with its pin and passed as
+/// EB_LMOD_CACHE_BINDINGS and EB_LMOD_CACHE_BINDINGS_SHA256. The operation
+/// id is EB_PIPELINE_CACHE_OPERATION. `${NAME}` in a word of CMD expands
+/// from the environment after the loads. Exit 78 on any refusal, else CMD's
+/// status.
+pub fn cache_finalize(cmd: &[String]) -> i32 {
+    match cache_finalize_steps(cmd) {
+        Ok(code) => code,
+        Err((code, msg)) => {
+            say(&msg);
+            code
+        }
+    }
+}
+
+fn cache_finalize_steps(cmd: &[String]) -> Result<i32, (i32, String)> {
+    let refuse = |m: String| (crate::exit::REFUSED, m);
+    let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let words = |k: &str| -> Vec<String> {
+        var(k)
+            .unwrap_or_default()
+            .split_ascii_whitespace()
+            .map(String::from)
+            .collect()
+    };
+    if cmd.is_empty() {
+        return Err((
+            crate::exit::USAGE,
+            "cache-finalize: no command to run".into(),
+        ));
+    }
+    let config = var("EB_PIPELINE_CACHE_CONFIG")
+        .ok_or_else(|| refuse("EB_PIPELINE_CACHE_CONFIG is not set".into()))?;
+    let want = var("EB_PIPELINE_CACHE_CONFIG_SHA256")
+        .filter(|s| is_sha256(s))
+        .ok_or_else(|| {
+            refuse(format!(
+                "{config} has no pinned SHA-256: set config_sha256 in the target's [[caches.targets]] entry"
+            ))
+        })?;
+    let init = var("EB_PIPELINE_CACHE_INIT_MODULE").ok_or_else(|| {
+        refuse("no init module: set init_module in [caches] or in the target's entry".into())
+    })?;
+    let bindings = match var("EB_PIPELINE_CACHE_BINDINGS") {
+        None => None,
+        Some(b) => {
+            let s = var("EB_PIPELINE_CACHE_BINDINGS_SHA256")
+                .filter(|s| is_sha256(s))
+                .ok_or_else(|| {
+                    refuse(format!(
+                        "{b} has no pinned SHA-256: set caches.bindings_sha256"
+                    ))
+                })?;
+            Some((b, s))
+        }
+    };
+    let lmod_cmd = std::env::var_os("EB_PIPELINE_LMOD_CMD")
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os("LMOD_CMD").filter(|v| !v.is_empty()))
+        .ok_or_else(|| {
+            refuse("no Lmod command: set modules.lmod_cmd in the site file, or LMOD_CMD in the environment of the job".into())
+        })?;
+    let load = |args: &[&str]| -> Result<(), (i32, String)> {
+        let a: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+        lmod(&lmod_cmd, &a).map_err(refuse)
+    };
+    let kept: Vec<(String, Option<String>)> = words("EB_PIPELINE_CACHE_KEEP_ENV")
+        .into_iter()
+        .map(|k| {
+            let v = var(&k);
+            (k, v)
+        })
+        .collect();
+    load(&["purge"])?;
+    load(&["load", &init])?;
+    for (k, before) in &kept {
+        if before.is_some() && var(k) != *before {
+            return Err(refuse(format!(
+                "module load {init} changed {k}, which the target's keep_env keeps"
+            )));
+        }
+    }
+    for m in words("EB_PIPELINE_CACHE_MODULES") {
+        load(&["load", &m])?;
+    }
+    if let Some((b, s)) = &bindings {
+        read_pinned(Path::new(b), s).map_err(refuse)?;
+        std::env::set_var("EB_LMOD_CACHE_BINDINGS", b);
+        std::env::set_var("EB_LMOD_CACHE_BINDINGS_SHA256", s);
+    }
+    let body = read_pinned(Path::new(&config), &want).map_err(refuse)?;
+    let operation = cache_operation(
+        &var("EB_PIPELINE_RUN_ID").unwrap_or_else(|| "run".into()),
+        &var("EB_PIPELINE_TARGET").unwrap_or_else(|| "target".into()),
+    );
+    std::env::set_var("EB_PIPELINE_CACHE_OPERATION", &operation);
+    let copy = private_copy(&body).map_err(|m| (FAILED, m))?;
+    std::env::set_var("EB_PIPELINE_CACHE_BOUND_CONFIG", &copy);
+    let argv: Result<Vec<String>, String> = cmd
+        .iter()
+        .map(|w| {
+            expand_vars(w, &|k| var(k)).ok_or_else(|| {
+                format!("`{w}` names a variable that is not set, or a `${{` that is not closed")
+            })
+        })
+        .collect();
+    let result = match argv {
+        Err(m) => Err(refuse(m)),
+        Ok(argv) => Command::new(&argv[0])
+            .args(&argv[1..])
+            .status()
+            .map_err(|e| (FAILED, format!("cannot run {}: {e}", argv[0])))
+            .map(|st| {
+                use std::os::unix::process::ExitStatusExt as _;
+                st.code().unwrap_or_else(|| 128 + st.signal().unwrap_or(0))
+            }),
+    };
+    let _ = std::fs::remove_file(&copy);
+    result
+}
+
 /// `exec env-dump FILE`: write this process's environment to FILE as
 /// `NAME=VALUE` entries, each ended by a NUL byte, as `env -0` prints it.
 pub fn env_dump(file: &Path) -> i32 {
