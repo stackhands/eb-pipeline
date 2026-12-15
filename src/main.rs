@@ -625,6 +625,23 @@ enum ExecCmd {
         /// The run's prepare-context.json.
         context: PathBuf,
     },
+    /// Move a checkout to its remote branch with `git fetch origin` and
+    /// `git reset --keep @{upstream}`, then set the permissions MODES names
+    /// on its top-level entries, without following a link.
+    UpdateCheckout {
+        /// git, by absolute path.
+        #[arg(long)]
+        git: PathBuf,
+        /// The checkout, by absolute path.
+        #[arg(long)]
+        repo: PathBuf,
+        /// The branch to check out first.
+        #[arg(long)]
+        branch: Option<String>,
+        /// The permission pass that follows the update.
+        #[arg(long, value_enum)]
+        modes: eb_pipeline::checkout::Modes,
+    },
     /// Name the lines of LIST that force a reinstall (`-f`, `--force`) with
     /// the commit and author `git blame` records for each; with `--sendmail`,
     /// remind each author to remove the flag once the install is done.
@@ -799,6 +816,12 @@ fn cmd_exec(step: &ExecCmd) -> i32 {
         }
         ExecCmd::Receipt { args } => eb_pipeline::receipt::main(args),
         ExecCmd::StagedPrepare { gid, context } => eb_pipeline::staged_prepare::main(*gid, context),
+        ExecCmd::UpdateCheckout {
+            git,
+            repo,
+            branch,
+            modes,
+        } => eb_pipeline::checkout::main(git, repo, branch.as_deref(), *modes),
         ExecCmd::ForceFlags {
             git,
             sendmail,
