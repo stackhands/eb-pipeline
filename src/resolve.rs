@@ -616,7 +616,9 @@ exec \"$@\"";
 /// user owns and can write to: a symbolic link, or a directory of another
 /// user, is refused, since whoever made it decides where the build goes.
 /// `test -O` is outside POSIX; every shell of [`MODULE_SHELLS`] has it.
-pub const JOB_DIR_SCRIPT: &str = "sub() {
+macro_rules! job_dir_head {
+    () => {
+        "sub() {
   r= t=$1
   while :; do
     case $t in
@@ -637,41 +639,34 @@ if [ -L \"$d\" ] || [ ! -d \"$d\" ] || [ ! -O \"$d\" ] || [ ! -w \"$d\" ]; then
   if [ -L \"$d\" ]; then w=': it is a symbolic link'; elif [ -d \"$d\" ] && [ ! -O \"$d\" ]; then w=': another user owns it'; fi
   echo \"eb-pipeline: job $SLURM_JOB_ID has no directory $d that it can write to, which filesystems.job_dir names$w\" >&2
   exit 1
-fi
-EB_PIPELINE_JOB_DIR=$d
+fi\n"
+    };
+}
+
+macro_rules! job_dir_tail {
+    () => {
+        "EB_PIPELINE_JOB_DIR=$d
 EASYBUILD_BUILDPATH=$(sub \"$EASYBUILD_BUILDPATH\" '{job_dir}' \"$d\")
 EASYBUILD_TMPDIR=$(sub \"$EASYBUILD_TMPDIR\" '{job_dir}' \"$d\")
 export EB_PIPELINE_JOB_DIR EASYBUILD_BUILDPATH EASYBUILD_TMPDIR
-exec \"$@\"";
+exec \"$@\""
+    };
+}
+
+/// Shell wrapper that expands `filesystems.job_dir` placeholders (`{job}`,
+/// `{user}`) inside a Slurm job, verifies the directory is owned and writable
+/// without being a symlink, rewrites `EASYBUILD_BUILDPATH` and
+/// `EASYBUILD_TMPDIR`, and `exec`s the command.
+pub const JOB_DIR_SCRIPT: &str = concat!(job_dir_head!(), job_dir_tail!());
 
 /// [`JOB_DIR_SCRIPT`] plus a workspace for a requeued Slurm job.
 ///
 /// When `SLURM_RESTART_COUNT` is not 0 and `EB_PIPELINE_WORKSPACE_REPO` is
 /// set, the job's directory becomes `<job_dir>/<repo>.r<count>`. A count of
 /// 0, or an empty one, keeps the directory [`JOB_DIR_SCRIPT`] would use.
-pub const JOB_DIR_RESUME_SCRIPT: &str = "sub() {
-  r= t=$1
-  while :; do
-    case $t in
-      *\"$2\"*) r=$r${t%%\"$2\"*}$3; t=${t#*\"$2\"} ;;
-      *) break ;;
-    esac
-  done
-  printf '%s\\n' \"$r$t\"
-}
-if [ -z \"${SLURM_JOB_ID:-}\" ]; then
-  echo \"eb-pipeline: SLURM_JOB_ID is not set, so filesystems.job_dir names no directory\" >&2
-  exit 1
-fi
-d=$(sub \"$EB_PIPELINE_JOB_DIR\" '{job}' \"$SLURM_JOB_ID\")
-d=$(sub \"$d\" '{user}' \"${SLURM_JOB_USER:-$(id -un)}\")
-if [ -L \"$d\" ] || [ ! -d \"$d\" ] || [ ! -O \"$d\" ] || [ ! -w \"$d\" ]; then
-  w=
-  if [ -L \"$d\" ]; then w=': it is a symbolic link'; elif [ -d \"$d\" ] && [ ! -O \"$d\" ]; then w=': another user owns it'; fi
-  echo \"eb-pipeline: job $SLURM_JOB_ID has no directory $d that it can write to, which filesystems.job_dir names$w\" >&2
-  exit 1
-fi
-case ${SLURM_RESTART_COUNT:-0} in
+pub const JOB_DIR_RESUME_SCRIPT: &str = concat!(
+    job_dir_head!(),
+    "case ${SLURM_RESTART_COUNT:-0} in
   \"\"|0) ;;
   *)
     if [ -n \"${EB_PIPELINE_WORKSPACE_REPO:-}\" ]; then
@@ -686,12 +681,9 @@ case ${SLURM_RESTART_COUNT:-0} in
       fi
     fi
     ;;
-esac
-EB_PIPELINE_JOB_DIR=$d
-EASYBUILD_BUILDPATH=$(sub \"$EASYBUILD_BUILDPATH\" '{job_dir}' \"$d\")
-EASYBUILD_TMPDIR=$(sub \"$EASYBUILD_TMPDIR\" '{job_dir}' \"$d\")
-export EB_PIPELINE_JOB_DIR EASYBUILD_BUILDPATH EASYBUILD_TMPDIR
-exec \"$@\"";
+esac\n",
+    job_dir_tail!()
+);
 
 /// The first line of `log` in which [`JOB_DIR_SCRIPT`] says why it started no
 /// command, trimmed.
