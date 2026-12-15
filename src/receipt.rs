@@ -1100,6 +1100,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_fifo_leaf_or_parent_refuses_without_waiting_for_a_writer() {
+        let t = tempfile::tempdir().unwrap();
+        let d = std::fs::canonicalize(t.path()).unwrap();
+        let fifo = d.join("pipe");
+        let c = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        // SAFETY: a valid path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        assert_eq!(hash_file(&fifo.display().to_string()), bad("type"));
+        assert_eq!(
+            hash_file(&fifo.join("child").display().to_string()),
+            bad("path")
+        );
+    }
+
+    #[test]
+    fn the_kernel_command_line_is_read_to_its_end_whatever_its_size_says() {
+        // procfs reports a size of 0; the digest is still read.
+        assert_eq!(cmdline_digest("/proc/cmdline"), bad("digest"));
+        let t = tempfile::tempdir().unwrap();
+        let d = std::fs::canonicalize(t.path()).unwrap();
+        let long = d.join("long");
+        std::fs::write(&long, vec![b'x'; MAX_JSON as usize + 1]).unwrap();
+        assert_eq!(cmdline_digest(&long.display().to_string()), bad("size"));
+        let two = d.join("two");
+        let digest = "a".repeat(64);
+        std::fs::write(&two, format!("kb.admission={digest} kb.admission={digest}")).unwrap();
+        assert_eq!(cmdline_digest(&two.display().to_string()), bad("digest"));
+    }
+
     fn context(dir: &std::path::Path) -> Value {
         let p = |s: &str| dir.join(s).display().to_string();
         std::fs::write(dir.join("list"), "x.eb\n").unwrap();
