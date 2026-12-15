@@ -20,8 +20,9 @@ use std::time::{Duration, Instant};
 /// What `exec kvm` was asked to run.
 #[derive(Debug, Clone, Default)]
 pub struct KvmJob {
-    /// Pinned QEMU helper directory: `bin/qemu-system-x86_64`,
-    /// `bin/virtiofsd`, `guest/vmlinuz`, `guest/initramfs.img`.
+    /// Pinned QEMU helper directory: `libexec/qemu-kvm`,
+    /// `libexec/virtiofsd` (run with the bundle's `lib`), `guest/vmlinuz`,
+    /// `guest/initramfs.img`.
     pub runtime_root: Option<PathBuf>,
     /// SHA-256 of the admitted context receipt, lowercase hex.
     pub receipt_digest: String,
@@ -247,6 +248,26 @@ fn die_with_parent(c: &mut Command) {
 }
 
 /// Start virtiofsd for one share and wait for its socket.
+/// A program of the runtime bundle, `libexec/NAME`, run as the bundle's own
+/// wrapper ran it: by its physical path, with the libraries of the bundle it
+/// resolves into (`../lib`) first.
+fn bundled(here: &Path, name: &str) -> Result<Command, String> {
+    let link = here.join("libexec").join(name);
+    let exe = std::fs::canonicalize(&link)
+        .map_err(|e| format!("runtime program {}: {e}", link.display()))?;
+    let base = exe
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(|| format!("runtime program {} has no bundle root", exe.display()))?
+        .to_path_buf();
+    let mut c = Command::new(&exe);
+    c.env("LD_LIBRARY_PATH", base.join("lib"));
+    if name == "qemu-kvm" {
+        c.env("QEMU_MODULE_DIR", base.join("lib/qemu-modules"));
+    }
+    Ok(c)
+}
+
 fn start_share(
     here: &Path,
     rundir: &Path,
@@ -258,7 +279,7 @@ fn start_share(
 ) -> Result<(), String> {
     let log = log_file(&logdir.join(format!("virtiofsd-{tag}.log")))?;
     let err = log.try_clone().map_err(|e| e.to_string())?;
-    let mut c = Command::new(here.join("bin/virtiofsd"));
+    let mut c = bundled(here, "virtiofsd")?;
     c.current_dir(rundir)
         .arg(format!("--socket-path={tag}.sock"))
         .arg(format!("--shared-dir={}", dir.display()))
@@ -545,7 +566,7 @@ fn guest(
         ]
     };
     let mut argv: Vec<String> = vec![
-        here.join("bin/qemu-system-x86_64").display().to_string(),
+        here.join("libexec/qemu-kvm").display().to_string(),
         "-name".into(),
         "kvm-job".into(),
         "-nodefaults".into(),
@@ -614,7 +635,7 @@ fn guest(
     crate::util::write_atomic(&info_path, info.as_bytes())
         .map_err(|e| format!("cannot write run-info.txt: {e}"))?;
     let stderr_path = logdir.join("qemu-stderr.log");
-    let mut c = Command::new(&argv[0]);
+    let mut c = bundled(here, "qemu-kvm")?;
     c.args(&argv[1..])
         .current_dir(rundir)
         .stderr(log_file(&stderr_path)?);

@@ -32,18 +32,18 @@ impl Guest {
     fn new(qemu: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
-        for sub in ["rt/bin", "rt/guest", "run", "rw", "ro", "logs", "arch"] {
+        for sub in ["rt/libexec", "rt/guest", "run", "rw", "ro", "logs", "arch"] {
             std::fs::create_dir_all(d.join(sub)).unwrap();
         }
         std::fs::write(d.join("kvm"), "").unwrap();
         write_exec(
-            &d.join("rt/bin/virtiofsd"),
+            &d.join("rt/libexec/virtiofsd"),
             &format!(
                 "#!/bin/sh\nfor a; do case $a in --socket-path=*) s=${{a#--socket-path=}};; esac; done\necho \"$*\" >> \"$EB_KVM_TEST_CALLS\"\nEB_KVM_TEST_SOCKET=$s exec {} --exact socket_helper --nocapture\n",
                 std::env::current_exe().unwrap().display()
             ),
         );
-        write_exec(&d.join("rt/bin/qemu-system-x86_64"), qemu);
+        write_exec(&d.join("rt/libexec/qemu-kvm"), qemu);
         write_exec(&d.join("rw/job.sh"), "#!/bin/sh\n");
         Guest { dir }
     }
@@ -82,7 +82,7 @@ impl Guest {
 
 /// Records its arguments one per line and writes `KB_EXIT=$CODE` to the
 /// status file, the second `-serial file:`.
-const QEMU: &str = "#!/bin/sh\nfor a; do echo \"$a\"; done > \"$QEMU_ARGS\"\nfor a; do case $a in file:*status) echo \"KB_EXIT=${CODE:-0}\" > \"${a#file:}\";; esac; done\n[ -n \"$SLEEP\" ] && exec sleep \"$SLEEP\"\nexit 0\n";
+const QEMU: &str = "#!/bin/sh\nfor a; do echo \"$a\"; done > \"$QEMU_ARGS\"\necho \"$LD_LIBRARY_PATH $QEMU_MODULE_DIR\" > \"$QEMU_ARGS.env\"\nfor a; do case $a in file:*status) echo \"KB_EXIT=${CODE:-0}\" > \"${a#file:}\";; esac; done\n[ -n \"$SLEEP\" ] && exec sleep \"$SLEEP\"\nexit 0\n";
 
 fn text(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
@@ -132,6 +132,11 @@ fn the_guest_exit_status_is_the_job_status() {
     assert!(append.contains(" kb.arch="), "{append}");
     assert!(lines.contains(&"-nic") && lines.contains(&"none"));
     assert!(lines.iter().any(|l| l.ends_with(",enforce")));
+    let rt = std::fs::canonicalize(g.p("rt")).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(g.p("qemu-args.env")).unwrap().trim(),
+        format!("{0}/lib {0}/lib/qemu-modules", rt.display())
+    );
     let calls = std::fs::read_to_string(g.p("calls")).unwrap();
     assert_eq!(calls.lines().count(), 3, "{calls}");
     assert!(calls.lines().next().unwrap().contains("--readonly"));
