@@ -611,3 +611,54 @@ fn commit_pins_runs_git_by_its_path_and_without_the_hosts_configuration() {
         .unwrap();
     assert_eq!(o.status.code(), Some(78), "{}", text(&o.stderr));
 }
+
+// ------------------------------------------------------- log-dir, clear-locks
+
+#[test]
+fn the_log_directory_step_creates_and_prints_the_physical_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, dir.path().join("link")).unwrap();
+    let o = exec("log-dir")
+        .arg(dir.path().join("link/a/b"))
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    let want = std::fs::canonicalize(&real).unwrap().join("a/b");
+    assert_eq!(text(&o.stdout), format!("{}\n", want.display()));
+    assert!(want.is_dir());
+    let o = exec("log-dir").arg("relative/dir").output().unwrap();
+    assert_eq!(o.status.code(), Some(2));
+}
+
+#[test]
+fn the_locks_step_removes_only_a_deep_locks_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let sw = dir.path().join("a/b/software");
+    let locks = sw.join(".locks");
+    std::fs::create_dir_all(locks.join("x.lock")).unwrap();
+    let outside = dir.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("keep"), "k").unwrap();
+    std::os::unix::fs::symlink(&outside, locks.join("link")).unwrap();
+    let o = exec("clear-locks")
+        .env("EASYBUILD_INSTALLPATH_SOFTWARE", &sw)
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    assert!(!locks.exists() && sw.is_dir());
+    assert!(outside.join("keep").is_file());
+    let again = exec("clear-locks")
+        .env("EASYBUILD_INSTALLPATH_SOFTWARE", &sw)
+        .output()
+        .unwrap();
+    assert_eq!(again.status.code(), Some(0));
+    for bad in ["", "/a/b", "rel/a/b/c", "/a/../b/c"] {
+        let o = exec("clear-locks")
+            .env("EASYBUILD_INSTALLPATH_SOFTWARE", bad)
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(78), "{bad}: {}", text(&o.stderr));
+    }
+}

@@ -297,6 +297,91 @@ pub fn job_dir(resume: bool, cmd: &[String]) -> i32 {
 
 // ------------------------------------------------------------------ env-dump, capture
 
+/// `exec log-dir DIR`: create DIR and its parents, and print its physical
+/// path, as this node resolves it: a directory under a node-local link
+/// resolves differently on each node type.
+pub fn log_dir(dir: &Path) -> i32 {
+    if !dir.is_absolute() {
+        say(&format!("{} is not an absolute path", dir.display()));
+        return crate::exit::USAGE;
+    }
+    if let Err(e) = std::fs::create_dir_all(dir) {
+        say(&format!("cannot create {}: {e}", dir.display()));
+        return FAILED;
+    }
+    match std::fs::canonicalize(dir) {
+        Ok(p) => {
+            let mut line = p.into_os_string().into_vec();
+            line.push(b'\n');
+            match crate::util::write_stdout_checked(&line) {
+                Ok(()) => 0,
+                Err(m) => {
+                    say(&m);
+                    FAILED
+                }
+            }
+        }
+        Err(e) => {
+            say(&format!("cannot resolve {}: {e}", dir.display()));
+            FAILED
+        }
+    }
+}
+
+/// `exec clear-locks`: remove the EasyBuild installation locks an earlier
+/// run left, `$EASYBUILD_INSTALLPATH_SOFTWARE/.locks`. The software path has
+/// to be absolute and three levels deep; links in the locks tree are removed,
+/// never followed. Absent, there is nothing to do.
+pub fn clear_locks() -> i32 {
+    let Some(sw) = std::env::var_os("EASYBUILD_INSTALLPATH_SOFTWARE").filter(|v| !v.is_empty())
+    else {
+        say("EASYBUILD_INSTALLPATH_SOFTWARE is not set, so no locks directory is named");
+        return crate::exit::REFUSED;
+    };
+    let sw = PathBuf::from(sw);
+    let deep = sw.is_absolute()
+        && sw
+            .components()
+            .filter(|c| matches!(c, std::path::Component::Normal(_)))
+            .count()
+            >= 3
+        && !sw
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir));
+    if !deep {
+        say(&format!(
+            "refusing to clean {}/.locks: not under an absolute software path three levels deep",
+            sw.display()
+        ));
+        return crate::exit::REFUSED;
+    }
+    let locks = sw.join(".locks");
+    match std::fs::symlink_metadata(&locks) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(e) => {
+            say(&format!("cannot read {}: {e}", locks.display()));
+            FAILED
+        }
+        Ok(m) if !m.is_dir() => {
+            say(&format!(
+                "{} is not a directory; left alone",
+                locks.display()
+            ));
+            crate::exit::REFUSED
+        }
+        Ok(_) => {
+            say(&format!("cleaning {}", locks.display()));
+            match std::fs::remove_dir_all(&locks) {
+                Ok(()) => 0,
+                Err(e) => {
+                    say(&format!("cannot remove {}: {e}", locks.display()));
+                    FAILED
+                }
+            }
+        }
+    }
+}
+
 /// `exec env-dump FILE`: write this process's environment to FILE as
 /// `NAME=VALUE` entries, each ended by a NUL byte, as `env -0` prints it.
 pub fn env_dump(file: &Path) -> i32 {

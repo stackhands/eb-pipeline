@@ -541,6 +541,14 @@ enum ExecCmd {
         #[arg(last = true, required = true)]
         argv: Vec<String>,
     },
+    /// Create DIR and print its physical path as this node resolves it.
+    LogDir {
+        /// The directory, an absolute path.
+        dir: PathBuf,
+    },
+    /// Remove $EASYBUILD_INSTALLPATH_SOFTWARE/.locks, the EasyBuild
+    /// installation locks an earlier run left.
+    ClearLocks,
     /// Write the environment to FILE, NUL-separated.
     EnvDump {
         /// Output file.
@@ -627,6 +635,8 @@ fn cmd_exec(step: &ExecCmd) -> i32 {
             f.code
         }),
         ExecCmd::Modules { argv } => exec::modules(argv),
+        ExecCmd::LogDir { dir } => exec::log_dir(dir),
+        ExecCmd::ClearLocks => exec::clear_locks(),
         ExecCmd::EnvDump { file } => exec::env_dump(file),
         ExecCmd::Capture { file, argv } => exec::capture(file, argv),
     }

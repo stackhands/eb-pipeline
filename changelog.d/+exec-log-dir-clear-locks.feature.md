@@ -1,0 +1,1 @@
+`exec log-dir DIR` creates a log directory and prints its physical path as the node it runs on resolves it, and `exec clear-locks` removes the EasyBuild installation locks under `$EASYBUILD_INSTALLPATH_SOFTWARE`, refusing a path less than three levels deep.
