@@ -1676,6 +1676,26 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
             e.push("easyblocks_pins.timeout_seconds: must be at least 1".into());
         }
     }
+    for (i, b) in site.built_sources.iter().enumerate() {
+        let at = format!("built_sources[{i}]");
+        if !b.git.starts_with('/') {
+            e.push(format!("{at}.git: `{}` is not an absolute path", b.git));
+        }
+        for (k, v) in [
+            ("tree", &b.tree),
+            ("tarball", &b.tarball),
+            ("recipes", &b.recipes),
+        ] {
+            if v.is_empty() || v.starts_with('/') || v.split('/').any(|c| c == "..") {
+                e.push(format!(
+                    "{at}.{k}: `{v}` is not a path inside filesystems.configs_repo"
+                ));
+            }
+        }
+        if b.top.is_empty() || b.top.contains('/') {
+            e.push(format!("{at}.top: `{}` is not one directory name", b.top));
+        }
+    }
     if let Some(l) = &site.licences {
         if l.enabled && l.enforce {
             if l.groups.is_empty() && l.below_version.is_empty() && l.exempt.is_empty() {

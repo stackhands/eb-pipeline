@@ -184,6 +184,8 @@ An option with a variable in the table takes its value from that variable when t
 | =--shadow=                  |                         | Also run =eb-stack stack shadow --json=, write its JavaScript Object Notation (JSON) output to =DIR/shadow.json=, and preserve its failure when a local recipe shadows the base stack. Requires =--gap-out= and =--site=.                       |
 | =--licences=               |                         | Check every easyconfig of a licensed package in =filesystems.configs_repo= against =[licences]=, as the licence step decides for it. Requires =--site=. |
 | =--installed [ROOT...]=    |                         | Check what is installed under these software trees, or under =licences.audit_roots= when none is named, against =[licences]=. Requires =--site= and an id in =licences.gids= for every group. |
+| =--built-sources=          |                         | Rebuild each =[[built_sources]]= tarball from =HEAD= and compare it with the committed tarball and the SHA-256 its recipes declare; exit 1 on drift. Requires =--site=. |
+| =--write-built-sources=    |                         | Write each =[[built_sources]]= tarball as =HEAD='s content archives, and name each declared SHA-256 that is to change. Requires =--site=. |
 
 =check= writes =INFO [check] NAME: site file is valid= to stderr when the file is valid, where =NAME= is =site.name=.
 With =--licences=, =check= reads every =LETTER/DIR/*.eb= of the recipe repository whose package, the file name up to its first =-=, is licensed (a key of =licences.groups= or a name of =[licences.required]=), and writes an =ERROR [licences]= line for each recipe the licence step would leave unprotected:

@@ -110,6 +110,7 @@ So every job that a run or =watch= starts needs the directory, whatever its phas
 | =closure=        | table          | none     | Signed relocatable closure publication and verification, for =closure publish= and =closure verify=. |
 | =build_wrappers= | table of arrays | ={}= | A command that runs one line's build in place of =eb=, by easyconfig file name: ="X.eb" = ["bash", "wrap.sh"]= builds =X.eb= as =bash wrap.sh eb X.eb ...=. Only the build; a fetch or probe runs =eb= itself. =plan= refuses one for a staged rebuild. |
 | =install=        | table          | none     | The release binaries =install= puts in place, each pinned by its SHA-256; none without the table. |
+| =built_sources=  | array of table | =[]=     | Source tarballs the recipe repository builds from its own tracked files, which =check --built-sources= rebuilds from =HEAD= and compares. |
 | =build_types=    | table of tables | ={}= | Values a build type changes over the whole file, =[build_types.NAME]=, applied when a command reads the file with =--build-type NAME=. |
 
 ** =[site]=
@@ -804,6 +805,23 @@ program_sha256 = "<sha256 of the program>"
 | =sha256=         | string | required | SHA-256 of the asset, in lowercase hex, pinned here and never fetched beside it. |
 | =member=         | string | none     | Path of the program inside a =.tar.xz= asset, read without extracting anything else; absent when the asset is the program. |
 | =program_sha256= | string | none     | SHA-256 of the program taken out of the archive; required with =member=, and only then. |
+
+** =[[built_sources]]=
+
+A source tarball that the recipe repository builds from its own tracked files, such as helper scripts a recipe installs. =check --built-sources= rebuilds each one from =HEAD= of =filesystems.configs_repo= and compares it with the committed tarball and with each SHA-256 its recipes declare; =check --write-built-sources= writes it.
+
+| Key       | Type    | Default | Meaning |
+|-----------+---------+---------+---------|
+| =tree=    | string  | required | Directory of the repository, relative to it, whose files at =HEAD= the tarball holds. |
+| =tarball= | string  | required | The committed tarball, relative to the repository. |
+| =top=     | string  | required | Name of the one directory the files are held under. |
+| =mtime=   | integer | required | Modification time of every member, in seconds since 1970. |
+| =recipes= | string  | required | Directory, relative to the repository, whose =.eb= files that name the tarball declare its SHA-256; one of them has to name it. |
+| =git=     | string  | required | Absolute path of the git program that runs =git archive=, without the host's system and global git configuration. |
+
+The archive depends on the content only: the files =git archive HEAD= gives for =tree=, so nothing untracked reaches it; mode 644, or 755 for a file git records as executable; directories 755; owner and group 0 with no names; members sorted by name within each directory; GNU tar format padded to 10240-byte records.
+These are the bytes of =tar --format=gnu --sort=name --owner=0 --group=0 --numeric-owner --mtime=@MTIME= under umask 022.
+A declared SHA-256 is the first quoted 64-digit hexadecimal value on the line of ='NAME':=, or on the line after it.
 
 ** =[build_types.NAME]=
 

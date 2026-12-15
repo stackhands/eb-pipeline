@@ -749,6 +749,24 @@ doc_struct! {
 }
 
 doc_struct! {
+    /// A source tarball built from the recipe repository's own tracked files.
+    BuiltSource {
+        tree: String => ("string", "", true,
+            "Directory of `filesystems.configs_repo`, relative to it, whose files at `HEAD` the tarball holds."),
+        tarball: String => ("string", "", true,
+            "The committed tarball, relative to `filesystems.configs_repo`."),
+        top: String => ("string", "", true,
+            "Name of the one directory the tarball holds the files under."),
+        mtime: u64 => ("integer", "", true,
+            "Modification time of every member, in seconds since 1970."),
+        recipes: String => ("string", "", true,
+            "Directory, relative to `filesystems.configs_repo`, whose `.eb` files that name the tarball declare its SHA-256; one of them has to name it."),
+        git: String => ("string", "", true,
+            "Absolute path of the git program `git archive` runs from; it runs without the host's system and global git configuration."),
+    }
+}
+
+doc_struct! {
     /// POST of each run's summary to a webhook.
     Notify {
         #[serde(default = "yes")]
@@ -1065,6 +1083,9 @@ doc_struct! {
         install: Option<Install> => ("table", "none", false,
             "The release binaries `install` puts in place, each pinned by its SHA-256; none without the table."),
         #[serde(default)]
+        built_sources: Vec<BuiltSource> => ("array of table", "[]", false,
+            "Source tarballs the recipe repository builds from its own tracked files, which `check --built-sources` rebuilds from `HEAD` and compares."),
+        #[serde(default)]
         build_types: BTreeMap<String, SiteBuildType> => ("table of tables", "{}", false,
             "Values a build type changes over the whole file, `[build_types.NAME]`, applied when a command reads the file with `--build-type NAME`."),
     }
@@ -1114,6 +1135,7 @@ pub const SECTIONS: &[(&str, &[FieldDoc])] = &[
     ("install", Install::FIELDS),
     ("install.tools[]", InstallTool::FIELDS),
     ("build_types.<name>", SiteBuildType::FIELDS),
+    ("built_sources[]", BuiltSource::FIELDS),
 ];
 
 /// Render the key reference as plain text.
@@ -1235,6 +1257,7 @@ mod tests {
             AbiDrift,
             Watch,
             Closure,
+            BuiltSource,
         );
         // Every documented table appears in the printed reference.
         for (_, fields) in SECTIONS {

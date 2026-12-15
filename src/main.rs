@@ -147,6 +147,15 @@ enum Cmd {
         /// build logs. Exits 1 on a problem. Needs `--site`.
         #[arg(long, requires = "site", num_args = 0.., value_name = "ROOT")]
         installed: Option<Vec<PathBuf>>,
+        /// Rebuild each [[built_sources]] tarball from HEAD of
+        /// filesystems.configs_repo and compare it with the committed tarball
+        /// and the SHA-256 its recipes declare. Exits 1 on drift. Needs `--site`.
+        #[arg(long, requires = "site")]
+        built_sources: bool,
+        /// Write each [[built_sources]] tarball as HEAD's content archives,
+        /// and name the recipes whose declared SHA-256 is to change.
+        #[arg(long, requires = "site", conflicts_with = "built_sources")]
+        write_built_sources: bool,
     },
     /// Print the site file reference: every key, type, default and meaning.
     Schema,
@@ -826,6 +835,45 @@ struct OptInChecks<'a> {
     gap: &'a eb_pipeline::gap::GapArgs,
     licences: bool,
     installed: Option<&'a [PathBuf]>,
+    /// `Some(write)` with `--built-sources` or `--write-built-sources`.
+    built_sources: Option<bool>,
+}
+
+/// `check --built-sources`: each built source tarball against `HEAD`.
+fn check_built_sources(s: &schema::Site, write: bool) -> Result<i32, Fail> {
+    let name = &s.site.name;
+    let Some(repo) = s.filesystems.configs_repo.as_deref() else {
+        return Err(Fail::usage(
+            "--built-sources: filesystems.configs_repo names no recipe repository",
+        ));
+    };
+    if s.built_sources.is_empty() {
+        return Err(Fail::usage(
+            "--built-sources: the site file has no [[built_sources]]",
+        ));
+    }
+    let mut code = exit::OK;
+    for b in &s.built_sources {
+        let o = eb_pipeline::built_source::run(b, Path::new(repo), write)
+            .map_err(|e| Fail::new(exit::FAILED, format!("built source {}: {e}", b.tarball)))?;
+        for n in &o.notes {
+            log("INFO", "built-sources", name, n);
+        }
+        for p in &o.problems {
+            log("ERROR", "built-sources", name, p);
+        }
+        if o.problems.is_empty() {
+            log(
+                "INFO",
+                "built-sources",
+                name,
+                &format!("{}: HEAD's {} archives to {}", b.tarball, b.tree, o.digest),
+            );
+        } else {
+            code = exit::FAILED;
+        }
+    }
+    Ok(code)
 }
 
 /// `check --licences`: the easyconfigs of the site's recipe repository
@@ -1054,6 +1102,12 @@ fn cmd_check(
         log("INFO", "check", &s.site.name, "site file is valid");
         if opt_in.licences {
             code = check_licence_recipes(s)?;
+        }
+        if let Some(write) = opt_in.built_sources {
+            let c = check_built_sources(s, write)?;
+            if c != exit::OK {
+                code = c;
+            }
         }
         if let Some(roots) = opt_in.installed {
             let c = check_licence_installed(s, roots)?;
@@ -2668,6 +2722,8 @@ fn main() {
             gap,
             licences,
             installed,
+            built_sources,
+            write_built_sources,
         } => {
             let fc = check_from_commit.then(|| {
                 (
@@ -2691,6 +2747,8 @@ fn main() {
                     gap,
                     licences: *licences,
                     installed: installed.as_deref(),
+                    built_sources: (*built_sources || *write_built_sources)
+                        .then_some(*write_built_sources),
                 },
             )
         }
