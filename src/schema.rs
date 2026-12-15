@@ -147,6 +147,8 @@ doc_struct! {
             "eb-staged-rebuild, called for lines that rebuild a live install."),
         eb_local: Option<ToolSpec> => ("table", "bin eb-local", false,
             "eb-local, called by `closure publish` and `closure verify`."),
+        eb_where: Option<ToolSpec> => ("table", "bin eb-where", false,
+            "eb-where, called when `[inventory]` is enabled to emit signed per-shard module inventories for `eb-stack where`."),
     }
 }
 
@@ -1079,6 +1081,25 @@ doc_struct! {
 }
 
 doc_struct! {
+    /// Emit a signed per-shard module inventory after a clean build for `eb-stack where`.
+    Inventory {
+        #[serde(default)]
+        enabled: bool => ("boolean", "false", false,
+            "Set true to run `eb-where emit` after a clean build so login nodes can answer `eb-stack where`."),
+        out_dir: Option<String> => ("string", "none", false,
+            "Shared world-readable `noarch` directory where `<out_dir>/shards/<target>/<shard>.json` is written. Required when enabled."),
+        modules_dir: Option<String> => ("string", "none", false,
+            "Lmod `modules/all` directory to scan; defaults to `<filesystems.install_root>/modules/all`."),
+        key: Option<String> => ("string", "none", false,
+            "Optional Ed25519 private signing key (PKCS#8 PEM or 64-hex seed). Must not reside inside `out_dir`."),
+        scope: Option<String> => ("string", "none", false,
+            "Optional scope override (`arch` or `noarch`; defaults to `noarch` when target is `noarch` else `arch`)."),
+        shard: Option<String> => ("string", "none", false,
+            "Shard identifier written under `<out_dir>/shards/<target>/<shard>.json`; defaults to the run's build id or `full`."),
+    }
+}
+
+doc_struct! {
     /// A site file.
     Site {
         schema_version: u32 => ("integer", "", true, "Schema version; 1."),
@@ -1127,6 +1148,7 @@ doc_struct! {
         #[serde(default)]
         build_types: BTreeMap<String, SiteBuildType> => ("table of tables", "{}", false,
             "Values a build type changes over the whole file, `[build_types.NAME]`, applied when a command reads the file with `--build-type NAME`."),
+        inventory: Option<Inventory> => ("table", "none", false, "Signed per-shard module inventory emission after a clean build, for `eb-stack where`; none without the table."),
     }
 }
 
@@ -1176,6 +1198,7 @@ pub const SECTIONS: &[(&str, &[FieldDoc])] = &[
     ("install.tools[]", InstallTool::FIELDS),
     ("build_types.<name>", SiteBuildType::FIELDS),
     ("built_sources[]", BuiltSource::FIELDS),
+    ("inventory", Inventory::FIELDS),
 ];
 
 /// Render the key reference as plain text.
@@ -1299,6 +1322,7 @@ mod tests {
             Closure,
             BuiltSource,
             ModuleEnv,
+            Inventory,
         );
         // Every documented table appears in the printed reference.
         for (_, fields) in SECTIONS {

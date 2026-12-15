@@ -22,25 +22,29 @@ pub enum Tool {
     EbStagedRebuild,
     /// eb-local, for `closure publish` and `closure verify`.
     EbLocal,
+    /// eb-where, for emitting signed per-shard module inventories when `[inventory]` is enabled.
+    EbWhere,
 }
 
 impl Tool {
     /// Every tool, in the order `[site.tools]` documents them.
-    pub const ALL: [Tool; 4] = [
+    pub const ALL: [Tool; 5] = [
         Tool::EbStack,
         Tool::EbKeepLogs,
         Tool::EbStagedRebuild,
         Tool::EbLocal,
+        Tool::EbWhere,
     ];
 
     /// The tool's key under `[site.tools]`: `eb_stack`, `eb_keep_logs`,
-    /// `eb_staged_rebuild` or `eb_local`.
+    /// `eb_staged_rebuild`, `eb_local` or `eb_where`.
     pub fn key(self) -> &'static str {
         match self {
             Tool::EbStack => "eb_stack",
             Tool::EbKeepLogs => "eb_keep_logs",
             Tool::EbStagedRebuild => "eb_staged_rebuild",
             Tool::EbLocal => "eb_local",
+            Tool::EbWhere => "eb_where",
         }
     }
 
@@ -51,6 +55,7 @@ impl Tool {
             Tool::EbKeepLogs => "eb-keep-logs",
             Tool::EbStagedRebuild => "eb-staged-rebuild",
             Tool::EbLocal => "eb-local",
+            Tool::EbWhere => "eb-where",
         }
     }
 
@@ -62,6 +67,7 @@ impl Tool {
             Tool::EbKeepLogs => t.eb_keep_logs.as_ref(),
             Tool::EbStagedRebuild => t.eb_staged_rebuild.as_ref(),
             Tool::EbLocal => t.eb_local.as_ref(),
+            Tool::EbWhere => t.eb_where.as_ref(),
         }
     }
 
@@ -99,6 +105,9 @@ pub fn needed(site: &Site) -> Vec<Tool> {
     }
     if site.closure_on().is_some() {
         v.push(Tool::EbLocal);
+    }
+    if site.inventory_on().is_some() {
+        v.push(Tool::EbWhere);
     }
     v
 }
