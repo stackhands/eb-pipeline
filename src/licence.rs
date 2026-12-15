@@ -946,9 +946,371 @@ fn search(d: &Path, file: &str) -> Option<PathBuf> {
         .find_map(|p| search(p, file))
 }
 
+// ------------------------------------------------------------ recipe check
+
+/// What a recipe at or above its package's threshold has to carry, in
+/// itself or in a patch it applies, to enforce its own licence: the licence
+/// key compiled in, the revocation list, and a link against OpenSSL.
+const KEY_CHECK_ALL: [&str; 2] = ["-DLICENSE", "-DREVOKED_KEYS_PATH"];
+const KEY_CHECK_ANY: [&str; 2] = ["-lcrypto", "-lssl"];
+
+/// What `check_recipes` found in a recipe repository.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct RecipeCheck {
+    /// Each recipe the licence step would leave unprotected, with the reason.
+    pub problems: Vec<String>,
+    /// Facts worth seeing that protect nothing less.
+    pub notes: Vec<String>,
+    /// Recipes the step restricts to a group.
+    pub restricted: usize,
+    /// Recipes at or above their threshold, which carry the key check.
+    pub exempt: usize,
+}
+
+/// Check every easyconfig of a licensed package in `repo`
+/// (`<letter>/<dir>/<file>.eb`) against `cfg`, as the licence step decides
+/// for it: below its threshold it needs a group, and at or above it the
+/// recipe or a patch it applies carries the key check. A recipe whose
+/// declared `name`, the directory it installs into, has no group or another
+/// one is a problem too. `exempt` names packages that deliberately have no
+/// group. The package of a file is its name up to the first `-`, as the step
+/// reads it.
+pub fn check_recipes(cfg: &Config, exempt: &[String], repo: &Path) -> io::Result<RecipeCheck> {
+    let mut by_name: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
+    for letter in sorted_dir(repo)? {
+        let single = letter
+            .file_name()
+            .is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_lowercase());
+        if !single || !letter.is_dir() {
+            continue;
+        }
+        for dir in sorted_dir(&letter)? {
+            if !dir.is_dir() {
+                continue;
+            }
+            for f in sorted_dir(&dir)? {
+                let Some(base) = f.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if base.ends_with(".eb") && f.is_file() {
+                    let name = base.split('-').next().unwrap_or("").to_string();
+                    by_name.entry(name).or_default().push(f);
+                }
+            }
+        }
+    }
+    let mut out = RecipeCheck::default();
+    let mut licensed = cfg.licensed.clone();
+    licensed.sort();
+    licensed.dedup();
+    for name in &licensed {
+        let Some(files) = by_name.get(name) else {
+            out.notes.push(format!(
+                "{name} is licensed and has no easyconfig in the repository"
+            ));
+            continue;
+        };
+        for f in files {
+            let base = f.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let text = std::fs::read_to_string(f)?;
+            declared_name_problem(cfg, name, base, &text, &mut out);
+            let (_, verstr) = split_file_name(base);
+            match decide(cfg, name, &verstr) {
+                Decision::Untouched(t) => {
+                    out.exempt += 1;
+                    let version = version_of_install(&verstr);
+                    let applied = applied_patches(&text);
+                    let orphans = orphan_patches(&text, &applied);
+                    if !orphans.is_empty() {
+                        out.problems.push(format!(
+                            "{base}: names {} outside `patches`, so EasyBuild does not apply it; version {version} is at or above the {name} threshold {t}, so nothing else restricts it, and a licence patch dropped this way publishes an installation with no key check",
+                            orphans.join(", ")
+                        ));
+                    }
+                    let body = with_applied_patches(f, &text, &applied);
+                    let mut missing: Vec<String> = KEY_CHECK_ALL
+                        .iter()
+                        .filter(|k| !body.contains(*k))
+                        .map(|k| k.to_string())
+                        .collect();
+                    if !KEY_CHECK_ANY.iter().any(|k| body.contains(k)) {
+                        missing.push(KEY_CHECK_ANY.join(" or "));
+                    }
+                    if !missing.is_empty() {
+                        out.problems.push(format!(
+                            "{base}: version {version} is at or above the {name} threshold {t}, so no group is applied, but the recipe and the patches it applies do not carry {}; it either enforces its own licence or the threshold is wrong",
+                            missing.join(", ")
+                        ));
+                    }
+                }
+                Decision::Group(_) => out.restricted += 1,
+                Decision::Refuse if exempt.contains(name) => out.notes.push(format!(
+                    "{base}: {name} is exempt in licences.exempt and gets no group"
+                )),
+                Decision::Refuse => out.problems.push(format!(
+                    "{base}: {name} is licensed, {} is below its threshold or it has none, and no group is set for it; nothing would restrict access to this installation",
+                    version_of_install(&verstr)
+                )),
+                Decision::NotLicensed => {}
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The NBO7 shape: `NBO7-7.0.10-GCC-14.2.0.eb` declares `name = 'NBO'` and
+/// installs into `NBO/`, while the step looks the group up under `NBO7`.
+fn declared_name_problem(cfg: &Config, name: &str, base: &str, text: &str, out: &mut RecipeCheck) {
+    let Some(inner) = declared_name(text).filter(|d| d != name) else {
+        return;
+    };
+    let own = cfg.groups.get(name).map(|g| &g.name);
+    match cfg.groups.get(&inner).map(|g| &g.name) {
+        None => out.problems.push(format!(
+            "{base}: the group is looked up under `{name}`, from the file name, but the recipe declares name = '{inner}', the directory it installs into, and `{inner}` has no group; add `{inner}` to licences.groups or rename the easyconfig"
+        )),
+        Some(g) if Some(g) != own => out.problems.push(format!(
+            "{base}: the file name gives `{name}` (group {}), but the recipe declares name = '{inner}', whose group is {g}; that directory belongs to other licensed software, so fix the name or the file name",
+            own.map_or("none", |s| s.as_str())
+        )),
+        Some(_) => out.notes.push(format!(
+            "{base}: declares name = '{inner}' while its file name gives `{name}`; both have the same group, so the group lands on the right tree"
+        )),
+    }
+}
+
+fn sorted_dir(d: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(d)?
+        .map(|e| e.map(|e| e.path()))
+        .collect::<io::Result<_>>()?;
+    v.sort();
+    Ok(v)
+}
+
+/// The quoted strings ending in `.patch` in `s`.
+fn quoted_patches(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = s;
+    while let Some(i) = rest.find(['\'', '"']) {
+        let q = rest.as_bytes()[i] as char;
+        let after = &rest[i + 1..];
+        let Some(j) = after.find(q) else { break };
+        let word = &after[..j];
+        if word.ends_with(".patch") && !word.contains(['\'', '"']) {
+            out.push(word.to_string());
+        }
+        rest = &after[j + 1..];
+    }
+    out
+}
+
+/// The patches a recipe applies: the names in its `patches` list, with each
+/// `#` comment removed first, so a commented-out name is not applied. A
+/// `checksums` entry is no evidence that a patch is applied.
+pub fn applied_patches(text: &str) -> Vec<String> {
+    let mut lines = text.lines();
+    let mut body = String::new();
+    while let Some(l) = lines.next() {
+        if !assigns(l, "patches") {
+            continue;
+        }
+        let Some(open) = l.find('[') else { break };
+        let first = &l[open + 1..];
+        let first = first.split('#').next().unwrap_or("");
+        if let Some(close) = first.find(']') {
+            body.push_str(&first[..close]);
+            break;
+        }
+        body.push_str(first);
+        body.push('\n');
+        for l in lines.by_ref() {
+            if l.starts_with(']') {
+                break;
+            }
+            body.push_str(l.split('#').next().unwrap_or(""));
+            body.push('\n');
+        }
+        break;
+    }
+    quoted_patches(&body)
+}
+
+/// `%(version)s`, `%(version_major_minor)s`, `%(name)s` and `%(namelower)s`
+/// in a patch name, from the recipe's own `version` and `name`.
+fn resolve_templates(patch: &str, text: &str) -> String {
+    let field = |k: &str| {
+        text.lines()
+            .find_map(|l| literal_assign(l, k).map(str::to_string))
+    };
+    let mut p = patch.to_string();
+    if let Some(v) = field("version") {
+        let mm: Vec<&str> = v.split('.').take(2).collect();
+        p = p
+            .replace("%(version)s", &v)
+            .replace("%(version_major_minor)s", &mm.join("."));
+    }
+    if let Some(n) = field("name") {
+        p = p
+            .replace("%(name)s", &n)
+            .replace("%(namelower)s", &n.to_lowercase());
+    }
+    p
+}
+
+/// Patch names the recipe mentions (a leftover checksum) and does not apply.
+fn orphan_patches(text: &str, applied: &[String]) -> Vec<String> {
+    let applied: std::collections::BTreeSet<String> =
+        applied.iter().map(|p| resolve_templates(p, text)).collect();
+    let mentioned: std::collections::BTreeSet<String> = quoted_patches(text)
+        .iter()
+        .map(|p| resolve_templates(p, text))
+        .collect();
+    mentioned.difference(&applied).cloned().collect()
+}
+
+/// The recipe and each patch it applies that lies beside it.
+fn with_applied_patches(recipe: &Path, text: &str, applied: &[String]) -> String {
+    let mut body = text.to_string();
+    let dir = recipe.parent().unwrap_or(Path::new("."));
+    for p in applied {
+        for name in [p.clone(), resolve_templates(p, text)] {
+            if let Ok(t) = std::fs::read_to_string(dir.join(&name)) {
+                body.push('\n');
+                body.push_str(&t);
+                break;
+            }
+        }
+    }
+    body
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn recipe_cfg() -> Config {
+        let g = |n: &str, gid| Group {
+            name: n.into(),
+            gid,
+        };
+        Config {
+            licensed: vec!["VASP6".into(), "NBO7".into(), "Stata".into()],
+            groups: BTreeMap::from([
+                ("VASP6".into(), g("vasp6", 10)),
+                ("NBO7".into(), g("nbo7", 11)),
+                ("NBO".into(), g("nbo7", 11)),
+            ]),
+            below: BTreeMap::from([("VASP6".into(), "6.6.1".into())]),
+        }
+    }
+
+    fn recipe_repo(files: &[(&str, &str)]) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "ebp-recipes-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        for (path, text) in files {
+            let p = root.join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            crate::util::write_atomic(&p, text.as_bytes()).unwrap();
+        }
+        root
+    }
+
+    const KEYED: &str = "name = 'VASP6'\nversion = '6.6.1'\npatches = ['VASP6-%(version)s_licence.patch']\nchecksums = ['VASP6-6.6.1_licence.patch']\n";
+    const LICENCE_PATCH: &str =
+        "+CPP_OPTIONS += -DLICENSE -DREVOKED_KEYS_PATH\n+LLIBS += -lcrypto\n";
+
+    #[test]
+    fn a_covered_repository_has_no_problem() {
+        let repo = recipe_repo(&[
+            (
+                "v/VASP6/VASP6-6.5.1-foss-2026.1.eb",
+                "name = 'VASP6'\nversion = '6.5.1'\n",
+            ),
+            ("v/VASP6/VASP6-6.6.1-foss-2026.1.eb", KEYED),
+            ("v/VASP6/VASP6-6.6.1_licence.patch", LICENCE_PATCH),
+            (
+                "n/NBO/NBO7-7.0.10-GCC-15.2.0.eb",
+                "name = 'NBO'\nversion = '7.0.10'\n",
+            ),
+        ]);
+        let r = check_recipes(&recipe_cfg(), &[], &repo).unwrap();
+        std::fs::remove_dir_all(&repo).unwrap();
+        assert!(r.problems.is_empty(), "{:?}", r.problems);
+        assert_eq!((r.restricted, r.exempt), (2, 1));
+        assert!(r.notes.iter().any(|n| n.contains("Stata")), "{:?}", r.notes);
+        assert!(
+            r.notes.iter().any(|n| n.contains("name = 'NBO'")),
+            "{:?}",
+            r.notes
+        );
+    }
+
+    #[test]
+    fn an_exempt_version_without_the_key_check_is_a_problem() {
+        let repo = recipe_repo(&[(
+            "v/VASP6/VASP6-6.6.1-foss-2026.1.eb",
+            "name = 'VASP6'\nversion = '6.6.1'\n",
+        )]);
+        let r = check_recipes(&recipe_cfg(), &[], &repo).unwrap();
+        std::fs::remove_dir_all(&repo).unwrap();
+        assert_eq!(r.problems.len(), 1, "{:?}", r.problems);
+        assert!(r.problems[0].contains("-DLICENSE, -DREVOKED_KEYS_PATH, -lcrypto or -lssl"));
+    }
+
+    #[test]
+    fn a_patch_named_only_in_checksums_is_not_applied() {
+        let dropped = "name = 'VASP6'\nversion = '6.6.1'\npatches = [\n    # 'VASP6-%(version)s_licence.patch',\n]\nchecksums = ['VASP6-6.6.1_licence.patch']\n";
+        let repo = recipe_repo(&[
+            ("v/VASP6/VASP6-6.6.1-foss-2026.1.eb", dropped),
+            ("v/VASP6/VASP6-6.6.1_licence.patch", LICENCE_PATCH),
+        ]);
+        let r = check_recipes(&recipe_cfg(), &[], &repo).unwrap();
+        std::fs::remove_dir_all(&repo).unwrap();
+        assert_eq!(r.problems.len(), 2, "{:?}", r.problems);
+        assert!(r.problems[0].contains("outside `patches`"));
+        assert!(r.problems[1].contains("do not carry"));
+    }
+
+    #[test]
+    fn a_declared_name_without_the_group_is_a_problem() {
+        let mut cfg = recipe_cfg();
+        cfg.groups.remove("NBO");
+        let repo = recipe_repo(&[("n/NBO/NBO7-7.0.10-GCC-15.2.0.eb", "name = 'NBO'\n")]);
+        let r = check_recipes(&cfg, &[], &repo).unwrap();
+        std::fs::remove_dir_all(&repo).unwrap();
+        assert_eq!(r.problems.len(), 1, "{:?}", r.problems);
+        assert!(r.problems[0].contains("`NBO` has no group"));
+    }
+
+    #[test]
+    fn a_licensed_recipe_below_its_threshold_needs_a_group() {
+        let mut cfg = recipe_cfg();
+        cfg.groups.remove("VASP6");
+        let repo = recipe_repo(&[
+            ("v/VASP6/VASP6-6.5.1-foss-2026.1.eb", "name = 'VASP6'\n"),
+            ("v/VASP6/VASP6-2023a.eb", "name = 'VASP6'\n"),
+        ]);
+        let r = check_recipes(&cfg, &[], &repo).unwrap();
+        assert_eq!(r.problems.len(), 2, "{:?}", r.problems);
+        let exempted = check_recipes(&cfg, &["VASP6".into()], &repo).unwrap();
+        std::fs::remove_dir_all(&repo).unwrap();
+        assert!(exempted.problems.is_empty(), "{:?}", exempted.problems);
+    }
+
+    #[test]
+    fn applied_patches_reads_only_the_patches_list() {
+        let t = "patches = ['a.patch', ('b.patch', 1)]  # 'c.patch'\nchecksums = ['d.patch']\n";
+        assert_eq!(applied_patches(t), ["a.patch", "b.patch"]);
+        let t = "patches = [\n    'a.patch',  # 'x.patch'\n    # 'b.patch',\n    {'name': 'c.patch'},\n]\n";
+        assert_eq!(applied_patches(t), ["a.patch", "c.patch"]);
+        assert!(applied_patches("checksums = ['a.patch']\n").is_empty());
+    }
 
     #[test]
     fn versions_order_as_sort_v_does() {

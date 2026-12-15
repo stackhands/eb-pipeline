@@ -134,6 +134,12 @@ enum Cmd {
         easybuild_version: Option<String>,
         #[command(flatten)]
         gap: eb_pipeline::gap::GapArgs,
+        /// Check every easyconfig of a licensed package in
+        /// filesystems.configs_repo against [licences]: below its threshold
+        /// it needs a group, at or above it the recipe or a patch it applies
+        /// carries the licence key check. Exits 1 on a problem. Needs `--site`.
+        #[arg(long, requires = "site")]
+        licences: bool,
     },
     /// Print the site file reference: every key, type, default and meaning.
     Schema,
@@ -811,6 +817,75 @@ fn physical_log_root(s: &mut schema::Site) {
 struct OptInChecks<'a> {
     from_commit: Option<(&'a Path, from_commit::Options<'a>)>,
     gap: &'a eb_pipeline::gap::GapArgs,
+    licences: bool,
+}
+
+/// `check --licences`: the easyconfigs of the site's recipe repository
+/// against its `[licences]`, as the licence step decides for each.
+fn check_licence_recipes(s: &schema::Site) -> Result<i32, Fail> {
+    use eb_pipeline::licence;
+    let name = &s.site.name;
+    let Some(l) = s.licences.as_ref().filter(|l| l.enabled) else {
+        return Err(Fail::usage(
+            "--licences: the site file has no enabled [licences] table",
+        ));
+    };
+    let Some(repo) = s.filesystems.configs_repo.as_deref() else {
+        return Err(Fail::usage(
+            "--licences: filesystems.configs_repo names no recipe repository",
+        ));
+    };
+    let mut licensed: Vec<String> = l.groups.keys().cloned().collect();
+    if let Some(r) = &l.required {
+        licensed.extend(r.software.iter().cloned());
+    }
+    let cfg = licence::Config {
+        licensed,
+        groups: l
+            .groups
+            .iter()
+            .map(|(n, g)| {
+                (
+                    n.clone(),
+                    licence::Group {
+                        name: g.clone(),
+                        gid: l.gids.get(g).copied().unwrap_or(0),
+                    },
+                )
+            })
+            .collect(),
+        below: l.below_version.clone(),
+    };
+    let r = licence::check_recipes(&cfg, &l.exempt, Path::new(repo))
+        .map_err(|e| Fail::new(exit::FAILED, format!("--licences: cannot read {repo}: {e}")))?;
+    for n in &r.notes {
+        log("INFO", "licences", name, n);
+    }
+    for p in &r.problems {
+        log("ERROR", "licences", name, p);
+    }
+    if !r.problems.is_empty() {
+        log(
+            "ERROR",
+            "licences",
+            name,
+            &format!(
+                "{} licence-enforcement problem(s): below its threshold a licensed installation needs a group, at or above it the key check, and nothing may have neither",
+                r.problems.len()
+            ),
+        );
+        return Ok(exit::FAILED);
+    }
+    log(
+        "INFO",
+        "licences",
+        name,
+        &format!(
+            "{} group-managed and {} self-enforcing easyconfigs, all covered",
+            r.restricted, r.exempt
+        ),
+    );
+    Ok(exit::OK)
 }
 
 fn cmd_check(
@@ -900,6 +975,9 @@ fn cmd_check(
         }
         eb_pipeline::gap::run(s, opt_in.gap)?;
         log("INFO", "check", &s.site.name, "site file is valid");
+        if opt_in.licences {
+            code = check_licence_recipes(s)?;
+        }
     }
     if let Some((list, opts)) = opt_in.from_commit {
         let fc = from_commit::run(site.as_ref(), list, &opts)?;
@@ -2505,6 +2583,7 @@ fn main() {
             easyblocks_repo,
             easybuild_version,
             gap,
+            licences,
         } => {
             let fc = check_from_commit.then(|| {
                 (
@@ -2526,6 +2605,7 @@ fn main() {
                 OptInChecks {
                     from_commit: fc,
                     gap,
+                    licences: *licences,
                 },
             )
         }
