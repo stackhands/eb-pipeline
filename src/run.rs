@@ -1111,9 +1111,11 @@ pub fn run(planner: &Planner, lines: &[ListLine], opts: &Options<'_>) -> RunResu
             None => match p.select_lines(lines) {
                 Ok((kept, _)) => vec![Unit {
                     name: "all".into(),
+                    kind: crate::plan::UnitKind::All,
                     role: Role::Build,
                     lines: kept,
                     footprint: None,
+                    waves: Vec::new(),
                 }],
                 Err(f) => {
                     st.res.message = Some(f.msg);
@@ -1314,9 +1316,11 @@ pub fn run(planner: &Planner, lines: &[ListLine], opts: &Options<'_>) -> RunResu
     } else {
         vec![Unit {
             name: "all".into(),
+            kind: crate::plan::UnitKind::All,
             role: Role::Build,
             lines: kept,
             footprint: None,
+            waves: Vec::new(),
         }]
     };
     if let Some(sh) = site
@@ -1977,155 +1981,251 @@ pub fn run(planner: &Planner, lines: &[ListLine], opts: &Options<'_>) -> RunResu
             }
         }
 
-        for (li, (l, s)) in u.lines.iter().zip(ss).enumerate() {
-            if fetch_failed.contains(s) {
-                continue;
-            }
+        let active_indices: Vec<usize> = (0..u.lines.len())
+            .filter(|&li| !fetch_failed.contains(&ss[li]))
+            .collect();
+        let batches = p.unit_batches(u, &active_indices);
+        let mut handled: BTreeSet<usize> = BTreeSet::new();
+        for batch in &batches {
+            let indices = batch.line_indices();
             if interrupted().is_some() {
-                note_skipped(&mut st, &units, &unit_stems, &fetch_failed, ui, li, p);
+                note_skipped_unit_and_after(
+                    &mut st,
+                    &units,
+                    &unit_stems,
+                    &fetch_failed,
+                    ui,
+                    &handled,
+                    p,
+                );
                 break;
             }
             make_route_dirs(p, u.role, "build");
-            // A line that may be staged decides on the build node, and says
-            // which it ran in this file.
-            let dispatched = p.is_staged(l);
-            let mode_file = p.rebuild_mode_file(s);
-            if dispatched {
-                let _ = std::fs::remove_file(&mode_file);
-            }
-            let cmd = match p.build_cmd(u.role, l, s) {
-                Ok(c) => c,
-                Err(f) => {
-                    st.res.message = Some(f.msg);
-                    return finish(st, Some(f.code));
+            if indices.len() == 1 {
+                let li = indices[0];
+                let l = &u.lines[li];
+                let s = &ss[li];
+                // A line that may be staged decides on the build node, and says
+                // which it ran in this file.
+                let dispatched = p.is_staged(l);
+                let mode_file = p.rebuild_mode_file(s);
+                if dispatched {
+                    let _ = std::fs::remove_file(&mode_file);
                 }
-            };
-            if let Some(w) = p.in_place_reason(l) {
-                log("WARN", "build", &target, &format!("{s}: {w}"));
-            }
-            log("INFO", "build", &target, &format!("{s}: start"));
-            let ex = match st.exec("build", &cmd, &env, &unset_env, Path::new(&p.log_stdout(s))) {
-                Ok(e) => e,
-                Err(f) => {
-                    st.res.message = Some(f.msg);
-                    return finish(st, Some(f.code));
-                }
-            };
-            let staged = dispatched
-                && std::fs::read_to_string(&mode_file).is_ok_and(|m| m.trim() == "staged");
-            if dispatched {
-                let _ = std::fs::remove_file(&mode_file);
-                if !staged {
-                    log(
-                        "WARN",
-                        "build",
-                        &target,
-                        &format!("{s}: {}", p.plain_rebuild_reason(l)),
-                    );
-                }
-            }
-            let mut lr = LineResult {
-                easyconfig: l.easyconfig.clone(),
-                unit: u.name.clone(),
-                phase: "build".into(),
-                status: "success".into(),
-                exit_code: Some(ex.code),
-                translated_from: None,
-                log: ex.log.display().to_string(),
-                note: staged.then(|| "ran through eb-staged-rebuild".into()),
-                duration_seconds: Some(seconds(ex.elapsed)),
-                outputs: Vec::new(),
-            };
-            if ex.code != 0 {
-                let outcome = if staged {
-                    map_staged(ex.code)
-                } else {
-                    StagedOutcome::Failed
+                let cmd = match p.build_cmd(u.role, l, s) {
+                    Ok(c) => c,
+                    Err(f) => {
+                        st.res.message = Some(f.msg);
+                        return finish(st, Some(f.code));
+                    }
                 };
-                let mut detail = None;
-                match outcome {
-                    StagedOutcome::Refused => {
-                        lr.status = "refused".into();
-                        lr.translated_from = Some(ex.code);
-                        lr.exit_code = Some(exit::REFUSED);
-                        detail = lock_refusal(p, &cmd, &env, &ex.log);
-                        lr.note = Some(match &detail {
-                            Some(d) => {
-                                format!("eb-staged-rebuild exit 2: {d}; translated to refused (78)")
-                            }
-                            None => {
-                                "eb-staged-rebuild exit 2 is a refusal; translated to refused (78)"
-                                    .into()
-                            }
-                        });
-                        st.refused = true;
-                    }
-                    StagedOutcome::Pending => {
-                        lr.status = "pending".into();
-                        lr.note = Some(
-                            "eb-staged-rebuild exit 75: a required ledger event is pending".into(),
-                        );
-                        st.pending = true;
-                    }
-                    _ => {
-                        lr.status = "failed".into();
-                        st.failed = true;
-                    }
+                if let Some(w) = p.in_place_reason(l) {
+                    log("WARN", "build", &target, &format!("{s}: {w}"));
                 }
-                let detail = detail.map(|d| format!(": {d}")).unwrap_or_default();
-                log(
-                    "ERROR",
-                    "build",
-                    &target,
-                    &format!("{s}: {} (exit {}){detail}", lr.status, ex.code),
-                );
-                if interrupted().is_none() && keep_failed && lr.status == "failed" {
-                    if let Ok(kc) = p.keep_failed_cmd(s, &ex.code.to_string()) {
-                        let kx = st.exec(
-                            "logs",
-                            &kc,
-                            &env,
-                            &unset_env,
-                            &log_dir.join(format!("{s}.keep-logs.log")),
-                        );
-                        match kx {
-                            Ok(k) if k.code == 0 => {}
-                            Ok(k) => log(
-                                "WARN",
-                                "logs",
-                                &target,
-                                &format!("{s}: eb-keep-logs failed exited {}", k.code),
-                            ),
-                            Err(f) => log("WARN", "logs", &target, &f.msg),
+                log("INFO", "build", &target, &format!("{s}: start"));
+                let ex =
+                    match st.exec("build", &cmd, &env, &unset_env, Path::new(&p.log_stdout(s))) {
+                        Ok(e) => e,
+                        Err(f) => {
+                            st.res.message = Some(f.msg);
+                            return finish(st, Some(f.code));
                         }
-                    }
+                    };
+                finalize_built_line(
+                    &mut st,
+                    &LineFinalize {
+                        p,
+                        unit_name: &u.name,
+                        line: l,
+                        stem: s,
+                        cmd: &cmd,
+                        env: &env,
+                        unset_env: &unset_env,
+                        log_dir: &log_dir,
+                        target: &target,
+                        keep_failed,
+                        dispatched,
+                        mode_file: &mode_file,
+                        code: ex.code,
+                        elapsed: ex.elapsed,
+                        log_path: ex.log,
+                        override_note: None,
+                    },
+                );
+                handled.insert(li);
+            } else {
+                let batch_dir = p.batch_dir(&u.name, batch.index);
+                let _ = std::fs::remove_dir_all(&batch_dir);
+                if let Err(e) = std::fs::create_dir_all(&batch_dir) {
+                    st.res.message = Some(format!("cannot create {}: {e}", batch_dir.display()));
+                    return finish(st, Some(exit::FAILED));
                 }
-            } else if let Some(missing) = p.missing_module(l) {
-                // The exit code alone does not show that the line installed
-                // anything: an option of the line can stop `eb` early.
-                lr.status = "failed".into();
+                let mut dispatched_flags = Vec::with_capacity(indices.len());
+                for &li in &indices {
+                    let l = &u.lines[li];
+                    let s = &ss[li];
+                    let dispatched = p.is_staged(l);
+                    if dispatched {
+                        let _ = std::fs::remove_file(p.rebuild_mode_file(s));
+                    }
+                    if let Some(w) = p.in_place_reason(l) {
+                        log("WARN", "build", &target, &format!("{s}: {w}"));
+                    }
+                    dispatched_flags.push(dispatched);
+                }
+                let spec = match p.build_batch_spec(&u.name, batch, &u.lines, ss) {
+                    Ok(s) => s,
+                    Err(f) => {
+                        st.res.message = Some(f.msg);
+                        return finish(st, Some(f.code));
+                    }
+                };
+                let spec_path = p.batch_spec_path(&u.name, batch.index);
+                let report_path = p.batch_report_path(&u.name, batch.index);
+                let mut spec_bytes = match serde_json::to_vec_pretty(&spec) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        st.res.message = Some(format!("serialize batch spec: {e}"));
+                        return finish(st, Some(exit::FAILED));
+                    }
+                };
+                spec_bytes.push(b'\n');
+                if let Err(e) = crate::util::write_atomic(&spec_path, &spec_bytes) {
+                    st.res.message = Some(format!("cannot write {}: {e}", spec_path.display()));
+                    return finish(st, Some(exit::FAILED));
+                }
+                let runner_bin = std::env::current_exe()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|_| "eb-pipeline".into());
+                let cmd =
+                    match p.build_batch_cmd(u.role, &u.name, batch, &u.lines, ss, &runner_bin) {
+                        Ok(c) => c,
+                        Err(f) => {
+                            st.res.message = Some(f.msg);
+                            return finish(st, Some(f.code));
+                        }
+                    };
+                let concurrency = p.batch_concurrency(batch);
                 log(
-                    "ERROR",
+                    "INFO",
                     "build",
                     &target,
-                    &format!("{s}: failed: {missing}"),
+                    &format!(
+                        "batch {}#{}: start ({} lines, {} wave(s), concurrency={concurrency})",
+                        u.name,
+                        batch.index,
+                        indices.len(),
+                        batch.waves.len()
+                    ),
                 );
-                lr.note = Some(missing);
-                st.failed = true;
-            } else {
-                if site.resume_on().is_some() {
-                    lr.outputs = p.declared_outputs(l);
+                let batch_log = PathBuf::from(p.batch_log_stdout(&u.name, batch.index));
+                let ex = match st.exec("build", &cmd, &env, &unset_env, &batch_log) {
+                    Ok(e) => e,
+                    Err(f) => {
+                        st.res.message = Some(f.msg);
+                        return finish(st, Some(f.code));
+                    }
+                };
+                let report_by_stem: BTreeMap<String, crate::batch::BatchItemReport> =
+                    crate::util::read_text_file(&report_path)
+                        .ok()
+                        .and_then(|s| serde_json::from_str::<crate::batch::BatchReport>(&s).ok())
+                        .map(|r| r.items.into_iter().map(|i| (i.stem.clone(), i)).collect())
+                        .unwrap_or_default();
+                for (&li, &dispatched) in indices.iter().zip(&dispatched_flags) {
+                    let l = &u.lines[li];
+                    let s = &ss[li];
+                    let mode_file = p.rebuild_mode_file(s);
+                    let src_log = batch_dir.join(format!("{s}.stdout.log"));
+                    let dst_log = PathBuf::from(p.log_stdout(s));
+                    let moved_log = move_or_copy_log(&src_log, &dst_log);
+                    if let Some(rep) = report_by_stem.get(s) {
+                        finalize_built_line(
+                            &mut st,
+                            &LineFinalize {
+                                p,
+                                unit_name: &u.name,
+                                line: l,
+                                stem: s,
+                                cmd: &cmd,
+                                env: &env,
+                                unset_env: &unset_env,
+                                log_dir: &log_dir,
+                                target: &target,
+                                keep_failed,
+                                dispatched,
+                                mode_file: &mode_file,
+                                code: rep.exit_code,
+                                elapsed: Duration::from_millis(rep.duration_ms),
+                                log_path: if moved_log {
+                                    dst_log
+                                } else {
+                                    ex.log.clone()
+                                },
+                                override_note: None,
+                            },
+                        );
+                    } else if interrupted().is_some() {
+                        if dispatched {
+                            let _ = std::fs::remove_file(&mode_file);
+                        }
+                        st.res.lines.push(LineResult {
+                            easyconfig: l.easyconfig.clone(),
+                            unit: u.name.clone(),
+                            phase: "build".into(),
+                            status: "skipped".into(),
+                            exit_code: None,
+                            translated_from: None,
+                            log: p.log_stdout(s),
+                            note: Some("interrupted before this line started".into()),
+                            duration_seconds: None,
+                            outputs: Vec::new(),
+                        });
+                    } else {
+                        let fail_code = if ex.code != 0 { ex.code } else { exit::FAILED };
+                        finalize_built_line(
+                            &mut st,
+                            &LineFinalize {
+                                p,
+                                unit_name: &u.name,
+                                line: l,
+                                stem: s,
+                                cmd: &cmd,
+                                env: &env,
+                                unset_env: &unset_env,
+                                log_dir: &log_dir,
+                                target: &target,
+                                keep_failed,
+                                dispatched,
+                                mode_file: &mode_file,
+                                code: fail_code,
+                                elapsed: ex.elapsed,
+                                log_path: if moved_log {
+                                    dst_log
+                                } else {
+                                    ex.log.clone()
+                                },
+                                override_note: Some(format!(
+                                    "grouped allocation exited {} before this line completed",
+                                    ex.code
+                                )),
+                            },
+                        );
+                    }
+                    handled.insert(li);
                 }
-                log("INFO", "build", &target, &format!("{s}: ok"));
+                let _ = std::fs::remove_dir_all(&batch_dir);
             }
-            if interrupted().is_none() {
-                apply_licence(
-                    &mut st, p, l, s, &mut lr, &env, &unset_env, &log_dir, &target,
-                );
-            }
-            st.res.lines.push(lr);
             if interrupted().is_some() {
-                note_skipped(&mut st, &units, &unit_stems, &fetch_failed, ui, li + 1, p);
+                note_skipped_unit_and_after(
+                    &mut st,
+                    &units,
+                    &unit_stems,
+                    &fetch_failed,
+                    ui,
+                    &handled,
+                    p,
+                );
                 break;
             }
         }
@@ -2490,6 +2590,201 @@ fn fail_licence(st: &mut State, lr: &mut LineResult, target: &str, s: &str, why:
         Some(n) => format!("{n}; {why}"),
         None => why.to_string(),
     });
+}
+
+/// Context for finalizing one built line (single-line or grouped batch).
+struct LineFinalize<'a> {
+    p: &'a Planner<'a>,
+    unit_name: &'a str,
+    line: &'a ListLine,
+    stem: &'a str,
+    cmd: &'a Cmd,
+    env: &'a BTreeMap<String, String>,
+    unset_env: &'a BTreeSet<String>,
+    log_dir: &'a Path,
+    target: &'a str,
+    keep_failed: bool,
+    dispatched: bool,
+    mode_file: &'a Path,
+    code: i32,
+    elapsed: Duration,
+    log_path: PathBuf,
+    override_note: Option<String>,
+}
+
+fn finalize_built_line(st: &mut State, ctx: &LineFinalize<'_>) {
+    let p = ctx.p;
+    let l = ctx.line;
+    let s = ctx.stem;
+    let staged = ctx.dispatched
+        && std::fs::read_to_string(ctx.mode_file).is_ok_and(|m| m.trim() == "staged");
+    if ctx.dispatched {
+        let _ = std::fs::remove_file(ctx.mode_file);
+        if !staged {
+            log(
+                "WARN",
+                "build",
+                ctx.target,
+                &format!("{s}: {}", p.plain_rebuild_reason(l)),
+            );
+        }
+    }
+    let mut lr = LineResult {
+        easyconfig: l.easyconfig.clone(),
+        unit: ctx.unit_name.to_string(),
+        phase: "build".into(),
+        status: "success".into(),
+        exit_code: Some(ctx.code),
+        translated_from: None,
+        log: ctx.log_path.display().to_string(),
+        note: ctx
+            .override_note
+            .clone()
+            .or_else(|| staged.then(|| "ran through eb-staged-rebuild".into())),
+        duration_seconds: Some(seconds(ctx.elapsed)),
+        outputs: Vec::new(),
+    };
+    if ctx.code != 0 {
+        let outcome = if staged {
+            map_staged(ctx.code)
+        } else {
+            StagedOutcome::Failed
+        };
+        let mut detail = None;
+        match outcome {
+            StagedOutcome::Refused => {
+                lr.status = "refused".into();
+                lr.translated_from = Some(ctx.code);
+                lr.exit_code = Some(exit::REFUSED);
+                detail = lock_refusal(p, ctx.cmd, ctx.env, &ctx.log_path);
+                lr.note = Some(match &detail {
+                    Some(d) => {
+                        format!("eb-staged-rebuild exit 2: {d}; translated to refused (78)")
+                    }
+                    None => {
+                        "eb-staged-rebuild exit 2 is a refusal; translated to refused (78)".into()
+                    }
+                });
+                st.refused = true;
+            }
+            StagedOutcome::Pending => {
+                lr.status = "pending".into();
+                lr.note =
+                    Some("eb-staged-rebuild exit 75: a required ledger event is pending".into());
+                st.pending = true;
+            }
+            _ => {
+                lr.status = "failed".into();
+                st.failed = true;
+            }
+        }
+        let detail = detail.map(|d| format!(": {d}")).unwrap_or_default();
+        log(
+            "ERROR",
+            "build",
+            ctx.target,
+            &format!("{s}: {} (exit {}){detail}", lr.status, ctx.code),
+        );
+        if interrupted().is_none() && ctx.keep_failed && lr.status == "failed" {
+            if let Ok(kc) = p.keep_failed_cmd(s, &ctx.code.to_string()) {
+                let kx = st.exec(
+                    "logs",
+                    &kc,
+                    ctx.env,
+                    ctx.unset_env,
+                    &ctx.log_dir.join(format!("{s}.keep-logs.log")),
+                );
+                match kx {
+                    Ok(k) if k.code == 0 => {}
+                    Ok(k) => log(
+                        "WARN",
+                        "logs",
+                        ctx.target,
+                        &format!("{s}: eb-keep-logs failed exited {}", k.code),
+                    ),
+                    Err(f) => log("WARN", "logs", ctx.target, &f.msg),
+                }
+            }
+        }
+    } else if let Some(missing) = p.missing_module(l) {
+        // The exit code alone does not show that the line installed
+        // anything: an option of the line can stop `eb` early.
+        lr.status = "failed".into();
+        log(
+            "ERROR",
+            "build",
+            ctx.target,
+            &format!("{s}: failed: {missing}"),
+        );
+        lr.note = Some(missing);
+        st.failed = true;
+    } else {
+        if p.scope.site.resume_on().is_some() {
+            lr.outputs = p.declared_outputs(l);
+        }
+        log("INFO", "build", ctx.target, &format!("{s}: ok"));
+    }
+    if interrupted().is_none() {
+        apply_licence(
+            st,
+            p,
+            l,
+            s,
+            &mut lr,
+            ctx.env,
+            ctx.unset_env,
+            ctx.log_dir,
+            ctx.target,
+        );
+    }
+    st.res.lines.push(lr);
+}
+
+fn move_or_copy_log(src: &Path, dst: &Path) -> bool {
+    if !src.exists() {
+        return false;
+    }
+    if std::fs::rename(src, dst).is_ok() {
+        return true;
+    }
+    if std::fs::copy(src, dst).is_ok() {
+        let _ = std::fs::remove_file(src);
+        return true;
+    }
+    false
+}
+
+/// Record remaining unhandled lines in `from_unit` (respecting wave ordering)
+/// plus all lines in later units as skipped.
+fn note_skipped_unit_and_after(
+    st: &mut State,
+    units: &[Unit],
+    stems: &[Vec<String>],
+    fetch_failed: &[String],
+    from_unit: usize,
+    handled: &BTreeSet<usize>,
+    p: &Planner,
+) {
+    if let Some((u, ss)) = units.get(from_unit).zip(stems.get(from_unit)) {
+        for (li, (l, s)) in u.lines.iter().zip(ss).enumerate() {
+            if handled.contains(&li) || fetch_failed.iter().any(|f| f == s) {
+                continue;
+            }
+            st.res.lines.push(LineResult {
+                easyconfig: l.easyconfig.clone(),
+                unit: u.name.clone(),
+                phase: "build".into(),
+                status: "skipped".into(),
+                exit_code: None,
+                translated_from: None,
+                log: p.log_stdout(s),
+                note: Some("interrupted before this line started".into()),
+                duration_seconds: None,
+                outputs: Vec::new(),
+            });
+        }
+    }
+    note_skipped(st, units, stems, fetch_failed, from_unit + 1, 0, p);
 }
 
 /// Lines from `(from_unit, from_line)` onward that have not started, recorded

@@ -349,6 +349,16 @@ enum Cmd {
         #[arg(long)]
         out_dir: PathBuf,
     },
+    /// Execute a grouped prelude batch spec inside a single scheduler allocation.
+    #[command(hide = true)]
+    RunBatch {
+        /// JSON batch specification written by `eb-pipeline run`.
+        #[arg(long)]
+        spec: PathBuf,
+        /// Destination path for the atomic JSON batch report.
+        #[arg(long)]
+        report: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -2160,6 +2170,7 @@ fn main() {
         Cmd::Closure { command } => cmd_closure(command),
         Cmd::Completions { shell, out_dir } => cmd_completions(*shell, out_dir),
         Cmd::Man { out_dir } => cmd_man(out_dir),
+        Cmd::RunBatch { spec, report } => eb_pipeline::batch::execute(spec, report),
     };
     let code = match r {
         Ok(c) => c,

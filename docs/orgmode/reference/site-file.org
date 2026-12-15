@@ -106,6 +106,7 @@ So every job that a run or =watch= starts needs the directory, whatever its phas
 | =sbom=           | table          | none     | After a clean build, storing the CycloneDX document of a lock beside the summary. |
 | =watch=          | table          | none     | Recording what each install was built against in EESSI.                         |
 | =closure=        | table          | none     | Signed relocatable closure publication and verification, for =closure publish= and =closure verify=. |
+| =inventory=      | table          | none     | Signed per-shard module inventory emission after a clean build, for =eb-stack where=. |
 
 ** =[site]=
 
@@ -127,10 +128,11 @@ So every job that a run or =watch= starts needs the directory, whatever its phas
 | =eb_keep_logs=      | table | =bin= =eb-keep-logs=      | eb-keep-logs, which runs =failed= and =rotate=.                              |
 | =eb_staged_rebuild= | table | =bin= =eb-staged-rebuild= | eb-staged-rebuild, which runs =run= for a line that rebuilds a live install. |
 | =eb_local=          | table | =bin= =eb-local=          | eb-local, which runs =closure export= and =closure verify= for =closure publish= and =closure verify=. |
+| =eb_where=          | table | =bin= =eb-where=          | eb-where, which runs =emit= after a clean build when =[inventory]= is enabled. |
 
 *** =[site.tools.TOOL]=
 
-=TOOL= is =eb_stack=, =eb_keep_logs=, =eb_staged_rebuild= or =eb_local=.
+=TOOL= is =eb_stack=, =eb_keep_logs=, =eb_staged_rebuild=, =eb_local= or =eb_where=.
 
 | Key           | Type   | Default                                  | Meaning                                                                                                                                                                                                                                                      |
 |---------------+--------+------------------------------------------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -380,6 +382,9 @@ A record that another writer has replaced since, such as a =forecast= or =waitin
 | =easyconfigs_from_env=             | array of string | =[]=    | Unique variable names whose values, separated by =:=, =run= adds to =easyconfigs=, as =installed_modules_dirs_from_env= adds to its key. Later trees take precedence in =stack shard=, so a site that reads EasyBuild's robot paths gives them in reverse. |
 | =easyconfigs_repo=                 | string          | none    | An absolute path to an easybuild-easyconfigs repository holding the commits of =--from-commit= lines: =stack shard --easyconfigs-repo= with =--materialize=. Needs =build_robot_paths_from_env=. |
 | =build_robot_paths_from_env=       | array of string | =[]=    | Unique variable names whose values, separated by =:=, are EasyBuild's robot paths on the build host, in EasyBuild's order: =stack shard --build-robot-path=, once each. Only with =easyconfigs_repo=. |
+| =prelude_batching=                 | string          | =waves= | How =cpu-prerequisites= and =prelude= lines share scheduler allocations: =waves= (default) groups each independent dependency wave from =plan.json= into one allocation; =unit= runs all waves of a prelude unit inside one allocation with wave barriers; =line= keeps one allocation per line. |
+| =prelude_max_batch=                | integer         | =0=     | Maximum lines per grouped =cpu-prerequisites= or =prelude= allocation; =0= places no cap beyond the wave or unit boundary. |
+| =prelude_concurrency=              | integer         | =1=     | Independent lines from the same dependency wave to build concurrently inside one grouped prelude allocation; values above =1= divide =EASYBUILD_PARALLEL= and isolate =EASYBUILD_BUILDPATH= per line (clamped to =1= when =plan.json= omits =waves=). |
 
 =stack shard= runs inside the module wrapper, so what the modules of =[modules] init= set reaches it, such as the =EASYBUILD_FILTER_DEPS= of EESSI-extend.
 It writes its plan to =SHARD_DIR/RUN_ID/plan.json=, and =plan --shard-plan DIR= reads such a plan.
@@ -712,6 +717,19 @@ With the table and =enabled = true=, =eb-pipeline closure publish= exports a rel
 | =ledger_pubkey=   | string  | none      | Absolute path to the Ed25519 public key (PEM or 64 hex) passed to =eb-stack ledger prove --public-key= and =eb-local closure verify --ledger-pubkey=. |
 | =stack=           | string  | none      | Stack label recorded in the =eb-stack= ledger entry; defaults to =site.stack_generation= or =site.name=.                                     |
 | =actor=           | string  | none      | Actor label recorded in the =eb-stack= ledger entry; defaults to =site.name=.                                                                |
+
+** =[inventory]=
+
+With the table and =enabled = true=, after a clean build =eb-pipeline= runs =eb-where emit= to write a signed per-shard module inventory under =<out_dir>/shards/<target>/<shard>.json= so login nodes can answer =eb-stack where= across architectures without walking remote trees.
+
+| Key           | Type    | Default | Meaning                                                                                                                                   |
+|---------------+---------+---------+-------------------------------------------------------------------------------------------------------------------------------------------|
+| =enabled=     | boolean | =false= | =true= runs =eb-where emit= after a clean build.                                                                                          |
+| =out_dir=     | string  | none    | Shared world-readable =noarch= directory where =<out_dir>/shards/<target>/<shard>.json= is written. Required when enabled.                |
+| =modules_dir= | string  | none    | Lmod =modules/all= directory to scan; defaults to =<filesystems.install_root>/modules/all=.                                               |
+| =key=         | string  | none    | Optional Ed25519 private signing key (PKCS#8 PEM or 64-hex seed). Must not reside inside =out_dir=.                                       |
+| =scope=       | string  | none    | Optional scope override (=arch= or =noarch=; defaults to =noarch= when target is =noarch= else =arch=).                                   |
+| =shard=       | string  | none    | Shard identifier written under =<out_dir>/shards/<target>/<shard>.json=; defaults to the run's build id or =full=.                        |
 
 ** See also
 

@@ -3022,3 +3022,207 @@ fn the_rebuild_dispatch_hands_eb_staged_rebuild_the_physical_roots() {
         )
     );
 }
+
+#[test]
+fn read_units_parses_and_validates_prelude_waves() {
+    let d = tempfile::tempdir().unwrap();
+    let sp = d.path().join("sp");
+    std::fs::create_dir(&sp).unwrap();
+    std::fs::write(
+        sp.join("cpu-prerequisites.list"),
+        "Alpha-1.0.eb\nBeta-1.0.eb\nGamma-1.0.eb\nDelta-1.0.eb\n",
+    )
+    .unwrap();
+    std::fs::write(sp.join("shard-01.list"), "App-1.0.eb\n").unwrap();
+    std::fs::write(
+        sp.join("plan.json"),
+        r#"{
+            "cpu_prerequisites": {
+                "file": "cpu-prerequisites.list",
+                "inode_footprint": 40,
+                "waves": [
+                    {"index": 0, "line_indices": [0, 2], "modules": ["Alpha/1.0", "Gamma/1.0"], "weight": 2},
+                    {"index": 1, "line_indices": [1, 3], "modules": ["Beta/1.0", "Delta/1.0"], "weight": 2}
+                ]
+            },
+            "prelude": {"file": null},
+            "shards": [{"name": "shard-01", "file": "shard-01.list", "inode_footprint": 10}]
+        }"#,
+    )
+    .unwrap();
+    let units = eb_pipeline::plan::read_units(&sp).unwrap();
+    assert_eq!(units.len(), 2);
+    assert_eq!(units[0].name, "cpu-prerequisites");
+    assert_eq!(units[0].waves, vec![vec![0, 2], vec![1, 3]]);
+    assert!(units[1].waves.is_empty());
+
+    // Malformed waves (duplicate index / incomplete coverage) must be rejected.
+    std::fs::write(
+        sp.join("plan.json"),
+        r#"{
+            "cpu_prerequisites": {
+                "file": "cpu-prerequisites.list",
+                "waves": [{"index": 0, "line_indices": [0, 0]}]
+            },
+            "shards": []
+        }"#,
+    )
+    .unwrap();
+    let err = eb_pipeline::plan::read_units(&sp).unwrap_err();
+    assert!(err.msg.contains("duplicate line index"), "{}", err.msg);
+
+    std::fs::write(
+        sp.join("plan.json"),
+        r#"{
+            "cpu_prerequisites": {
+                "file": "cpu-prerequisites.list",
+                "waves": [{"index": 0, "line_indices": [0, 1]}]
+            },
+            "shards": []
+        }"#,
+    )
+    .unwrap();
+    let err = eb_pipeline::plan::read_units(&sp).unwrap_err();
+    assert!(err.msg.contains("covers 2 of 4"), "{}", err.msg);
+}
+
+#[test]
+fn plan_groups_prelude_waves_according_to_prelude_batching_mode() {
+    let d = tempfile::tempdir().unwrap();
+    let sp = d.path().join("sp");
+    std::fs::create_dir(&sp).unwrap();
+    std::fs::write(
+        sp.join("cpu-prerequisites.list"),
+        "Alpha-1.0.eb\nBeta-1.0.eb\nGamma-1.0.eb\nDelta-1.0.eb\n",
+    )
+    .unwrap();
+    std::fs::write(sp.join("shard-01.list"), "App1-1.0.eb\nApp2-1.0.eb\n").unwrap();
+    std::fs::write(
+        sp.join("plan.json"),
+        r#"{
+            "cpu_prerequisites": {
+                "file": "cpu-prerequisites.list",
+                "waves": [
+                    {"index": 0, "line_indices": [0, 1, 2], "modules": ["Alpha/1.0", "Beta/1.0", "Gamma/1.0"]},
+                    {"index": 1, "line_indices": [3], "modules": ["Delta/1.0"]}
+                ]
+            },
+            "shards": [{"name": "shard-01", "file": "shard-01.list"}]
+        }"#,
+    )
+    .unwrap();
+    let l = d.path().join("l.txt");
+    std::fs::write(&l, "App1-1.0.eb\nApp2-1.0.eb\n").unwrap();
+
+    let run_plan = |extra_shards: &str| -> Vec<serde_json::Value> {
+        let mut toml = cpu_shard_site("");
+        if !extra_shards.is_empty() {
+            toml = toml.replace("[shards]", &format!("[shards]\n{extra_shards}"));
+        }
+        let s = d.path().join("site.toml");
+        std::fs::write(&s, toml).unwrap();
+        let o = bin()
+            .args(["plan", "--site"])
+            .arg(&s)
+            .arg("--list")
+            .arg(&l)
+            .args([
+                "--target",
+                "other",
+                "--build-type",
+                "production",
+                "--shard-plan",
+            ])
+            .arg(&sp)
+            .output()
+            .unwrap();
+        assert_eq!(
+            o.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        phase(&v, "build")["commands"].as_array().unwrap().clone()
+    };
+
+    // Default ("waves"): Wave 0 (3 independent lines) -> 1 grouped batch cmd;
+    // Wave 1 (1 line) -> 1 single-line build cmd; shard-01 -> 2 single-line cmds.
+    let waves_cmds = run_plan("");
+    let names: Vec<&str> = waves_cmds
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            "build-batch:cpu-prerequisites:0",
+            "build:Delta-1.0",
+            "build:App1-1.0",
+            "build:App2-1.0",
+        ]
+    );
+
+    // "unit": All 4 lines of cpu-prerequisites in ONE allocation with --barrier!
+    let unit_cmds = run_plan("prelude_batching = \"unit\"\nprelude_concurrency = 2");
+    let unit_names: Vec<&str> = unit_cmds
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        unit_names,
+        vec![
+            "build-batch:cpu-prerequisites:0",
+            "build:App1-1.0",
+            "build:App2-1.0",
+        ]
+    );
+    let batch_argv = argv_of(&unit_cmds[0]);
+    assert!(
+        batch_argv.contains(&"run-batch".to_string()) && batch_argv.contains(&"--spec".to_string()),
+        "unit mode must invoke typed run-batch subcommand: {batch_argv:?}"
+    );
+    assert!(
+        unit_cmds[0]["note"]
+            .as_str()
+            .unwrap()
+            .contains("2 wave(s) (concurrency 2)"),
+        "{}",
+        unit_cmds[0]["note"]
+    );
+
+    // "waves" with prelude_max_batch = 2 splits the 3-line Wave 0 into [2, 1].
+    let capped_cmds = run_plan("prelude_batching = \"waves\"\nprelude_max_batch = 2");
+    let capped_names: Vec<&str> = capped_cmds
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        capped_names,
+        vec![
+            "build-batch:cpu-prerequisites:0",
+            "build:Gamma-1.0",
+            "build:Delta-1.0",
+            "build:App1-1.0",
+            "build:App2-1.0",
+        ]
+    );
+
+    // "line": Legacy one allocation per line.
+    let line_cmds = run_plan("prelude_batching = \"line\"");
+    let line_names: Vec<&str> = line_cmds
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        line_names,
+        vec![
+            "build:Alpha-1.0",
+            "build:Beta-1.0",
+            "build:Gamma-1.0",
+            "build:Delta-1.0",
+            "build:App1-1.0",
+            "build:App2-1.0",
+        ]
+    );
+}

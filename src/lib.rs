@@ -2,6 +2,7 @@
 
 pub mod attest;
 pub mod audit;
+pub mod batch;
 pub mod classify;
 pub mod closure;
 pub mod easystack;

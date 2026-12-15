@@ -3840,3 +3840,283 @@ fn a_required_module_that_an_exit_0_left_missing_fails_the_line() {
     assert_eq!(o.code, 0, "{}", o.stderr);
     assert_eq!(o.result.unwrap()["lines"][0]["status"], "success");
 }
+
+#[test]
+fn grouped_cpu_prerequisites_waves_share_one_slurm_allocation() {
+    let env = setup("");
+    let srun_stub = env.stubs.join("srun");
+    write_exec(
+        &srun_stub,
+        r#"#!/bin/sh
+D="${STUB_DIR:?}"
+echo "$*" >> "$D/srun.calls"
+# Skip srun options (--job-name=..., -p ..., etc.) until the wrapped command.
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --*=*) shift ;;
+    -*) shift; [ $# -gt 0 ] && shift ;;
+    *) break ;;
+  esac
+done
+exec "$@"
+"#,
+    );
+    let root = env.dir.path();
+    let sp = root.join("shard-plan");
+    std::fs::create_dir(&sp).unwrap();
+    std::fs::write(
+        sp.join("cpu-prerequisites.list"),
+        "Alpha-1.0-foss-2025a.eb\nBeta-1.0-foss-2025a.eb\nGamma-1.0-foss-2025a.eb\nDelta-1.0-foss-2025a.eb\n",
+    )
+    .unwrap();
+    std::fs::write(sp.join("shard-01.list"), "App-1.0-foss-2025a.eb\n").unwrap();
+    std::fs::write(
+        sp.join("plan.json"),
+        r#"{
+            "cpu_prerequisites": {
+                "file": "cpu-prerequisites.list",
+                "inode_footprint": 40,
+                "waves": [
+                    {"index": 0, "line_indices": [0, 1, 2], "modules": ["Alpha/1.0-foss-2025a", "Beta/1.0-foss-2025a", "Gamma/1.0-foss-2025a"]},
+                    {"index": 1, "line_indices": [3], "modules": ["Delta/1.0-foss-2025a"]}
+                ]
+            },
+            "prelude": {"file": null},
+            "shards": [{"name": "shard-01", "file": "shard-01.list", "inode_footprint": 10}]
+        }"#,
+    )
+    .unwrap();
+
+    let base_toml = std::fs::read_to_string(&env.site).unwrap();
+    let path_env = format!(
+        "{}:{}",
+        env.stubs.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let write_slurm_site = |batching: &str, concurrency: u32| {
+        let mut toml = base_toml.replace(
+            "kind = \"local\"",
+            &format!("kind = \"slurm\"\nlaunch = \"{}\"", srun_stub.display()),
+        );
+        toml.push_str(&format!(
+            "\n[shards]\ncount = 2\neasyconfigs = [\"{}/ec\"]\nlift_cpu_prerequisites = true\nprelude_batching = \"{batching}\"\nprelude_concurrency = {concurrency}\n",
+            root.display()
+        ));
+        std::fs::write(&env.site, toml).unwrap();
+    };
+
+    // 1) Default "waves" mode: 3 independent lines in Wave 0 share 1 srun allocation,
+    //    Wave 1 (1 line) takes 1 srun allocation, shard-01 (1 line) takes 1 srun allocation.
+    //    Total build srun allocations = 3 instead of 5!
+    write_slurm_site("waves", 1);
+    let list = root.join("list.txt");
+    std::fs::write(&list, "App-1.0-foss-2025a.eb\n").unwrap();
+    let res_path = root.join("result-waves.json");
+    let out = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+        .args([
+            "run",
+            "--site",
+            env.site.to_str().unwrap(),
+            "--list",
+            list.to_str().unwrap(),
+            "--target",
+            "cpu",
+            "--build-type",
+            "production",
+            "--run-id",
+            "rwaves",
+            "--log-stamp",
+            "20260101_000001",
+            "--shard-plan",
+            sp.to_str().unwrap(),
+            "--result",
+            res_path.to_str().unwrap(),
+        ])
+        .env("STUB_DIR", root)
+        .env("PATH", &path_env)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let srun_calls = calls(&env, "srun.calls");
+    let build_sruns: Vec<&String> = srun_calls
+        .iter()
+        .filter(|c| c.contains("-build"))
+        .collect();
+    assert_eq!(
+        build_sruns.len(),
+        3,
+        "expected 3 srun allocations (Wave 0 batch + Wave 1 + shard-01), got {}: {build_sruns:?}",
+        build_sruns.len()
+    );
+    let res: Value = serde_json::from_slice(&std::fs::read(&res_path).unwrap()).unwrap();
+    let lines = res["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 5);
+    for l in lines {
+        assert_eq!(l["status"], "success", "{l}");
+        let log_file = Path::new(l["log"].as_str().unwrap());
+        assert!(log_file.is_file(), "missing per-line log {}", log_file.display());
+    }
+
+    // 2) "unit" mode with prelude_concurrency = 2: ALL 4 cpu-prerequisites lines across
+    //    BOTH waves share ONE single srun allocation, with Wave 0 finishing before Wave 1!
+    let _ = std::fs::remove_file(root.join("srun.calls"));
+    let _ = std::fs::remove_file(root.join("eb.calls"));
+    write_slurm_site("unit", 2);
+    let res_unit = root.join("result-unit.json");
+    let out = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+        .args([
+            "run",
+            "--site",
+            env.site.to_str().unwrap(),
+            "--list",
+            list.to_str().unwrap(),
+            "--target",
+            "cpu",
+            "--build-type",
+            "production",
+            "--run-id",
+            "runit",
+            "--log-stamp",
+            "20260101_000002",
+            "--shard-plan",
+            sp.to_str().unwrap(),
+            "--result",
+            res_unit.to_str().unwrap(),
+        ])
+        .env("STUB_DIR", root)
+        .env("EASYBUILD_PARALLEL", "8")
+        .env("PATH", &path_env)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let srun_calls = calls(&env, "srun.calls");
+    let build_sruns: Vec<&String> = srun_calls
+        .iter()
+        .filter(|c| c.contains("-build"))
+        .collect();
+    assert_eq!(
+        build_sruns.len(),
+        2,
+        "expected 2 srun allocations (1 for entire cpu-prerequisites + 1 for shard-01), got {}: {build_sruns:?}",
+        build_sruns.len()
+    );
+    let eb_order = calls(&env, "eb.calls");
+    let delta_pos = eb_order
+        .iter()
+        .position(|c| c.starts_with("Delta-1.0"))
+        .expect("Delta ran");
+    for wave0 in ["Alpha-1.0", "Beta-1.0", "Gamma-1.0"] {
+        let p = eb_order
+            .iter()
+            .position(|c| c.starts_with(wave0))
+            .unwrap_or_else(|| panic!("{wave0} missing from {eb_order:?}"));
+        assert!(
+            p < delta_pos,
+            "wave barrier violated: {wave0} at {p} vs Delta at {delta_pos}: {eb_order:?}"
+        );
+    }
+
+    // 3) Failure inside a grouped wave records exact per-line failure without
+    //    dropping independent peers, and still triggers keep_failed for the failed line.
+    let _ = std::fs::remove_file(root.join("srun.calls"));
+    let _ = std::fs::remove_file(root.join("eb.calls"));
+    let _ = std::fs::remove_file(root.join("keeplogs.calls"));
+    write_slurm_site("waves", 1);
+    let res_fail = root.join("result-fail.json");
+    let out = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+        .args([
+            "run",
+            "--site",
+            env.site.to_str().unwrap(),
+            "--list",
+            list.to_str().unwrap(),
+            "--target",
+            "cpu",
+            "--build-type",
+            "production",
+            "--run-id",
+            "rfail",
+            "--log-stamp",
+            "20260101_000003",
+            "--shard-plan",
+            sp.to_str().unwrap(),
+            "--result",
+            res_fail.to_str().unwrap(),
+        ])
+        .env("STUB_DIR", root)
+        .env("STUB_EB_FAIL", "Beta-1.0-foss-2025a")
+        .env("PATH", &path_env)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let rf: Value = serde_json::from_slice(&std::fs::read(&res_fail).unwrap()).unwrap();
+    let by_ec = |ec: &str| {
+        rf["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["easyconfig"] == ec)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(by_ec("Alpha-1.0-foss-2025a.eb")["status"], "success");
+    assert_eq!(by_ec("Beta-1.0-foss-2025a.eb")["status"], "failed");
+    assert_eq!(by_ec("Beta-1.0-foss-2025a.eb")["exit_code"], 1);
+    assert_eq!(by_ec("Gamma-1.0-foss-2025a.eb")["status"], "success");
+    let kl = calls(&env, "keeplogs.calls");
+    assert!(
+        kl.iter().any(|c| c.contains("failed 1 Beta-1.0-foss-2025a")),
+        "keep_failed should run for the failed batched line: {kl:?}"
+    );
+
+    // 4) Legacy "line" mode keeps 1 srun allocation per line (5 total).
+    let _ = std::fs::remove_file(root.join("srun.calls"));
+    write_slurm_site("line", 1);
+    let res_line = root.join("result-line.json");
+    let out = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+        .args([
+            "run",
+            "--site",
+            env.site.to_str().unwrap(),
+            "--list",
+            list.to_str().unwrap(),
+            "--target",
+            "cpu",
+            "--build-type",
+            "production",
+            "--run-id",
+            "rline",
+            "--log-stamp",
+            "20260101_000004",
+            "--shard-plan",
+            sp.to_str().unwrap(),
+            "--result",
+            res_line.to_str().unwrap(),
+        ])
+        .env("STUB_DIR", root)
+        .env("PATH", &path_env)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let srun_calls = calls(&env, "srun.calls");
+    let build_sruns: Vec<&String> = srun_calls
+        .iter()
+        .filter(|c| c.contains("-build"))
+        .collect();
+    assert_eq!(build_sruns.len(), 5, "{build_sruns:?}");
+}
