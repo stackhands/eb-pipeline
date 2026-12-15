@@ -3733,6 +3733,69 @@ fn a_clean_build_runs_the_check_command() {
     );
 }
 
+/// `exec cache` with the site's cache command, on target `target`.
+fn exec_cache(env: &Env, target: &str) -> std::process::Output {
+    let path = format!(
+        "{}:{}",
+        env.stubs.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+        .args(["exec", "cache", "--site"])
+        .arg(&env.site)
+        .args(["--target", target, "--build-type", "production"])
+        .args(["--run-id", "r1-reconcile", "--log"])
+        .arg(env.dir.path().join("reconcile.log"))
+        .env("PATH", path)
+        .env("STUB_DIR", env.dir.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn exec_cache_runs_the_cache_command_as_a_run_does() {
+    let env = setup(
+        "[caches]\ncommand = \"CACHEBIN\"\n[[caches.targets]]\ntarget = \"cpu\"\nconfig = \"/opt/c\"\n",
+    );
+    let cache = env.stubs.join("cache");
+    write_exec(
+        &cache,
+        "#!/bin/sh\necho \"$EB_PIPELINE_CACHE_CONFIG $EB_PIPELINE_RUN_ID $EB_PIPELINE_TARGET\" >> \"${STUB_DIR:?}/cache.calls\"\necho cache-output\n",
+    );
+    let text = std::fs::read_to_string(&env.site)
+        .unwrap()
+        .replace("CACHEBIN", &cache.display().to_string());
+    std::fs::write(&env.site, text).unwrap();
+    let o = exec_cache(&env, "cpu");
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(0), "{stderr}");
+    assert_eq!(
+        calls(&env, "cache.calls"),
+        vec!["/opt/c r1-reconcile cpu".to_string()]
+    );
+    let log = std::fs::read_to_string(env.dir.path().join("reconcile.log")).unwrap();
+    assert!(log.contains("cache-output"), "{log}");
+
+    write_exec(&cache, "#!/bin/sh\nexit 4\n");
+    let o = exec_cache(&env, "cpu");
+    assert_eq!(o.status.code(), Some(4));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("cache command exited 4"));
+}
+
+#[test]
+fn exec_cache_without_a_cache_entry_runs_nothing() {
+    let env = setup("");
+    let o = exec_cache(&env, "cpu");
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(!env.dir.path().join("reconcile.log").exists());
+}
+
 #[test]
 fn a_failed_check_fails_the_run_and_skips_caches() {
     let env = with_check(

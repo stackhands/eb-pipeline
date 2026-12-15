@@ -514,6 +514,27 @@ enum ExecCmd {
         #[arg(long)]
         robot_paths_from_eb: bool,
     },
+    /// Run a target's `[caches] command` as `run` runs it after a clean
+    /// build: in the target's cache allocation, with its module wrapper and
+    /// environment. A site with caches off, or a target with no cache
+    /// entry, exits 0.
+    Cache {
+        /// Site file.
+        #[arg(long, env = "EB_PIPELINE_SITE")]
+        site: PathBuf,
+        /// Target name.
+        #[arg(long, env = "EB_PIPELINE_TARGET")]
+        target: String,
+        /// Apply this build type's overrides.
+        #[arg(long)]
+        build_type: Option<String>,
+        /// Run id the command sees as EB_PIPELINE_RUN_ID.
+        #[arg(long)]
+        run_id: String,
+        /// File the command's output goes to.
+        #[arg(long)]
+        log: PathBuf,
+    },
     /// Load the site's modules through Lmod, then run the command.
     Modules {
         /// The command.
@@ -595,10 +616,60 @@ fn cmd_exec(step: &ExecCmd) -> i32 {
             below: below.clone(),
             robot_paths_from_eb: *robot_paths_from_eb,
         }),
+        ExecCmd::Cache {
+            site,
+            target,
+            build_type,
+            run_id,
+            log: out,
+        } => exec_cache(site, target, build_type.as_deref(), run_id, out).unwrap_or_else(|f| {
+            log("ERROR", "caches", target, &f.msg);
+            f.code
+        }),
         ExecCmd::Modules { argv } => exec::modules(argv),
         ExecCmd::EnvDump { file } => exec::env_dump(file),
         ExecCmd::Capture { file, argv } => exec::capture(file, argv),
     }
+}
+
+/// `exec cache`: the target's cache command, as `run` starts it.
+fn exec_cache(
+    site_path: &Path,
+    target: &str,
+    build_type: Option<&str>,
+    run_id: &str,
+    out: &Path,
+) -> Result<i32, Fail> {
+    validate_option_values(&[("--build-type", build_type), ("--run-id", Some(run_id))])?;
+    let s = load_valid(site_path, None, build_type)?;
+    let t = s.target(target)?;
+    let scope = Scope {
+        site: &s,
+        site_file: site_file(site_path),
+        target: t,
+        build_type,
+        run_id: run_id.to_string(),
+        log_stamp: timestamp_id(),
+    };
+    let p = Planner::new(scope, String::new());
+    let Some(cmd) = p.cache_cmd()? else {
+        log("INFO", "caches", target, "no cache command for this target");
+        return Ok(exit::OK);
+    };
+    log("INFO", "caches", target, "start");
+    let code =
+        eb_pipeline::run::exec_logged(&cmd, &p.scope.env(), &p.scope.eessi_unset_env(), out)?;
+    if code == 0 {
+        log("INFO", "caches", target, "ok");
+    } else {
+        log(
+            "ERROR",
+            "caches",
+            target,
+            &format!("cache command exited {code}"),
+        );
+    }
+    Ok(code)
 }
 
 #[derive(Subcommand)]
