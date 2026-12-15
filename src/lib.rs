@@ -3,6 +3,7 @@
 pub mod anchor;
 pub mod attest;
 pub mod audit;
+pub mod batch;
 pub mod built_source;
 pub mod checkout;
 pub mod classify;

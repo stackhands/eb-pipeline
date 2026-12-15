@@ -1378,6 +1378,9 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
         {
             e.push("shards.easyconfigs: at least one tree is required when count >= 2".into());
         }
+        if s.prelude_concurrency < 1 {
+            e.push("shards.prelude_concurrency: must be at least 1".into());
+        }
     }
     validate_resume(site, &mut e);
     validate_attest(site, &mut e);
@@ -2515,6 +2518,24 @@ mod validation_tests {
                 &"shards.installed_modules_dirs_from_env: duplicate variable `SITE_INSTALLED_MODULES`"
                     .to_string()
             ),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn invalid_prelude_batching_and_concurrency_are_refused() {
+        // Invalid `prelude_batching` is rejected at parse time by the typed enum.
+        let bad_mode = include_str!("../templates/eessi-site.toml")
+            .replace("[shards]", "[shards]\nprelude_batching = \"bogus\"");
+        assert!(parse(&bad_mode).is_err());
+
+        let mut parsed = parse(include_str!("../templates/eessi-site.toml")).unwrap();
+        parsed.shards.as_mut().unwrap().prelude_concurrency = 0;
+        let errors = validate(&parsed, None);
+        assert!(
+            errors
+                .iter()
+                .any(|m| m.contains("shards.prelude_concurrency")),
             "{errors:?}"
         );
     }

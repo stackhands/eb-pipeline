@@ -122,11 +122,34 @@ pub const NODE_SOFTWARE: &str = "<EASYBUILD_INSTALLPATH>/software";
 /// The module tree counterpart of [`NODE_SOFTWARE`].
 pub const NODE_MODULES: &str = "<EASYBUILD_INSTALLPATH>/modules";
 
+/// Kind of a build unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnitKind {
+    /// Whole build list (unsharded).
+    All,
+    /// Lifted CPU-only prerequisites and CPU-only roots (`cpu-prerequisites.list`).
+    CpuPrerequisites,
+    /// Shared accelerator/build prelude (`prelude.list`).
+    Prelude,
+    /// One parallel shard (`shard-NN.list`).
+    Shard,
+}
+
+impl UnitKind {
+    /// Whether this unit is a prelude or `cpu-prerequisites` unit eligible for
+    /// grouped wave allocations.
+    pub fn is_prelude(self) -> bool {
+        matches!(self, Self::CpuPrerequisites | Self::Prelude)
+    }
+}
+
 /// A build unit: the whole list, or one shard list.
 #[derive(Debug, Clone)]
 pub struct Unit {
     /// `all`, `cpu-prerequisites`, `prelude`, or the shard's name.
     pub name: String,
+    /// Typed unit classification.
+    pub kind: UnitKind,
     /// [`Role::Cpu`] for the CPU prerequisites, else [`Role::Build`].
     pub role: Role,
     /// Its build list lines, in order.
@@ -139,6 +162,10 @@ pub struct Unit {
     /// out `--robot-paths`, so the build needs no download. `lines` stays the
     /// line's identity, for logs, selection and resume.
     pub exec_lines: Option<Vec<ListLine>>,
+    /// Verified dependency waves of zero-based indices into `lines`, from
+    /// `stack shard`'s `plan.json`. Empty when `plan.json` omitted `waves` or
+    /// the unit is not a prelude/CPU-prerequisites unit.
+    pub waves: Vec<Vec<usize>>,
 }
 
 impl Unit {
@@ -146,6 +173,34 @@ impl Unit {
     pub fn exec_line(&self, i: usize) -> &ListLine {
         self.exec_lines.as_ref().map_or(&self.lines[i], |e| &e[i])
     }
+}
+
+/// One scheduler allocation inside a build unit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildBatch {
+    /// Zero-based index of this batch within its unit.
+    pub index: usize,
+    /// Groups of zero-based indices into `unit.lines` separated by wave
+    /// barriers. Lines inside one inner `Vec` are mutually independent when
+    /// `verified_waves` is true.
+    pub waves: Vec<Vec<usize>>,
+    /// Whether `waves` came from verified dependency waves in `plan.json`
+    /// (required before allowing intra-wave concurrency above 1).
+    pub verified_waves: bool,
+}
+
+impl BuildBatch {
+    /// All line indices in this batch, in wave order.
+    pub fn line_indices(&self) -> Vec<usize> {
+        self.waves.iter().flat_map(|w| w.iter().copied()).collect()
+    }
+}
+
+/// A line's build command before scheduler and module wrapping.
+struct LineInner {
+    argv: Vec<String>,
+    env: BTreeMap<String, String>,
+    note: Option<String>,
 }
 
 /// Builds the commands of one target's run of a build list.
@@ -1309,11 +1364,182 @@ impl<'a> Planner<'a> {
         format!("{}/easybuild-logs/{}", self.scope.log_dir(), stem)
     }
 
+    /// `<log_dir>/build-batch-<unit>-<batch>.stdout.log`, the outer output of
+    /// one grouped prelude or `cpu-prerequisites` allocation.
+    pub fn batch_log_stdout(&self, unit_name: &str, batch_index: usize) -> String {
+        format!(
+            "{}/build-batch-{}-{}.stdout.log",
+            self.scope.log_dir(),
+            unit_name,
+            batch_index
+        )
+    }
+
+    /// `<log_dir>/build/batch-<unit>-<batch>`, the directory holding the
+    /// typed `spec.json`, `report.json`, and per-line logs of one grouped
+    /// prelude allocation.
+    pub fn batch_dir(&self, unit_name: &str, batch_index: usize) -> PathBuf {
+        PathBuf::from(format!(
+            "{}/build/batch-{}-{}",
+            self.scope.log_dir(),
+            unit_name,
+            batch_index
+        ))
+    }
+
+    /// `<batch_dir>/spec.json`, the typed [`crate::batch::BatchSpec`] read by
+    /// `eb-pipeline run-batch`.
+    pub fn batch_spec_path(&self, unit_name: &str, batch_index: usize) -> PathBuf {
+        self.batch_dir(unit_name, batch_index).join("spec.json")
+    }
+
+    /// `<batch_dir>/report.json`, the typed [`crate::batch::BatchReport`]
+    /// written atomically by `eb-pipeline run-batch`.
+    pub fn batch_report_path(&self, unit_name: &str, batch_index: usize) -> PathBuf {
+        self.batch_dir(unit_name, batch_index).join("report.json")
+    }
+
+    /// Effective prelude batching mode from `[shards]` (defaults to `Waves`).
+    pub fn prelude_batching(&self) -> crate::schema::PreludeBatching {
+        self.site()
+            .shards
+            .as_ref()
+            .map(|s| s.prelude_batching)
+            .unwrap_or_default()
+    }
+
+    /// Effective intra-wave concurrency for a grouped batch. Clamped to `1`
+    /// unless `batch.verified_waves` is true.
+    pub fn batch_concurrency(&self, batch: &BuildBatch) -> u32 {
+        let configured = self
+            .site()
+            .shards
+            .as_ref()
+            .map(|s| s.prelude_concurrency.max(1))
+            .unwrap_or(1);
+        if batch.verified_waves {
+            configured
+        } else {
+            1
+        }
+    }
+
+    /// Plan how `active_indices` (zero-based indices into `unit.lines`) are
+    /// grouped into scheduler allocations.
+    ///
+    /// Non-prelude units (`All`, `Shard`), single-line units, and
+    /// `PreludeBatching::Line` always emit one single-line batch per line.
+    /// Multi-line `CpuPrerequisites` and `Prelude` units group independent
+    /// dependency waves into shared allocations according to
+    /// `shards.prelude_batching` and `shards.prelude_max_batch`.
+    pub fn unit_batches(&self, unit: &Unit, active_indices: &[usize]) -> Vec<BuildBatch> {
+        use crate::schema::PreludeBatching;
+        let mode = self.prelude_batching();
+        if !unit.kind.is_prelude() || mode == PreludeBatching::Line || active_indices.len() <= 1 {
+            return active_indices
+                .iter()
+                .enumerate()
+                .map(|(index, &li)| BuildBatch {
+                    index,
+                    waves: vec![vec![li]],
+                    verified_waves: false,
+                })
+                .collect();
+        }
+        let active_set: BTreeSet<usize> = active_indices.iter().copied().collect();
+        let (waves, verified_waves): (Vec<Vec<usize>>, bool) = if !unit.waves.is_empty() {
+            let filtered: Vec<Vec<usize>> = unit
+                .waves
+                .iter()
+                .map(|w| {
+                    w.iter()
+                        .copied()
+                        .filter(|i| active_set.contains(i))
+                        .collect::<Vec<_>>()
+                })
+                .filter(|w| !w.is_empty())
+                .collect();
+            if filtered.is_empty() {
+                (vec![active_indices.to_vec()], false)
+            } else {
+                (filtered, true)
+            }
+        } else {
+            (vec![active_indices.to_vec()], false)
+        };
+        let max_batch = self
+            .site()
+            .shards
+            .as_ref()
+            .map(|s| s.prelude_max_batch as usize)
+            .unwrap_or(0);
+
+        let mut out: Vec<BuildBatch> = Vec::new();
+        match mode {
+            PreludeBatching::Unit => {
+                if max_batch == 0 {
+                    out.push(BuildBatch {
+                        index: 0,
+                        waves,
+                        verified_waves,
+                    });
+                } else {
+                    let mut cur_waves: Vec<Vec<usize>> = Vec::new();
+                    let mut cur_count = 0usize;
+                    for wave in waves {
+                        let mut rest = wave.as_slice();
+                        while !rest.is_empty() {
+                            if cur_count == max_batch {
+                                out.push(BuildBatch {
+                                    index: out.len(),
+                                    waves: std::mem::take(&mut cur_waves),
+                                    verified_waves,
+                                });
+                                cur_count = 0;
+                            }
+                            let take = (max_batch - cur_count).min(rest.len());
+                            cur_waves.push(rest[..take].to_vec());
+                            cur_count += take;
+                            rest = &rest[take..];
+                        }
+                    }
+                    if !cur_waves.is_empty() {
+                        out.push(BuildBatch {
+                            index: out.len(),
+                            waves: cur_waves,
+                            verified_waves,
+                        });
+                    }
+                }
+            }
+            PreludeBatching::Waves => {
+                for wave in waves {
+                    if max_batch == 0 || wave.len() <= max_batch {
+                        out.push(BuildBatch {
+                            index: out.len(),
+                            waves: vec![wave],
+                            verified_waves,
+                        });
+                    } else {
+                        for chunk in wave.chunks(max_batch) {
+                            out.push(BuildBatch {
+                                index: out.len(),
+                                waves: vec![chunk.to_vec()],
+                                verified_waves,
+                            });
+                        }
+                    }
+                }
+            }
+            PreludeBatching::Line => unreachable!("handled above"),
+        }
+        out
+    }
+
     /// The command that builds `line`, logged as `stem`, with the launch
     /// arguments of `role`: `eb`, or `eb-staged-rebuild run` for a staged
-    /// rebuild.
-    /// The build command of `line`, logged as `stem`; `eb` gets `run`, the
-    /// unit's execution line for it ([`Unit::exec_line`]).
+    /// rebuild. `eb` gets `run`, the unit's execution line for it
+    /// ([`Unit::exec_line`]).
     pub fn build_cmd(
         &self,
         role: Role,
@@ -1321,6 +1547,26 @@ impl<'a> Planner<'a> {
         run: &ListLine,
         stem: &str,
     ) -> Result<Cmd, Fail> {
+        let mut inner = self.build_line_inner(line, run, stem)?;
+        inner.env.extend(self.scope.hardware_env(role));
+        inner.env.extend(self.route_env(role, "build"));
+        Ok(Cmd {
+            name: format!("build:{stem}"),
+            argv: self.wrapped(role, "build", inner.argv, true)?,
+            env: inner.env,
+            note: inner.note,
+        })
+    }
+
+    /// Build command (`eb`, a `build_wrappers` wrapper around it, or the
+    /// staged-rebuild dispatch), per-line environment, and note for one line,
+    /// before scheduler and module wrapping.
+    fn build_line_inner(
+        &self,
+        line: &ListLine,
+        run: &ListLine,
+        stem: &str,
+    ) -> Result<LineInner, Fail> {
         self.check_line(line)?;
         let mut staged: Vec<String> = Vec::new();
         let mut note = self.in_place_reason(line);
@@ -1423,11 +1669,79 @@ impl<'a> Planner<'a> {
             inner.extend(staged);
             inner.extend(plain);
         }
-        env.extend(self.scope.hardware_env(role));
-        env.extend(self.route_env(role, "build"));
+        Ok(LineInner {
+            argv: inner,
+            env,
+            note,
+        })
+    }
+
+    /// Build the typed [`crate::batch::BatchSpec`] for one grouped allocation
+    /// of `unit`; `stems` are the unit's log stems, one per line.
+    pub fn build_batch_spec(
+        &self,
+        unit: &Unit,
+        batch: &BuildBatch,
+        stems: &[String],
+    ) -> Result<crate::batch::BatchSpec, Fail> {
+        let dir = self.batch_dir(&unit.name, batch.index);
+        let mut waves = Vec::with_capacity(batch.waves.len());
+        for wave in &batch.waves {
+            let mut items = Vec::with_capacity(wave.len());
+            for &li in wave {
+                let stem = &stems[li];
+                let inner = self.build_line_inner(&unit.lines[li], unit.exec_line(li), stem)?;
+                items.push(crate::batch::BatchItem {
+                    stem: stem.clone(),
+                    argv: inner.argv,
+                    env: inner.env,
+                    log_path: dir.join(format!("{stem}.stdout.log")),
+                });
+            }
+            waves.push(items);
+        }
+        Ok(crate::batch::BatchSpec {
+            concurrency: self.batch_concurrency(batch),
+            waves,
+        })
+    }
+
+    /// One grouped allocation command running `<runner_bin> run-batch --spec
+    /// <spec.json> --report <report.json>` under a single scheduler launch,
+    /// module initialization, and route invocation.
+    pub fn build_batch_cmd(
+        &self,
+        unit: &Unit,
+        batch: &BuildBatch,
+        stems: &[String],
+        runner_bin: &str,
+    ) -> Result<Cmd, Fail> {
+        let spec = self.build_batch_spec(unit, batch, stems)?;
+        let total_lines: usize = spec.waves.iter().map(Vec::len).sum();
+        let inner = vec![
+            runner_bin.to_string(),
+            "run-batch".into(),
+            "--spec".into(),
+            self.batch_spec_path(&unit.name, batch.index)
+                .display()
+                .to_string(),
+            "--report".into(),
+            self.batch_report_path(&unit.name, batch.index)
+                .display()
+                .to_string(),
+        ];
+        let mut env = self.scope.hardware_env(unit.role);
+        env.extend(self.route_env(unit.role, "build"));
+        let note = Some(format!(
+            "grouped allocation for {} batch {}: {total_lines} line(s) across {} wave(s) (concurrency {})",
+            unit.name,
+            batch.index,
+            spec.waves.len(),
+            spec.concurrency
+        ));
         Ok(Cmd {
-            name: format!("build:{stem}"),
-            argv: self.wrapped(role, "build", inner, true)?,
+            name: format!("build-batch:{}:{}", unit.name, batch.index),
+            argv: self.wrapped(unit.role, "build", inner, true)?,
             env,
             note,
         })
@@ -2049,10 +2363,12 @@ pub fn build_plan(
         _ if p.scope.target.select.is_some() && kept.is_empty() => vec![],
         _ => vec![Unit {
             name: "all".into(),
+            kind: UnitKind::All,
             role: Role::Build,
             lines: kept.clone(),
             footprint: None,
             exec_lines: None,
+            waves: Vec::new(),
         }],
     };
     let mut seq = StemSeq::default();
@@ -2106,15 +2422,26 @@ pub fn build_plan(
 
     let mut cmds = Vec::new();
     for (u, ss) in units.iter().zip(&stems) {
-        for (i, (l, s)) in u.lines.iter().zip(ss).enumerate() {
-            cmds.push(p.build_cmd(u.role, l, u.exec_line(i), s)?);
-            if site.logs_on().is_some_and(|l| l.keep_failed) {
-                cmds.push(p.keep_failed_cmd(s, "<exit-status>")?);
+        let all_indices: Vec<usize> = (0..u.lines.len()).collect();
+        for batch in p.unit_batches(u, &all_indices) {
+            let indices = batch.line_indices();
+            let grouped = indices.len() > 1;
+            if grouped {
+                cmds.push(p.build_batch_cmd(u, &batch, ss, "eb-pipeline")?);
             }
-            if let Some(c) =
-                p.licence_apply_cmd(l, u.exec_line(i), s, "<line-status>", "<exit-status>")?
-            {
-                cmds.push(c);
+            for i in indices {
+                let (l, s) = (&u.lines[i], &ss[i]);
+                if !grouped {
+                    cmds.push(p.build_cmd(u.role, l, u.exec_line(i), s)?);
+                }
+                if site.logs_on().is_some_and(|l| l.keep_failed) {
+                    cmds.push(p.keep_failed_cmd(s, "<exit-status>")?);
+                }
+                if let Some(c) =
+                    p.licence_apply_cmd(l, u.exec_line(i), s, "<line-status>", "<exit-status>")?
+                {
+                    cmds.push(c);
+                }
             }
         }
     }
@@ -2215,6 +2542,102 @@ fn shard_list_path(dir: &Path, file: &str) -> Result<PathBuf, Fail> {
     Ok(dir.join(path))
 }
 
+/// Parse and validate an optional `waves` array from a `plan.json` unit entry.
+///
+/// Each wave must carry a non-empty `line_indices` array of zero-based indices
+/// into the unit's list file, and together the waves must partition
+/// `0..line_count` without duplicates or out-of-range indices. When `waves` is
+/// absent or null (for instance from an older `eb-stack` binary), returns an
+/// empty `Vec`.
+fn parse_unit_waves(
+    plan_path: &Path,
+    unit_name: &str,
+    value: &serde_json::Value,
+    line_count: usize,
+) -> Result<Vec<Vec<usize>>, Fail> {
+    if value.is_null() {
+        return Ok(Vec::new());
+    }
+    let Some(arr) = value.as_array() else {
+        return Err(Fail::new(
+            exit::FAILED,
+            format!(
+                "{}: {unit_name}.waves must be an array or null",
+                plan_path.display()
+            ),
+        ));
+    };
+    if arr.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut waves = Vec::with_capacity(arr.len());
+    let mut seen = BTreeSet::new();
+    for (wi, w) in arr.iter().enumerate() {
+        let Some(indices) = w["line_indices"].as_array() else {
+            return Err(Fail::new(
+                exit::FAILED,
+                format!(
+                    "{}: {unit_name}.waves[{wi}].line_indices must be an array",
+                    plan_path.display()
+                ),
+            ));
+        };
+        if indices.is_empty() {
+            return Err(Fail::new(
+                exit::FAILED,
+                format!(
+                    "{}: {unit_name}.waves[{wi}].line_indices must not be empty",
+                    plan_path.display()
+                ),
+            ));
+        }
+        let mut wave = Vec::with_capacity(indices.len());
+        for raw_idx in indices {
+            let Some(idx_u64) = raw_idx.as_u64() else {
+                return Err(Fail::new(
+                    exit::FAILED,
+                    format!(
+                        "{}: {unit_name}.waves[{wi}].line_indices entries must be integers",
+                        plan_path.display()
+                    ),
+                ));
+            };
+            let idx = idx_u64 as usize;
+            if idx >= line_count {
+                return Err(Fail::new(
+                    exit::FAILED,
+                    format!(
+                        "{}: {unit_name}.waves[{wi}] index {idx} out of range (len {line_count})",
+                        plan_path.display()
+                    ),
+                ));
+            }
+            if !seen.insert(idx) {
+                return Err(Fail::new(
+                    exit::FAILED,
+                    format!(
+                        "{}: {unit_name}.waves contains duplicate line index {idx}",
+                        plan_path.display()
+                    ),
+                ));
+            }
+            wave.push(idx);
+        }
+        waves.push(wave);
+    }
+    if seen.len() != line_count {
+        return Err(Fail::new(
+            exit::FAILED,
+            format!(
+                "{}: {unit_name}.waves covers {} of {line_count} line(s)",
+                plan_path.display(),
+                seen.len()
+            ),
+        ));
+    }
+    Ok(waves)
+}
+
 /// Read the units a `stack shard` run wrote into `dir`.
 pub fn read_units(dir: &Path) -> Result<Vec<Unit>, Fail> {
     let plan_path = dir.join("plan.json");
@@ -2262,7 +2685,11 @@ pub fn read_units(dir: &Path) -> Result<Vec<Unit>, Fail> {
         parse_list(&list)
     };
     let mut units = Vec::new();
-    let mut add = |name: String, role: Role, entry: &serde_json::Value| -> Result<(), Fail> {
+    let mut add = |name: String,
+                   kind: UnitKind,
+                   role: Role,
+                   entry: &serde_json::Value|
+     -> Result<(), Fail> {
         let Some(file) = entry["file"].as_str() else {
             return Ok(());
         };
@@ -2270,6 +2697,7 @@ pub fn read_units(dir: &Path) -> Result<Vec<Unit>, Fail> {
         if lines.is_empty() {
             return Ok(());
         }
+        let waves = parse_unit_waves(&plan_path, &name, &entry["waves"], lines.len())?;
         let exec_lines = match &local {
             None => None,
             Some(lists) => {
@@ -2303,19 +2731,27 @@ pub fn read_units(dir: &Path) -> Result<Vec<Unit>, Fail> {
         };
         units.push(Unit {
             name,
+            kind,
             role,
             lines,
             footprint: entry["inode_footprint"].as_u64(),
             exec_lines,
+            waves,
         });
         Ok(())
     };
     add(
         "cpu-prerequisites".into(),
+        UnitKind::CpuPrerequisites,
         Role::Cpu,
         &v["cpu_prerequisites"],
     )?;
-    add("prelude".into(), Role::Build, &v["prelude"])?;
+    add(
+        "prelude".into(),
+        UnitKind::Prelude,
+        Role::Build,
+        &v["prelude"],
+    )?;
     if let Some(shards) = v["shards"].as_array() {
         for (i, s) in shards.iter().enumerate() {
             if !s["file"].is_string() {
@@ -2338,7 +2774,7 @@ pub fn read_units(dir: &Path) -> Result<Vec<Unit>, Fail> {
                     ),
                 ));
             }
-            add(name, Role::Build, s)?;
+            add(name, UnitKind::Shard, Role::Build, s)?;
         }
     }
     if units.is_empty() {

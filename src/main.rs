@@ -413,6 +413,16 @@ enum Cmd {
         #[command(subcommand)]
         step: ExecCmd,
     },
+    /// Execute a grouped prelude batch spec inside a single scheduler allocation.
+    #[command(hide = true)]
+    RunBatch {
+        /// JSON batch specification written by `eb-pipeline run`.
+        #[arg(long)]
+        spec: PathBuf,
+        /// Destination path for the atomic JSON batch report.
+        #[arg(long)]
+        report: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -3234,6 +3244,7 @@ fn main() {
         Cmd::AnchorHold { script: _ } => eb_pipeline::anchor::wait_forever(),
         Cmd::Man { out_dir } => cmd_man(out_dir),
         Cmd::Exec { step } => Ok(cmd_exec(step)),
+        Cmd::RunBatch { spec, report } => eb_pipeline::batch::execute(spec, report),
     };
     let code = match r {
         Ok(c) => c,

@@ -83,6 +83,19 @@ fn d_max_wait() -> u64 {
 fn d_one() -> u32 {
     1
 }
+/// How `cpu-prerequisites` and `prelude` lines share scheduler allocations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PreludeBatching {
+    /// Group each independent dependency wave from `plan.json` into one allocation.
+    #[default]
+    Waves,
+    /// Run all waves of a prelude unit inside one allocation with wave barriers.
+    Unit,
+    /// Keep one scheduler allocation per line.
+    Line,
+}
+
 fn d_unsharded() -> i32 {
     3
 }
@@ -487,6 +500,15 @@ doc_struct! {
         #[serde(default)]
         planning_robot_paths: bool => ("boolean", "false", false,
             "Read EasyBuild's robot paths with `eb --show-config` in the shard phase's environment: appended to `easyconfigs` last first (the last tree wins in `stack shard`, the first in EasyBuild), and with `easyconfigs_repo` given to `--build-robot-path` in EasyBuild's order."),
+        #[serde(default)]
+        prelude_batching: PreludeBatching => ("string", "waves", false,
+            "How `cpu-prerequisites` and `prelude` lines share scheduler allocations: `waves` (default) groups each independent dependency wave from `plan.json` into one allocation (or all lines of the unit into one allocation when `plan.json` omits `waves`); `unit` runs all waves of a prelude unit inside one allocation with wave barriers between waves; `line` keeps one allocation per line."),
+        #[serde(default)]
+        prelude_max_batch: u32 => ("integer", "0", false,
+            "Maximum lines per grouped `cpu-prerequisites` or `prelude` allocation; `0` places no cap beyond the wave or unit boundary."),
+        #[serde(default = "d_one")]
+        prelude_concurrency: u32 => ("integer", "1", false,
+            "Independent lines from the same dependency wave to build concurrently inside one grouped `cpu-prerequisites` or `prelude` allocation. Values above `1` divide `EASYBUILD_PARALLEL` across concurrent builds and isolate `EASYBUILD_BUILDPATH` per line; clamped to `1` when `plan.json` omits `waves`."),
     }
 }
 
