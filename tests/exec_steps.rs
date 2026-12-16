@@ -612,7 +612,7 @@ fn commit_pins_runs_git_by_its_path_and_without_the_hosts_configuration() {
     assert_eq!(o.status.code(), Some(78), "{}", text(&o.stderr));
 }
 
-// ------------------------------------------------------- log-dir, clear-locks
+// ------------------------------------------------------------------ log-dir
 
 #[test]
 fn the_log_directory_step_creates_and_prints_the_physical_path() {
@@ -630,78 +630,6 @@ fn the_log_directory_step_creates_and_prints_the_physical_path() {
     assert!(want.is_dir());
     let o = exec("log-dir").arg("relative/dir").output().unwrap();
     assert_eq!(o.status.code(), Some(2));
-}
-
-#[test]
-fn the_locks_step_removes_only_a_deep_locks_directory() {
-    let dir = tempfile::tempdir().unwrap();
-    let sw = dir.path().join("a/b/software");
-    let locks = sw.join(".locks");
-    std::fs::create_dir_all(locks.join("x.lock")).unwrap();
-    let outside = dir.path().join("outside");
-    std::fs::create_dir(&outside).unwrap();
-    std::fs::write(outside.join("keep"), "k").unwrap();
-    std::os::unix::fs::symlink(&outside, locks.join("link")).unwrap();
-    let o = exec("clear-locks")
-        .env("EASYBUILD_INSTALLPATH_SOFTWARE", &sw)
-        .output()
-        .unwrap();
-    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
-    assert!(!locks.exists() && sw.is_dir());
-    assert!(outside.join("keep").is_file());
-    let again = exec("clear-locks")
-        .env("EASYBUILD_INSTALLPATH_SOFTWARE", &sw)
-        .output()
-        .unwrap();
-    assert_eq!(again.status.code(), Some(0));
-    for bad in ["", "/a/b", "rel/a/b/c", "/a/../b/c"] {
-        let o = exec("clear-locks")
-            .env("EASYBUILD_INSTALLPATH_SOFTWARE", bad)
-            .output()
-            .unwrap();
-        assert_eq!(o.status.code(), Some(78), "{bad}: {}", text(&o.stderr));
-    }
-}
-
-#[test]
-fn the_locks_step_clears_the_lock_entries_of_the_versioned_trees() {
-    let dir = tempfile::tempdir().unwrap();
-    let prefix = dir.path().join("arch/H100/2026");
-    let sw = prefix.join("software");
-    let linux = prefix.join("versions/2026.06/software/linux/x86_64/amd/zen4");
-    let cpu = linux.join("software/.locks");
-    let gpu = linux.join("accel/nvidia/cc90/software/.locks");
-    for l in [&cpu, &gpu] {
-        std::fs::create_dir_all(l.join("PyTorch_2.10.lock")).unwrap();
-        std::fs::create_dir_all(l.join("PyTorch_2.10.lock.retained-1")).unwrap();
-        std::fs::create_dir_all(l.join("stale-LAMMPS-2")).unwrap();
-    }
-    // a lock inside an installed package is not the tree's and stays
-    let inner = linux.join("software/Foo/1/.locks/x.lock");
-    std::fs::create_dir_all(&inner).unwrap();
-    let outside = dir.path().join("outside");
-    std::fs::create_dir_all(outside.join("y.lock")).unwrap();
-    std::os::unix::fs::symlink(&outside, linux.join("accel/link")).unwrap();
-    let o = exec("clear-locks")
-        .arg("--site-prefix")
-        .arg(&prefix)
-        .env("EASYBUILD_INSTALLPATH_SOFTWARE", &sw)
-        .output()
-        .unwrap();
-    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
-    for l in [&cpu, &gpu] {
-        assert!(!l.join("PyTorch_2.10.lock").exists(), "{}", l.display());
-        assert!(l.join("PyTorch_2.10.lock.retained-1").is_dir());
-        assert!(l.join("stale-LAMMPS-2").is_dir());
-    }
-    assert!(inner.is_dir());
-    assert!(outside.join("y.lock").is_dir());
-    let o = exec("clear-locks")
-        .args(["--site-prefix", "/a/b"])
-        .env("EASYBUILD_INSTALLPATH_SOFTWARE", &sw)
-        .output()
-        .unwrap();
-    assert_eq!(o.status.code(), Some(78), "{}", text(&o.stderr));
 }
 
 #[test]

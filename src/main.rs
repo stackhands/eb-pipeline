@@ -567,13 +567,22 @@ enum ExecCmd {
         /// The directory, an absolute path.
         dir: PathBuf,
     },
-    /// Remove $EASYBUILD_INSTALLPATH_SOFTWARE/.locks, the EasyBuild
-    /// installation locks an earlier run left.
+    /// Remove the `*.lock` entries of $EASYBUILD_INSTALLPATH_SOFTWARE/.locks,
+    /// the EasyBuild installation locks an earlier run left, unless a build
+    /// job that may hold them is alive.
     ClearLocks {
         /// The target's site prefix: also remove the `*.lock` entries of the
         /// software trees under PREFIX/versions/*/software/linux.
         #[arg(long)]
         site_prefix: Option<PathBuf>,
+        /// Absolute path of Slurm's squeue, asked for this user's live jobs.
+        #[arg(long, required = true)]
+        squeue: PathBuf,
+        /// Name of a build job of this target, as scheduler.job_name_template
+        /// renders it; while a job of this user with this name runs, every
+        /// lock stays. Repeat for more.
+        #[arg(long = "job-name", required = true)]
+        job_names: Vec<String>,
     },
     /// Empty $EASYBUILD_INSTALLPATH_MODULES and $EASYBUILD_INSTALLPATH_SOFTWARE
     /// before a regression build; dot-entries stay.
@@ -797,7 +806,17 @@ fn cmd_exec(step: &ExecCmd) -> i32 {
         }),
         ExecCmd::Modules { argv } => exec::modules(argv),
         ExecCmd::LogDir { dir } => exec::log_dir(dir),
-        ExecCmd::ClearLocks { site_prefix } => exec::clear_locks(site_prefix.as_deref()),
+        ExecCmd::ClearLocks {
+            site_prefix,
+            squeue,
+            job_names,
+        } => exec::clear_locks(
+            site_prefix.as_deref(),
+            &exec::BuildJobs {
+                squeue,
+                names: job_names,
+            },
+        ),
         ExecCmd::CleanTrees => exec::clean_trees(),
         ExecCmd::Kvm {
             runtime_root,
