@@ -474,6 +474,32 @@ Requires =[closure] enabled = true=.
 
 Each tool goes to =ROOT/NAME/VERSION/NAME=. A tool whose installed program already has its pinned digest is left as it is. Otherwise the asset is downloaded over HTTPS, or read from =asset_dir=, and checked against =sha256=; from an archive only =member= is read, and checked against =program_sha256=. The program is written beside the old program, asked for =--version=, which must print the version, and renamed over it. One install runs at a time under =ROOT/.install.lock=, and works in a private directory under =ROOT=. It runs no other program: TLS uses the Mozilla root certificates built into eb-pipeline, not a certificate store of the host, and xz and tar are read by eb-pipeline itself. The first failure stops the command with exit 1; a tool installed before it stays.
 
+*** exec clear-locks
+
+=eb-pipeline exec clear-locks= is a step a CI job runs once at the start of a target's run, before any build, to remove the EasyBuild installation locks an earlier run left.
+It is hidden from =--help=, like every =exec= step.
+
+| Option               | Variable | Meaning |
+|----------------------+----------+---------|
+| =--squeue PATH=      |          | Absolute path of Slurm's squeue; required. A relative path is refused with exit 78. |
+| =--job-name NAME=    |          | The name of a build job of this target, as =scheduler.job_name_template= renders it for the build phase, for example =snel-nextProduction-build=; required, repeat for more. |
+| =--site-prefix DIR=  |          | The target's site prefix: also clear the software trees under =DIR/versions/*/software/linux=, at most six levels below =linux=. |
+
+The locks are the entries whose name ends in =.lock= in =$EASYBUILD_INSTALLPATH_SOFTWARE/.locks= and, with =--site-prefix=, in the =.locks= of each software tree under =DIR/versions/*/software/linux=.
+Every other entry stays, such as a lock moved aside as =NAME.lock.stale-JOB=, =NAME.lock.retained-JOB= or =NAME.lock.quarantined-N=.
+Links are removed, never followed.
+Both paths must be absolute and three levels deep, else the step exits 78.
+
+EasyBuild's lock is an empty directory that names no owner, and a build killed with =SIGKILL= leaves it behind, so the step cannot tell which job holds a lock.
+When there is at least one lock, it runs =squeue --all -h -u UID -t RUNNING,SUSPENDED,STOPPED,COMPLETING -o %i:%j= for the user it runs as, without a shell.
+A job in one of these states may still have processes on a node; a pending job has started none.
+- When squeue lists no job named by a =--job-name= (the job the step itself runs in, =SLURM_JOB_ID=, does not count), every lock is removed.
+- When it lists one, every lock stays, each named on stderr as =kept PATH: build job ID (NAME) is alive and may hold it=, and the step exits 0. The next run removes them once that job has ended.
+- When squeue cannot be run or exits non-zero, every lock stays, and the step exits 0.
+
+With a =scheduler.job_name_template= that has no ={target}=, a live build job of another target with the same name also keeps this target's locks.
+A lock that cannot be removed, or a =.locks= that cannot be read, exits 1.
+
 ** Environment
 
 Each option in the tables above that names a variable reads it when the option is not on the command line.

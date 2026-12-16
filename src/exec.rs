@@ -403,17 +403,44 @@ pub fn clean_trees() -> i32 {
     0
 }
 
+/// The build jobs whose locks `exec clear-locks` must not take: squeue by
+/// absolute path, and the names the site gives the build jobs of this target.
+pub struct BuildJobs<'a> {
+    /// Absolute path of Slurm's squeue.
+    pub squeue: &'a Path,
+    /// Names of the build jobs that may hold a lock, as
+    /// `scheduler.job_name_template` renders them for this target.
+    pub names: &'a [String],
+}
+
+/// The job states in which processes of a job may still run on a node and so
+/// hold a lock: a pending job has started nothing, and a job in a final state
+/// has no processes left.
+const HOLDING_STATES: &str = "RUNNING,SUSPENDED,STOPPED,COMPLETING";
+
 /// `exec clear-locks`: remove the EasyBuild installation locks an earlier
-/// run left, `$EASYBUILD_INSTALLPATH_SOFTWARE/.locks`. The software path has
-/// to be absolute and three levels deep; links in the locks tree are removed,
-/// never followed. Absent, there is nothing to do.
+/// run left, the `*.lock` entries of `$EASYBUILD_INSTALLPATH_SOFTWARE/.locks`.
+/// The software path has to be absolute and three levels deep; links in the
+/// locks tree are removed, never followed. Absent, there is nothing to do.
 ///
 /// With `site_prefix`, the per-target software trees under
 /// `SITE_PREFIX/versions/*/software/linux` are cleared too: EESSI-extend
-/// installs there, so EasyBuild's locks are there. In those trees only the
-/// `*.lock` entries go; anything else in `.locks` (a lock kept under another
-/// name for later inspection) stays.
-pub fn clear_locks(site_prefix: Option<&Path>) -> i32 {
+/// installs there, so EasyBuild's locks are there.
+///
+/// Only entries whose name ends in `.lock` go; anything else in `.locks` (a
+/// lock moved aside as `NAME.lock.stale-JOB`, `.retained-JOB` or
+/// `.quarantined-N`) stays.
+///
+/// EasyBuild's lock is an empty directory made with mkdir, which names no
+/// owner, and a build killed with SIGKILL leaves it. So which job holds a lock
+/// is never known, and a lock is removed only when no job can hold it: when
+/// `squeue --all -h -u UID -t RUNNING,SUSPENDED,STOPPED,COMPLETING -o %i:%j`,
+/// for the user running this step, lists no job named one of `jobs.names`
+/// other than the job this step runs in. If it lists one, every lock stays,
+/// each is named with that job, and the step still exits 0. If squeue cannot
+/// be asked, the locks stay too and the step exits 0. squeue is not asked
+/// when there is no lock.
+pub fn clear_locks(site_prefix: Option<&Path>, jobs: &BuildJobs<'_>) -> i32 {
     let Some(sw) = std::env::var_os("EASYBUILD_INSTALLPATH_SOFTWARE").filter(|v| !v.is_empty())
     else {
         say("EASYBUILD_INSTALLPATH_SOFTWARE is not set, so no locks directory is named");
@@ -436,41 +463,113 @@ pub fn clear_locks(site_prefix: Option<&Path>) -> i32 {
             return crate::exit::REFUSED;
         }
     }
-    let top = remove_locks_dir(&sw.join(".locks"));
-    let versioned = site_prefix.map_or(0, clear_versioned_locks);
-    if top != 0 {
-        top
-    } else {
-        versioned
+    if !jobs.squeue.is_absolute() {
+        say(&format!(
+            "refusing to clean locks: squeue {} is not an absolute path",
+            jobs.squeue.display()
+        ));
+        return crate::exit::REFUSED;
     }
-}
-
-/// Remove a whole `.locks` directory: absent is fine, a non-directory is refused.
-fn remove_locks_dir(locks: &Path) -> i32 {
-    match std::fs::symlink_metadata(locks) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+    let mut status = 0;
+    let mut dirs = Vec::new();
+    let top = sw.join(".locks");
+    match std::fs::symlink_metadata(&top) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => {
-            say(&format!("cannot read {}: {e}", locks.display()));
-            FAILED
+            say(&format!("cannot read {}: {e}", top.display()));
+            status = FAILED;
         }
         Ok(m) if !m.is_dir() => {
-            say(&format!(
-                "{} is not a directory; left alone",
-                locks.display()
-            ));
-            crate::exit::REFUSED
+            say(&format!("{} is not a directory; left alone", top.display()));
+            status = crate::exit::REFUSED;
         }
-        Ok(_) => {
-            say(&format!("cleaning {}", locks.display()));
-            match std::fs::remove_dir_all(locks) {
-                Ok(()) => 0,
-                Err(e) => {
-                    say(&format!("cannot remove {}: {e}", locks.display()));
-                    FAILED
+        Ok(_) => dirs.push(top),
+    }
+    if let Some(p) = site_prefix {
+        versioned_locks_dirs(p, &mut dirs);
+    }
+    let mut locks = Vec::new();
+    for d in &dirs {
+        if !lock_entries(d, &mut locks) && status == 0 {
+            status = FAILED;
+        }
+    }
+    if locks.is_empty() {
+        return status;
+    }
+    let live = match live_build_jobs(jobs) {
+        Ok(live) => live,
+        Err(m) => {
+            say(&format!(
+                "cannot tell whether a build job holds the locks ({m}); left in place:"
+            ));
+            for (path, _) in &locks {
+                say(&format!("kept {}", path.display()));
+            }
+            return status;
+        }
+    };
+    if let Some((id, name)) = live.first() {
+        let holder = format!("build job {id} ({name})");
+        for (other, other_name) in &live[1..] {
+            say(&format!("build job {other} ({other_name}) is alive too"));
+        }
+        for (path, _) in &locks {
+            say(&format!(
+                "kept {}: {holder} is alive and may hold it",
+                path.display()
+            ));
+        }
+        return status;
+    }
+    for (path, dir) in &locks {
+        let removed = if *dir {
+            std::fs::remove_dir_all(path)
+        } else {
+            std::fs::remove_file(path)
+        };
+        match removed {
+            Ok(()) => say(&format!("removed {}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                say(&format!("cannot remove {}: {e}", path.display()));
+                if status == 0 {
+                    status = FAILED;
                 }
             }
         }
     }
+    status
+}
+
+/// The jobs of this user that squeue lists in a state that may hold a lock and
+/// whose name is one of `jobs.names`, as `(id, name)`; the job this step runs
+/// in is not one of them.
+fn live_build_jobs(jobs: &BuildJobs<'_>) -> Result<Vec<(String, String)>, String> {
+    // SAFETY: getuid has no preconditions and cannot fail.
+    let uid = unsafe { libc::getuid() };
+    let out = Command::new(jobs.squeue)
+        .args(["--all", "-h", "-u", &uid.to_string(), "-t", HOLDING_STATES])
+        .args(["-o", "%i:%j"])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run {}: {e}", jobs.squeue.display()))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!(
+            "{} exited with {}: {}",
+            jobs.squeue.display(),
+            out.status,
+            err.trim()
+        ));
+    }
+    let own = std::env::var("SLURM_JOB_ID").ok();
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.trim().split_once(':'))
+        .filter(|(id, name)| Some(*id) != own.as_deref() && jobs.names.iter().any(|n| n == name))
+        .map(|(id, name)| (id.to_string(), name.to_string()))
+        .collect())
 }
 
 /// Directories the walk to the per-target software trees never enters:
@@ -481,30 +580,29 @@ const NOT_WALKED: [&str; 3] = ["software", "modules", "reprod"];
 /// is six levels below `linux`.
 const VERSIONED_DEPTH: usize = 7;
 
-/// Remove the `*.lock` entries of every `.locks` of a software tree under
-/// `SITE_PREFIX/versions/*/software/linux`. Links are never followed.
-fn clear_versioned_locks(prefix: &Path) -> i32 {
+/// Push every `.locks` of a software tree under
+/// `SITE_PREFIX/versions/*/software/linux` onto `dirs`. Links are never
+/// followed.
+fn versioned_locks_dirs(prefix: &Path, dirs: &mut Vec<PathBuf>) {
     let versions = prefix.join("versions");
     let Ok(rd) = std::fs::read_dir(&versions) else {
-        return 0;
+        return;
     };
-    let mut status = 0;
     for v in rd.flatten() {
         if v.file_type().is_ok_and(|t| t.is_dir()) {
             let linux = v.path().join("software/linux");
             if real_dir(&linux) {
-                walk_versioned(&linux, 0, &mut status);
+                walk_versioned(&linux, 0, dirs);
             }
         }
     }
-    status
 }
 
 fn real_dir(p: &Path) -> bool {
     std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
 }
 
-fn walk_versioned(dir: &Path, depth: usize, status: &mut i32) {
+fn walk_versioned(dir: &Path, depth: usize, dirs: &mut Vec<PathBuf>) {
     if depth >= VERSIONED_DEPTH {
         return;
     }
@@ -520,42 +618,33 @@ fn walk_versioned(dir: &Path, depth: usize, status: &mut i32) {
         if name == "software" {
             let locks = e.path().join(".locks");
             if real_dir(&locks) {
-                remove_lock_entries(&locks, status);
+                dirs.push(locks);
             }
         }
         if !NOT_WALKED.contains(&name.as_ref()) {
-            walk_versioned(&e.path(), depth + 1, status);
+            walk_versioned(&e.path(), depth + 1, dirs);
         }
     }
 }
 
-/// Remove the entries of one `.locks` whose name ends in `.lock`.
-fn remove_lock_entries(locks: &Path, status: &mut i32) {
-    let Ok(rd) = std::fs::read_dir(locks) else {
-        say(&format!("cannot read {}", locks.display()));
-        *status = FAILED;
-        return;
+/// Push the entries of one `.locks` whose name ends in `.lock` onto `locks`,
+/// each with whether it is a directory (a link is not); false when the
+/// directory cannot be read.
+fn lock_entries(dir: &Path, locks: &mut Vec<(PathBuf, bool)>) -> bool {
+    let rd = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) => {
+            say(&format!("cannot read {}: {e}", dir.display()));
+            return false;
+        }
     };
     for e in rd.flatten() {
-        if !e.file_name().to_string_lossy().ends_with(".lock") {
-            continue;
-        }
-        let path = e.path();
-        let dir = e.file_type().is_ok_and(|t| t.is_dir());
-        let removed = if dir {
-            std::fs::remove_dir_all(&path)
-        } else {
-            std::fs::remove_file(&path)
-        };
-        match removed {
-            Ok(()) => say(&format!("removed {}", path.display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                say(&format!("cannot remove {}: {e}", path.display()));
-                *status = FAILED;
-            }
+        if e.file_name().as_encoded_bytes().ends_with(b".lock") {
+            let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
+            locks.push((e.path(), is_dir));
         }
     }
+    true
 }
 
 /// Whether `s` is a SHA-256 in lowercase hex.
