@@ -1,10 +1,12 @@
 //! `eb-shard-weights` builds an `eb-stack stack shard --weights` TSV from run durations.
 #![allow(clippy::disallowed_methods)]
 
+mod common;
+
 use std::process::Command;
 
 fn bin() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_eb-shard-weights"));
+    let mut command = common::bin_cmd("eb-shard-weights", env!("CARGO_BIN_EXE_eb-shard-weights"));
     command.env_remove("EB_PIPELINE_RESULT");
     command.env_remove("EB_PIPELINE_TARGET");
     command

@@ -1,6 +1,8 @@
 //! `eb-junit` turns `eb-pipeline run --result` files into a JUnit report.
 #![allow(clippy::disallowed_methods)]
 
+mod common;
+
 use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
@@ -8,7 +10,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 fn bin() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_eb-junit"));
+    let mut command = common::bin_cmd("eb-junit", env!("CARGO_BIN_EXE_eb-junit"));
     command.env_remove("EB_PIPELINE_RESULT");
     command
 }
@@ -88,7 +90,7 @@ fn shard_weights_malformed() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(name);
         std::fs::write(&path, "{").unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_eb-shard-weights"))
+        let output = common::bin_cmd("eb-shard-weights", env!("CARGO_BIN_EXE_eb-shard-weights"))
             .arg(flag)
             .arg(&path)
             .env_remove("EB_PIPELINE_RESULT")

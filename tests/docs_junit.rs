@@ -1,9 +1,10 @@
+mod common;
+
 use std::path::PathBuf;
-use std::process::Command;
 
 #[test]
 fn junit_reference_documents_env_result_fallback() {
-    let help = Command::new(env!("CARGO_BIN_EXE_eb-junit"))
+    let help = common::bin_cmd("eb-junit", env!("CARGO_BIN_EXE_eb-junit"))
         .arg("--help")
         .output()
         .unwrap();

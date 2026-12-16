@@ -142,7 +142,7 @@ fn binaries_refuse_or_finish_promptly_for_fifo_and_directory_inputs() {
         );
 
         // eb-shard-weights --existing
-        let output = Command::new(env!("CARGO_BIN_EXE_eb-shard-weights"))
+        let output = common::bin_cmd("eb-shard-weights", env!("CARGO_BIN_EXE_eb-shard-weights"))
             .args(["--result"])
             .arg(&result)
             .args(["--existing"])
@@ -196,7 +196,7 @@ fn shard_weights_log_root_refuses_a_fifo_summary_promptly() {
     make_fifo(&summary);
 
     let output = wait_output_with_timeout(
-        Command::new(env!("CARGO_BIN_EXE_eb-shard-weights"))
+        common::bin_cmd("eb-shard-weights", env!("CARGO_BIN_EXE_eb-shard-weights"))
             .args(["--log-root"])
             .arg(&logs)
             .stdout(Stdio::piped())

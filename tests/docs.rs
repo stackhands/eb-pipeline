@@ -4,6 +4,8 @@
 //! prints.
 #![allow(clippy::disallowed_methods)]
 
+mod common;
+
 use eb_pipeline::schema::SECTIONS;
 use std::path::PathBuf;
 use std::process::Command;
@@ -120,7 +122,7 @@ fn run_tests_howto_matches_eb_test_map_cli() {
 
 #[test]
 fn publish_junit_howto_matches_eb_junit_cli() {
-    let missing = Command::new(env!("CARGO_BIN_EXE_eb-junit"))
+    let missing = common::bin_cmd("eb-junit", env!("CARGO_BIN_EXE_eb-junit"))
         .env_remove("EB_PIPELINE_RESULT")
         .output()
         .unwrap();

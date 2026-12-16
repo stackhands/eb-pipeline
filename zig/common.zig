@@ -74,9 +74,9 @@ pub fn formatErrno(gpa: Allocator, e: linux.E) ![]u8 {
 }
 
 /// Write all bytes to standard output (`fd 1`), treating a closed pipe
-/// (`EPIPE`) as successful completion and formatting any other write error as
-/// `"cannot write stdout: <os error>"`.
-pub fn writeStdoutChecked(gpa: Allocator, bytes: []const u8) !?[]u8 {
+/// (`EPIPE`) as successful completion and returning the raw formatted OS error
+/// string on any other write failure (null on success).
+pub fn writeStdoutRaw(gpa: Allocator, bytes: []const u8) !?[]u8 {
     const saved = sys.ignorePipeSignal();
     defer saved.restore();
     var off: usize = 0;
@@ -86,20 +86,34 @@ pub fn writeStdoutChecked(gpa: Allocator, bytes: []const u8) !?[]u8 {
         switch (e) {
             .SUCCESS => {
                 if (rc == 0) {
-                    return try std.fmt.allocPrint(gpa, "cannot write stdout: write zero", .{});
+                    return try gpa.dupe(u8, "write zero");
                 }
                 off += rc;
             },
             .INTR => continue,
             .PIPE => return null,
-            else => {
-                const msg = try formatErrno(gpa, e);
-                defer gpa.free(msg);
-                return try std.fmt.allocPrint(gpa, "cannot write stdout: {s}", .{msg});
-            },
+            else => return try formatErrno(gpa, e),
         }
     }
     return null;
+}
+
+/// Write all bytes to standard output (`fd 1`), treating a closed pipe
+/// (`EPIPE`) as successful completion and formatting any other write error as
+/// `"{prefix}: <os error>"`.
+pub fn writeStdoutPrefixed(gpa: Allocator, bytes: []const u8, prefix: []const u8) !?[]u8 {
+    if (try writeStdoutRaw(gpa, bytes)) |raw| {
+        defer gpa.free(raw);
+        return try std.fmt.allocPrint(gpa, "{s}: {s}", .{ prefix, raw });
+    }
+    return null;
+}
+
+/// Write all bytes to standard output (`fd 1`), treating a closed pipe
+/// (`EPIPE`) as successful completion and formatting any other write error as
+/// `"cannot write stdout: <os error>"`.
+pub fn writeStdoutChecked(gpa: Allocator, bytes: []const u8) !?[]u8 {
+    return writeStdoutPrefixed(gpa, bytes, "cannot write stdout");
 }
 
 /// Open a regular input file without blocking on a FIFO or special file,
@@ -247,6 +261,339 @@ pub fn realtimeMs() i64 {
     var ts: linux.timespec = undefined;
     _ = linux.clock_gettime(.REALTIME, &ts);
     return @as(i64, @intCast(ts.sec)) * 1000 + @divTrunc(@as(i64, @intCast(ts.nsec)), 1_000_000);
+}
+
+/// Format arbitrary bytes as UTF-8, replacing invalid UTF-8 sequences with
+/// U+FFFD (matching Rust's `OsStr::to_string_lossy` / `Path::display`).
+pub fn displayLossy(gpa: Allocator, bytes: []const u8) Allocator.Error![]u8 {
+    if (std.unicode.utf8ValidateSlice(bytes)) return gpa.dupe(u8, bytes);
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    var i: usize = 0;
+    while (i < bytes.len) {
+        const seq_len = std.unicode.utf8ByteSequenceLength(bytes[i]) catch 0;
+        if (seq_len > 0 and i + seq_len <= bytes.len and std.unicode.utf8ValidateSlice(bytes[i .. i + seq_len])) {
+            try out.appendSlice(gpa, bytes[i .. i + seq_len]);
+            i += seq_len;
+        } else {
+            try out.appendSlice(gpa, "\xef\xbf\xbd");
+            i += 1;
+        }
+    }
+    return out.toOwnedSlice(gpa);
+}
+
+/// Consume the next non-empty command-line value, refusing another `--` long
+/// option as that value (matches `util::separate_os_value`).
+pub fn separateOsValue(args: []const []const u8, idx: *usize) ?[]const u8 {
+    if (idx.* >= args.len) return null;
+    const v = args[idx.*];
+    idx.* += 1;
+    if (v.len == 0 or std.mem.startsWith(u8, v, "--")) return null;
+    return v;
+}
+
+/// Non-empty valid-UTF-8 environment variable value (matches `util::env_value`).
+pub fn envValue(e: env.Env, name: []const u8) ?[]const u8 {
+    const val = e.get(name) orelse return null;
+    if (val.len == 0) return null;
+    if (!std.unicode.utf8ValidateSlice(val)) return null;
+    return val;
+}
+
+fn parentDir(path: []const u8) []const u8 {
+    if (std.fs.path.dirname(path)) |d| {
+        if (d.len > 0) return d;
+    }
+    return ".";
+}
+
+/// Resolve a path as far as the filesystem permits (matches `util::resolved_path`).
+pub fn resolvedPath(gpa: Allocator, path: []const u8) Allocator.Error![]u8 {
+    var rbuf: [sys.path_max]u8 = undefined;
+    if (fsx.realpath(fsx.cwd, path, &rbuf)) |real| {
+        return gpa.dupe(u8, real);
+    } else |_| {}
+
+    const parent = parentDir(path);
+    const base = std.fs.path.basename(path);
+    if (base.len > 0) {
+        if (fsx.realpath(fsx.cwd, parent, &rbuf)) |real_parent| {
+            return std.fs.path.join(gpa, &.{ real_parent, base });
+        } else |_| {}
+    }
+
+    if (std.fs.path.isAbsolute(path)) {
+        return gpa.dupe(u8, path);
+    }
+    if (fsx.realpath(fsx.cwd, ".", &rbuf)) |here| {
+        return std.fs.path.join(gpa, &.{ here, path });
+    } else |_| {}
+    return gpa.dupe(u8, path);
+}
+
+/// Whether two paths name the same file, including through symbolic or hard
+/// links (matches `util::paths_alias`).
+pub fn pathsAlias(gpa: Allocator, path_a: []const u8, path_b: []const u8) Allocator.Error!bool {
+    const ra = try resolvedPath(gpa, path_a);
+    defer gpa.free(ra);
+    const rb = try resolvedPath(gpa, path_b);
+    defer gpa.free(rb);
+    if (std.mem.eql(u8, ra, rb)) return true;
+
+    const sta = fsx.statAt(fsx.cwd, path_a, true) catch return false;
+    const stb = fsx.statAt(fsx.cwd, path_b, true) catch return false;
+    return sta.dev == stb.dev and sta.ino == stb.ino;
+}
+
+pub const NamedInput = struct {
+    option: []const u8,
+    path: ?[]const u8,
+};
+
+/// Refuse an output path that aliases any input path (`"-"` means stdout).
+/// Returns an owned error string on conflict, or `null` when safe.
+pub fn refuseOutputAlias(
+    gpa: Allocator,
+    output_option: []const u8,
+    output: ?[]const u8,
+    inputs: []const NamedInput,
+) Allocator.Error!?[]u8 {
+    const out_path = output orelse return null;
+    if (std.mem.eql(u8, out_path, "-")) return null;
+    for (inputs) |inp| {
+        const in_path = inp.path orelse continue;
+        if (try pathsAlias(gpa, in_path, out_path)) {
+            const res = try resolvedPath(gpa, in_path);
+            defer gpa.free(res);
+            const shown = try displayLossy(gpa, res);
+            defer gpa.free(shown);
+            return try std.fmt.allocPrint(
+                gpa,
+                "{s} and {s} must name different files, both resolve to {s}",
+                .{ inp.option, output_option, shown },
+            );
+        }
+    }
+    return null;
+}
+
+/// Why a duration in seconds is invalid (matches `util::DurationError`).
+pub const DurationError = enum {
+    invalid,
+    too_large,
+};
+
+/// Validate a duration in seconds with an optional exclusive upper bound
+/// (matches `util::checked_duration_seconds`).
+pub fn checkedDurationSeconds(seconds: f64, max_seconds: ?f64) union(enum) { ok: f64, err: DurationError } {
+    if (!std.math.isFinite(seconds) or seconds < 0.0) {
+        return .{ .err = .invalid };
+    }
+    if (max_seconds) |max| {
+        if (seconds >= max) return .{ .err = .too_large };
+    }
+    return .{ .ok = seconds };
+}
+
+/// Parse a JSON file written by `producer` (matches `exit::read_json_output`).
+/// Numbers are preserved as `.number_string` for exact integer/float/overflow handling.
+pub const JsonLoad = union(enum) {
+    ok: struct {
+        bytes: []u8,
+        parsed: std.json.Parsed(std.json.Value),
+    },
+    err: []u8,
+};
+
+pub fn readJsonOutput(gpa: Allocator, path: []const u8, producer: []const u8) !JsonLoad {
+    const shown = try displayLossy(gpa, path);
+    defer gpa.free(shown);
+
+    const fd = openRegularFile(path) catch |err| {
+        const os_err = try formatOsError(gpa, err);
+        defer gpa.free(os_err);
+        return .{ .err = try std.fmt.allocPrint(gpa, "cannot read {s}: {s}", .{ shown, os_err }) };
+    };
+    defer sys.close(fd);
+
+    const max_json_bytes: usize = 256 * 1024 * 1024;
+    const bytes = fsx.readAll(gpa, fd, max_json_bytes) catch |err| {
+        const detail = switch (err) {
+            error.StreamTooLong => try gpa.dupe(u8, "file exceeds size limit"),
+            error.OutOfMemory => return error.OutOfMemory,
+            else => |e| try formatOsError(gpa, e),
+        };
+        defer gpa.free(detail);
+        return .{ .err = try std.fmt.allocPrint(gpa, "cannot read {s}: {s}", .{ shown, detail }) };
+    };
+    errdefer gpa.free(bytes);
+
+    if (!std.unicode.utf8ValidateSlice(bytes)) {
+        gpa.free(bytes);
+        return .{ .err = try std.fmt.allocPrint(gpa, "{s} wrote invalid JSON to {s}: invalid UTF-8", .{ producer, shown }) };
+    }
+
+    const parsed = std.json.parseFromSlice(std.json.Value, gpa, bytes, .{
+        .parse_numbers = false,
+        .duplicate_field_behavior = .use_last,
+    }) catch |err| {
+        gpa.free(bytes);
+        return .{ .err = try std.fmt.allocPrint(gpa, "{s} wrote invalid JSON to {s}: {s}", .{ producer, shown, @errorName(err) }) };
+    };
+    return .{ .ok = .{ .bytes = bytes, .parsed = parsed } };
+}
+
+/// Extract an `i64` from a `std.json.Value` (matches `serde_json::Number::as_i64`,
+/// rejecting fractional or scientific notation).
+pub fn jsonAsI64(v: std.json.Value) ?i64 {
+    return switch (v) {
+        .integer => |n| n,
+        .number_string => |s| std.fmt.parseInt(i64, s, 10) catch null,
+        else => null,
+    };
+}
+
+/// Extract a `u64` from a `std.json.Value` (matches `serde_json::Number::as_u64`).
+pub fn jsonAsU64(v: std.json.Value) ?u64 {
+    return switch (v) {
+        .integer => |n| if (n >= 0) @as(u64, @intCast(n)) else null,
+        .number_string => |s| std.fmt.parseInt(u64, s, 10) catch null,
+        else => null,
+    };
+}
+
+/// Extract a finite `f64` from a `std.json.Value` (matches `serde_json::Number::as_f64`).
+pub fn jsonAsF64(v: std.json.Value) ?f64 {
+    return switch (v) {
+        .integer => |n| @as(f64, @floatFromInt(n)),
+        .float => |f| if (std.math.isFinite(f)) f else null,
+        .number_string => |s| blk: {
+            const f = std.fmt.parseFloat(f64, s) catch break :blk null;
+            if (!std.math.isFinite(f)) break :blk null;
+            break :blk f;
+        },
+        else => null,
+    };
+}
+
+/// Package name and version of an easyconfig file name `Name-version[-toolchain].eb`
+/// (matches `util::package_of`).
+pub const PackageName = struct {
+    name: []u8,
+    version: ?[]u8,
+
+    pub fn deinit(self: PackageName, gpa: Allocator) void {
+        gpa.free(self.name);
+        if (self.version) |v| gpa.free(v);
+    }
+};
+
+pub fn packageOf(gpa: Allocator, easyconfig: []const u8) Allocator.Error!PackageName {
+    const base = if (std.mem.lastIndexOfScalar(u8, easyconfig, '/')) |idx|
+        easyconfig[idx + 1 ..]
+    else
+        easyconfig;
+    const stem = if (std.mem.endsWith(u8, base, ".eb"))
+        base[0 .. base.len - 3]
+    else
+        base;
+
+    var parts: std.ArrayList([]const u8) = .empty;
+    defer parts.deinit(gpa);
+    var it = std.mem.splitScalar(u8, stem, '-');
+    while (it.next()) |p| try parts.append(gpa, p);
+
+    var i: usize = 0;
+    while (i < parts.items.len) : (i += 1) {
+        if (i > 0 and parts.items[i].len > 0 and std.ascii.isDigit(parts.items[i][0])) {
+            break;
+        }
+    }
+
+    var name_buf: std.ArrayList(u8) = .empty;
+    errdefer name_buf.deinit(gpa);
+    for (parts.items[0..i], 0..) |part, idx| {
+        if (idx > 0) try name_buf.append(gpa, '-');
+        try name_buf.appendSlice(gpa, part);
+    }
+    const name = try name_buf.toOwnedSlice(gpa);
+    errdefer gpa.free(name);
+    const version = if (i < parts.items.len) try gpa.dupe(u8, parts.items[i]) else null;
+    return .{ .name = name, .version = version };
+}
+
+/// Module path of an easyconfig relative to `<modules_root>/all`, without `.eb`
+/// (matches `plan::module_rel`).
+pub fn moduleRel(gpa: Allocator, easyconfig: []const u8) Allocator.Error!?[]u8 {
+    const pkg = try packageOf(gpa, easyconfig);
+    defer pkg.deinit(gpa);
+
+    const base = if (std.mem.lastIndexOfScalar(u8, easyconfig, '/')) |idx|
+        easyconfig[idx + 1 ..]
+    else
+        easyconfig;
+    const stem = if (std.mem.endsWith(u8, base, ".eb"))
+        base[0 .. base.len - 3]
+    else
+        base;
+
+    if (!std.mem.startsWith(u8, stem, pkg.name)) return null;
+    if (stem.len <= pkg.name.len or stem[pkg.name.len] != '-') return null;
+    const version = stem[pkg.name.len + 1 ..];
+    return try std.fmt.allocPrint(gpa, "{s}/{s}", .{ pkg.name, version });
+}
+
+fn isLeapYear(year: u32) bool {
+    return (year % 4 == 0 and year % 100 != 0) or (year % 400 == 0);
+}
+
+/// Whether `s` is a valid UTC log stamp `YYYYMMDD_HHMMSS` (matches `util::is_log_stamp`).
+pub fn isLogStamp(s: []const u8) bool {
+    if (s.len != 15 or s[8] != '_') return false;
+    for (s[0..8]) |c| if (!std.ascii.isDigit(c)) return false;
+    for (s[9..15]) |c| if (!std.ascii.isDigit(c)) return false;
+
+    const year = std.fmt.parseInt(u32, s[0..4], 10) catch return false;
+    const month = std.fmt.parseInt(u32, s[4..6], 10) catch return false;
+    const day = std.fmt.parseInt(u32, s[6..8], 10) catch return false;
+    const hour = std.fmt.parseInt(u32, s[9..11], 10) catch return false;
+    const min = std.fmt.parseInt(u32, s[11..13], 10) catch return false;
+    const sec = std.fmt.parseInt(u32, s[13..15], 10) catch return false;
+
+    if (month < 1 or month > 12) return false;
+    const max_day: u32 = switch (month) {
+        1, 3, 5, 7, 8, 10, 12 => 31,
+        4, 6, 9, 11 => 30,
+        2 => if (isLeapYear(year)) 29 else 28,
+        else => unreachable,
+    };
+    if (day < 1 or day > max_day) return false;
+    if (hour > 23 or min > 59 or sec > 59) return false;
+    return true;
+}
+
+test "moduleRel matches easyconfig naming conventions" {
+    const gpa = std.testing.allocator;
+    const a = (try moduleRel(gpa, "GROMACS-2024.1-foss-2023b.eb")).?;
+    defer gpa.free(a);
+    try std.testing.expectEqualStrings("GROMACS/2024.1-foss-2023b", a);
+
+    const b = (try moduleRel(gpa, "/tmp/dir/foo-bar-1.2.3-GCCcore-13.2.0.eb")).?;
+    defer gpa.free(b);
+    try std.testing.expectEqualStrings("foo-bar/1.2.3-GCCcore-13.2.0", b);
+
+    try std.testing.expectEqual(@as(?[]u8, null), try moduleRel(gpa, "NoVersion.eb"));
+}
+
+test "isLogStamp validates calendar dates and clock fields" {
+    try std.testing.expect(isLogStamp("20261117_090000"));
+    try std.testing.expect(isLogStamp("20240229_235959"));
+    try std.testing.expect(!isLogStamp("20250229_235959"));
+    try std.testing.expect(!isLogStamp("20261301_000000"));
+    try std.testing.expect(!isLogStamp("20261117_240000"));
+    try std.testing.expect(!isLogStamp("20261117-090000"));
+    try std.testing.expect(!isLogStamp("20261117_09000"));
 }
 
 test "splitOsFlagValue splits UTF-8 flag with arbitrary value bytes" {

@@ -10,7 +10,7 @@ use std::time::Duration;
 const LIMIT: Duration = Duration::from_secs(30);
 
 fn bin() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_eb-admin-report"));
+    let mut command = common::bin_cmd("eb-admin-report", env!("CARGO_BIN_EXE_eb-admin-report"));
     command
         .env_remove("EB_PIPELINE_RESULT")
         .stdin(Stdio::null())

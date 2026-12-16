@@ -63,8 +63,89 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(cvmfs_exe);
 
+    // Phase 2: `classify`, `eb-admin-report`, `eb-junit`, `eb-shard-weights`.
+    const classify_mod = b.createModule(.{
+        .root_source_file = b.path("zig/classify.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+        .imports = &.{
+            .{ .name = "zig_common", .module = zig_common_mod },
+            .{ .name = "eb_common", .module = shared_mod },
+        },
+    });
+
+    const admin_report_mod = b.createModule(.{
+        .root_source_file = b.path("zig/eb_admin_report.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+        .imports = &.{
+            .{ .name = "zig_common", .module = zig_common_mod },
+            .{ .name = "build_options", .module = build_options_mod },
+            .{ .name = "eb_common", .module = shared_mod },
+            .{ .name = "classify", .module = classify_mod },
+        },
+    });
+    admin_report_mod.addAnonymousImport("eb_admin_report_help", .{
+        .root_source_file = b.path("src/bin/eb-admin-report-help.txt"),
+    });
+    b.installArtifact(b.addExecutable(.{
+        .name = "eb-admin-report",
+        .root_module = admin_report_mod,
+        .linkage = .static,
+    }));
+
+    const junit_mod = b.createModule(.{
+        .root_source_file = b.path("zig/eb_junit.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+        .imports = &.{
+            .{ .name = "zig_common", .module = zig_common_mod },
+            .{ .name = "build_options", .module = build_options_mod },
+            .{ .name = "eb_common", .module = shared_mod },
+        },
+    });
+    junit_mod.addAnonymousImport("eb_junit_help", .{
+        .root_source_file = b.path("src/bin/eb-junit-help.txt"),
+    });
+    b.installArtifact(b.addExecutable(.{
+        .name = "eb-junit",
+        .root_module = junit_mod,
+        .linkage = .static,
+    }));
+
+    const shard_weights_mod = b.createModule(.{
+        .root_source_file = b.path("zig/eb_shard_weights.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+        .imports = &.{
+            .{ .name = "zig_common", .module = zig_common_mod },
+            .{ .name = "build_options", .module = build_options_mod },
+            .{ .name = "eb_common", .module = shared_mod },
+        },
+    });
+    shard_weights_mod.addAnonymousImport("eb_shard_weights_help", .{
+        .root_source_file = b.path("src/bin/eb-shard-weights-help.txt"),
+    });
+    b.installArtifact(b.addExecutable(.{
+        .name = "eb-shard-weights",
+        .root_module = shard_weights_mod,
+        .linkage = .static,
+    }));
+
     const test_step = b.step("test", "Run Zig unit tests for eb-pipeline modules");
-    for ([_]*std.Build.Module{ shared_mod, cvmfs_archive_mod, cvmfs_mod }) |m| {
+    for ([_]*std.Build.Module{
+        shared_mod,
+        cvmfs_archive_mod,
+        cvmfs_mod,
+        classify_mod,
+        admin_report_mod,
+        junit_mod,
+        shard_weights_mod,
+    }) |m| {
         const unit = b.addTest(.{ .root_module = m });
         test_step.dependOn(&b.addRunArtifact(unit).step);
     }

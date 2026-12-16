@@ -1,10 +1,12 @@
 //! XML-safe testcase name handling for `eb-junit`.
 #![allow(clippy::disallowed_methods)]
 
+mod common;
+
 use std::process::Command;
 
 fn bin() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_eb-junit"))
+    common::bin_cmd("eb-junit", env!("CARGO_BIN_EXE_eb-junit"))
 }
 
 #[test]

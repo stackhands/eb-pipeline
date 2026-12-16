@@ -63,7 +63,7 @@ fn shard_weights_closed() {
         r#"{"kind":"result","target":"cpu","lines":[{"easyconfig":"A-1.0.eb","phase":"build","status":"success","duration_seconds":1.0}]}"#,
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_eb-shard-weights"))
+    let output = common::bin_cmd("eb-shard-weights", env!("CARGO_BIN_EXE_eb-shard-weights"))
         .args(["--result"])
         .arg(&result)
         .env_remove("EB_PIPELINE_RESULT")
@@ -120,7 +120,7 @@ fn junit_closed() {
         r#"{"kind":"result","schema_version":1,"site":"s","target":"t","build_type":"b","run_id":"r","exit_code":0,"lines":[]}"#,
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_eb-junit"))
+    let output = common::bin_cmd("eb-junit", env!("CARGO_BIN_EXE_eb-junit"))
         .args(["--result"])
         .arg(&path)
         .env_remove("EB_PIPELINE_RESULT")
