@@ -115,19 +115,20 @@ pub fn canon(p: &Path) -> Result<PathBuf, String> {
     Ok(c)
 }
 
-/// Deduplicate canonical share paths, dropping any directory already covered
-/// by an ancestor share and ordering shallower roots first so a later mount
-/// never shadows an earlier child mount.
-pub fn collapse_shares(mut dirs: Vec<PathBuf>) -> Vec<PathBuf> {
-    dirs.sort_by_key(|d| d.components().count());
-    let mut kept: Vec<PathBuf> = Vec::with_capacity(dirs.len());
+/// Deduplicate canonical share paths and drop any directory that lies inside
+/// another share, keeping the order, so no mount can shadow another.
+pub fn collapse_shares(dirs: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut unique: Vec<PathBuf> = Vec::with_capacity(dirs.len());
     for d in dirs {
-        if kept.iter().any(|r| d.starts_with(r)) {
-            continue;
+        if !unique.contains(&d) {
+            unique.push(d);
         }
-        kept.push(d);
     }
-    kept
+    unique
+        .iter()
+        .filter(|d| !unique.iter().any(|r| r != *d && d.starts_with(r)))
+        .cloned()
+        .collect()
 }
 
 /// Whether `p` is visible in the guest: inside a share, or anywhere when the
@@ -818,7 +819,7 @@ mod tests {
     }
 
     #[test]
-    fn shares_are_deduplicated_and_ordered_parent_before_child() {
+    fn a_share_inside_another_is_dropped_and_the_order_is_kept() {
         let collapsed = collapse_shares(vec![
             PathBuf::from("/a/b/job-1"),
             PathBuf::from("/a/bc"),
