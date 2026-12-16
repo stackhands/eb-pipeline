@@ -23,6 +23,7 @@ kind = "site"
 name = "t"
 [scheduler]
 kind = "slurm"
+launch = "/opt/slurm/bin/srun"
 [phase_defaults]
 build = "-p batch -c 4"
 short = "-p batch -c 1"
@@ -74,7 +75,7 @@ fn unknown_keys_are_rejected() {
 
 #[test]
 fn missing_required_sections_are_rejected() {
-    let cut = "[scheduler]\nkind = \"slurm\"\n";
+    let cut = "[scheduler]\nkind = \"slurm\"\nlaunch = \"/opt/slurm/bin/srun\"\n";
     assert!(MINIMAL.contains(cut));
     assert!(site::parse(&MINIMAL.replace(cut, "")).is_err(), "{cut}");
 }
@@ -85,7 +86,7 @@ fn a_site_without_modules_loads_nothing() {
     assert!(MINIMAL.contains(cut));
     let s = site::parse(&MINIMAL.replace(cut, "")).expect("[modules] is optional");
     assert!(s.modules.init.is_empty());
-    assert!(s.modules.shell_init.is_none());
+    assert!(s.modules.lmod_cmd.is_none());
     assert!(site::validate(&s, None).is_empty());
 }
 
@@ -113,7 +114,7 @@ fn defaults_and_overrides_resolve() {
     assert_eq!(
         launch,
         [
-            "srun",
+            "/opt/slurm/bin/srun",
             "--job-name=t-production-build",
             "-p",
             "batch",
@@ -603,7 +604,7 @@ fn workstation_template_plans_no_scheduler_command() {
             assert!(
                 !argv
                     .iter()
-                    .any(|a| a == "srun" || a == "sbatch" || a == "salloc"),
+                    .any(|a| a.ends_with("srun") || a == "sbatch" || a == "salloc"),
                 "{}: {argv:?}",
                 p["name"]
             );
@@ -612,11 +613,11 @@ fn workstation_template_plans_no_scheduler_command() {
 }
 
 #[test]
-fn check_warns_when_admission_has_no_live_jobs_cmd() {
+fn check_warns_when_admission_has_no_live_jobs_user() {
     let d = tempfile::tempdir().unwrap();
     let path = d.path().join("site.toml");
     let text = std::fs::read_to_string(example("eessi-site.toml")).unwrap();
-    let without = text.replace("live_jobs_cmd = \"/opt/eb-tools/bin/live-jobs\"\n", "");
+    let without = text.replace("live_jobs_user = \"build-user\"\n", "");
     assert_ne!(without, text);
     for (site, warns) in [(without, true), (text, false)] {
         std::fs::write(&path, site).unwrap();
@@ -624,7 +625,7 @@ fn check_warns_when_admission_has_no_live_jobs_cmd() {
         let err = String::from_utf8(o.stderr).unwrap();
         assert_eq!(o.status.code(), Some(0), "{err}");
         assert_eq!(
-            err.contains("admission.live_jobs_cmd is unset"),
+            err.contains("admission.live_jobs_user is unset"),
             warns,
             "{err}"
         );
@@ -1168,6 +1169,68 @@ fn cpu_shard_site(route: &str) -> String {
 }
 
 #[test]
+fn cpu_prerequisites_without_cpu_args_launch_with_the_build_args() {
+    // A target that names no CPU role: `stack shard --lift-cpu-prerequisites`
+    // still lifts its CPU lines into a unit of their own, which must not
+    // launch with no allocation at all and land on the default partition.
+    let base = format!(
+        "{}\n[shards]\ncount = 2\neasyconfigs = [\"/opt/ec\"]\n[sources]\n",
+        MINIMAL
+    );
+    let d = tempfile::tempdir().unwrap();
+    let sp = d.path().join("sp");
+    std::fs::create_dir(&sp).unwrap();
+    std::fs::write(sp.join("cpu.list"), "Pre-1.0.eb\n").unwrap();
+    std::fs::write(sp.join("s.list"), "Foo-1.0.eb\n").unwrap();
+    std::fs::write(
+        sp.join("plan.json"),
+        r#"{"cpu_prerequisites":{"file":"cpu.list"},"shards":[{"name":"shard-01","file":"s.list"}]}"#,
+    )
+    .unwrap();
+    let l = d.path().join("l.txt");
+    std::fs::write(&l, "Pre-1.0.eb\nFoo-1.0.eb\n").unwrap();
+    let launch = |site: &str| {
+        let s = d.path().join("site.toml");
+        std::fs::write(&s, site).unwrap();
+        let o = bin()
+            .args(["plan", "--site"])
+            .arg(&s)
+            .arg("--list")
+            .arg(&l)
+            .args([
+                "--target",
+                "cpu",
+                "--build-type",
+                "production",
+                "--shard-plan",
+            ])
+            .arg(&sp)
+            .output()
+            .unwrap();
+        assert_eq!(
+            o.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        let cmds = phase(&v, "build")["commands"].as_array().unwrap().clone();
+        let argv = |name: &str| {
+            let c = cmds.iter().find(|c| c["name"] == name).unwrap();
+            let a = argv_of(c);
+            a[..a.iter().position(|x| x == "bash" || x == "eb").unwrap()].join(" ")
+        };
+        (argv("build:Pre-1.0"), argv("build:Foo-1.0"))
+    };
+    let (pre, foo) = launch(&base);
+    assert!(pre.contains("-p big -c 64"), "{pre}");
+    assert_eq!(pre, foo);
+    // a CPU role of its own still wins
+    let (pre, _) = launch(&base.replace("[phase_defaults]", "[phase_defaults]\ncpu = \"-p c\""));
+    assert!(pre.ends_with("-p c"), "{pre}");
+}
+
+#[test]
 fn route_renders_args_env_and_separator() {
     let site =
         cpu_shard_site(ROUTE).replace("[phase_defaults]", "[phase_defaults]\ncpu = \"-p c\"");
@@ -1228,7 +1291,7 @@ fn route_renders_args_env_and_separator() {
         ]
     );
     // the phase command follows the separator
-    assert_eq!(a[sep + 1], "srun");
+    assert_eq!(a[sep + 1], "/opt/slurm/bin/srun");
     assert!(a.contains(&"eb".to_string()));
     assert_eq!(pre["env"]["MARK"], format!("{log}/build"));
     assert_eq!(pre["env"]["EB_PIPELINE_ROUTE_RUNTIME_ROOT"], "/opt/rt");
@@ -1239,7 +1302,7 @@ fn route_renders_args_env_and_separator() {
     assert_eq!(pre["env"]["EB_PIPELINE_ROUTE_RECEIPT_DIGEST"], "${DIGEST}");
     // a non CPU-role command is not routed
     let foo = cmds.iter().find(|c| c["name"] == "build:Foo-1.0").unwrap();
-    assert_eq!(argv_of(foo)[0], "srun");
+    assert_eq!(argv_of(foo)[0], "/opt/slurm/bin/srun");
     assert!(foo.get("env").is_none());
 }
 
@@ -1289,14 +1352,20 @@ fn route_phases_select_what_is_routed() {
     };
     // default: build only
     let (src, build) = routed("");
-    assert_eq!((src.as_str(), build.as_str()), ("srun", "/opt/r/route"));
+    assert_eq!(
+        (src.as_str(), build.as_str()),
+        ("/opt/slurm/bin/srun", "/opt/r/route")
+    );
     let (src, build) = routed("phases = [\"build\", \"sources\"]\n");
     assert_eq!(
         (src.as_str(), build.as_str()),
         ("/opt/r/route", "/opt/r/route")
     );
     let (src, build) = routed("phases = [\"sources\"]\n");
-    assert_eq!((src.as_str(), build.as_str()), ("/opt/r/route", "srun"));
+    assert_eq!(
+        (src.as_str(), build.as_str()),
+        ("/opt/r/route", "/opt/slurm/bin/srun")
+    );
 }
 
 #[test]
@@ -1307,7 +1376,7 @@ fn route_without_args_keeps_the_zero_one_argv() {
         [0]["phases"]["cpu"]["launch"]
         .clone();
     assert_eq!(launch[0], "/opt/r/route");
-    assert_eq!(launch[1], "srun");
+    assert_eq!(launch[1], "/opt/slurm/bin/srun");
     assert!(!launch.to_string().contains("\"--\""));
 }
 
@@ -1574,6 +1643,56 @@ fn cache_init_module_default_and_override() {
         .is_none());
 }
 
+#[test]
+fn cache_finalize_runs_the_argv_through_the_exec_step() {
+    let site = format!(
+        "{MINIMAL}\n[caches]\nfinalize = [\"${{EBROOTPYTHON}}/bin/python3\", \"-I\", \"f.py\"]\nbindings = \"/opt/b.json\"\nbindings_sha256 = \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\ninit_module = \"2026\"\nmodules = [\"Py/3\", \"X/1\"]\n[[caches.targets]]\ntarget = \"cpu\"\nconfig = \"/opt/c\"\nconfig_sha256 = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\nkeep_env = [\"PREFIX\", \"OTHER\"]\n"
+    );
+    let v = plan_of(&site, "Foo-1.0.eb\n", "cpu");
+    let c = &phase(&v, "caches")["commands"][0];
+    let a = argv_of(c);
+    let i = a.iter().position(|x| x == "cache-finalize").unwrap();
+    assert_eq!(a[i - 1], "exec");
+    assert_eq!(
+        a[i + 1..],
+        ["--", "${EBROOTPYTHON}/bin/python3", "-I", "f.py"]
+    );
+    let env = &c["env"];
+    assert_eq!(
+        env["EB_PIPELINE_CACHE_CONFIG_SHA256"],
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    );
+    assert_eq!(
+        env["EB_PIPELINE_CACHE_BINDINGS_SHA256"],
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    );
+    assert_eq!(env["EB_PIPELINE_CACHE_MODULES"], "Py/3 X/1");
+    assert_eq!(env["EB_PIPELINE_CACHE_KEEP_ENV"], "PREFIX OTHER");
+    assert_eq!(env["EB_PIPELINE_CACHE_INIT_MODULE"], "2026");
+}
+
+#[test]
+fn cache_finalize_needs_its_pins_and_an_explicit_program() {
+    let good = format!(
+        "{MINIMAL}\n[caches]\nfinalize = [\"/usr/bin/python3\"]\nbindings = \"/opt/b\"\nbindings_sha256 = \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\ninit_module = \"m\"\n[[caches.targets]]\ntarget = \"cpu\"\nconfig = \"/opt/c\"\nconfig_sha256 = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n"
+    );
+    let errs = |text: &str| site::validate(&site::parse(text).unwrap(), None);
+    assert!(errs(&good).is_empty(), "{:?}", errs(&good));
+    let cases = [
+        (good.replace("config_sha256 = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n", ""), "config_sha256 is required"),
+        (good.replace("config_sha256 = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"", "config_sha256 = \"AB\""), "config_sha256 is not 64"),
+        (good.replace("bindings_sha256 = \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\n", ""), "bindings_sha256: required"),
+        (good.replace("/usr/bin/python3", "python3"), "not an absolute path"),
+        (good.replace("init_module = \"m\"\n", ""), "no init_module"),
+        (good.replace("[caches]\n", "[caches]\ncommand = \"/opt/w\"\n"), "not both"),
+        (good.replace("config_sha256 = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n", "config_sha256 = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\nkeep_env = [\"A-B\"]\n"), "not a variable name"),
+    ];
+    for (text, want) in cases {
+        let e = errs(&text);
+        assert!(e.iter().any(|m| m.contains(want)), "{want}: {e:?}");
+    }
+}
+
 fn fetch_argvs(v: &serde_json::Value) -> Vec<Vec<String>> {
     phase(v, "sources")["commands"]
         .as_array()
@@ -1704,14 +1823,10 @@ fn shard_command_runs_inside_the_module_wrapper() {
     let v = plan_of(&site, "Foo-1.0.eb\n", "other");
     let a = argv_of(&phase(&v, "shard")["commands"][0]);
     let i = a
-        .iter()
-        .position(|x| x == resolve::MODULE_SCRIPT)
+        .windows(3)
+        .position(|w| w == ["exec", "modules", "--"])
         .unwrap_or_else(|| panic!("no module wrapper in {a:?}"));
-    assert_eq!(a[i - 2..i], ["bash", "-c"]);
-    assert_eq!(
-        a[i + 1..i + 5],
-        ["eb-pipeline", "eb-stack", "stack", "shard"]
-    );
+    assert_eq!(a[i + 3..i + 6], ["eb-stack", "stack", "shard"]);
 }
 
 #[test]
@@ -1734,7 +1849,19 @@ fn plan_gives_each_staged_line_its_own_run_id() {
             a[i + 1].clone()
         })
         .collect();
-    assert_eq!(ids, ["<run-id>-Foo-1.0", "<run-id>-Foo-1.0.2"]);
+    let id = |s: &str| {
+        use sha2::{Digest, Sha256};
+        let d = Sha256::digest(format!("<run-id>-{s}").as_bytes());
+        format!(
+            "ebp-{}",
+            d.iter()
+                .take(8)
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        )
+    };
+    assert_eq!(ids, [id("Foo-1.0"), id("Foo-1.0.2")]);
+    assert!(ids.iter().all(|i| i.len() == 20), "{ids:?}");
 }
 
 #[test]
@@ -1862,6 +1989,61 @@ fn a_staged_line_waits_a_bounded_time_for_the_state_root_lock() {
 }
 
 #[test]
+fn with_gids_eb_pipeline_prepares_a_staged_line_itself() {
+    let d = tempfile::tempdir().unwrap();
+    for m in ["VASP6/6.5.1-foss-2025a", "Foo/1.0"] {
+        std::fs::create_dir_all(d.path().join("all").join(m).parent().unwrap()).unwrap();
+        #[allow(clippy::disallowed_methods)]
+        std::fs::write(d.path().join(format!("all/{m}.lua")), "").unwrap();
+    }
+    let target = with_target(&format!("modules_root = \"{}\"", d.path().display()));
+    let licences =
+        "[licences]\n[licences.groups]\nVASP6 = \"vasp6\"\n[licences.gids]\nvasp6 = 4242\n";
+    let site = format!("{target}\n[rebuild]\nstaged = true\n{licences}");
+    let v = plan_of(
+        &site,
+        "VASP6-6.5.1-foss-2025a.eb --rebuild\nFoo-1.0.eb --rebuild\n",
+        "other",
+    );
+    let builds: Vec<Vec<String>> = phase(&v, "build")["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(argv_of)
+        .filter(|a| a.iter().any(|x| x == "--prepare"))
+        .collect();
+    assert_eq!(builds.len(), 2, "{builds:?}");
+    let prepare_of = |n: usize| {
+        let a = &builds[n];
+        let i = a.iter().position(|x| x == "--prepare").unwrap();
+        let end = i + a[i..].iter().position(|x| x == "--").unwrap();
+        a[i + 1..end].to_vec()
+    };
+    let licensed = prepare_of(0);
+    assert!(licensed[0].ends_with("eb-pipeline"), "{licensed:?}");
+    assert_eq!(
+        licensed[1..],
+        [
+            "--prepare-arg=exec",
+            "--prepare-arg=staged-prepare",
+            "--prepare-arg=--gid=4242"
+        ]
+    );
+    assert_eq!(
+        prepare_of(1)[1..],
+        ["--prepare-arg=exec", "--prepare-arg=staged-prepare"]
+    );
+    // A site's own program wins.
+    let own =
+        format!("{target}\n[rebuild]\nstaged = true\nprepare = \"/site/prepare\"\n{licences}");
+    let v = plan_of(&own, "VASP6-6.5.1-foss-2025a.eb --rebuild\n", "other");
+    let a = argv_of(&phase(&v, "build")["commands"][0]);
+    let i = a.iter().position(|x| x == "--prepare").unwrap();
+    assert_eq!(a[i + 1], "/site/prepare");
+    assert!(!a.iter().any(|x| x.starts_with("--prepare-arg")), "{a:?}");
+}
+
+#[test]
 fn per_target_paths_take_the_target_placeholder_only() {
     let errs = |text: String| site::validate(&site::parse(&text).unwrap(), None);
     let build_path = |p: &str| MINIMAL.replace("/scratch/x/build", p);
@@ -1938,20 +2120,23 @@ fn a_job_dir_is_resolved_inside_each_job_before_the_command() {
     for c in phase(&v, "build")["commands"].as_array().unwrap() {
         let a = argv_of(c);
         let i = a
-            .iter()
-            .position(|x| x == resolve::JOB_DIR_SCRIPT)
+            .windows(2)
+            .position(|w| w == ["exec", "job-dir"])
             .unwrap_or_else(|| panic!("no job directory wrapper in {a:?}"));
-        assert_eq!(a[..2], ["srun", "--job-name=t-production-build"], "{a:?}");
-        assert_eq!(a[i - 2..i], ["bash", "-c"]);
-        assert_eq!(a[i + 1], "eb-pipeline");
-        assert_eq!(a[i + 4], resolve::MODULE_SCRIPT, "{a:?}");
+        assert_eq!(
+            a[..2],
+            ["/opt/slurm/bin/srun", "--job-name=t-production-build"],
+            "{a:?}"
+        );
+        assert_eq!(a[i + 2], "--", "{a:?}");
+        assert_eq!(a[i + 4..i + 7], ["exec", "modules", "--"], "{a:?}");
     }
     let without = plan_of(MINIMAL, "Foo-1.0-foss-2025a.eb\n", "other");
     assert!(phase(&without, "build")["env"]
         .get("EB_PIPELINE_JOB_DIR")
         .is_none());
     let a = argv_of(&phase(&without, "build")["commands"][0]);
-    assert!(!a.iter().any(|x| x == resolve::JOB_DIR_SCRIPT), "{a:?}");
+    assert!(!a.iter().any(|x| x == "job-dir"), "{a:?}");
 }
 
 #[test]
@@ -2163,88 +2348,295 @@ fn an_init_entry_is_one_module_name() {
 }
 
 #[test]
-fn the_module_shell_splits_the_names_of_init() {
-    let with_shell =
-        |shell: &str| MINIMAL.replace("init = []", &format!("init = []\nshell = {shell:?}"));
-    let errs = |shell: &str| site::validate(&site::parse(&with_shell(shell)).unwrap(), None);
-    for ok in [
-        "bash",
-        "sh",
-        "/bin/sh",
-        "/usr/local/bin/bash",
-        "dash",
-        "ksh",
-        "mksh",
-    ] {
-        assert!(errs(ok).is_empty(), "{ok}: {:?}", errs(ok));
-    }
-    let refusal = |shell: &str| {
-        format!("modules.shell: expected a POSIX shell that runs the module wrapper, one of sh, bash, dash, ash, ksh, ksh93, mksh or yash, by name or by path, found `{shell}`")
-    };
-    for bad in ["zsh", "/usr/bin/zsh", "fish", "csh", "tcsh", "bash -l", ""] {
-        assert_eq!(errs(bad), [refusal(bad)]);
-    }
+fn the_removed_module_shell_keys_are_refused() {
+    let with = |key: &str| MINIMAL.replace("init = []", &format!("init = []\n{key} = \"bash\""));
+    let errs = |key: &str| site::validate(&site::parse(&with(key)).unwrap(), None);
+    assert_eq!(
+        errs("shell"),
+        ["modules.shell: removed in 0.11.0; eb-pipeline runs no shell around a step, and loads modules through Lmod's JSON interface: drop the key, and set modules.lmod_cmd if a job has no LMOD_CMD"]
+    );
+    assert_eq!(
+        errs("shell_init"),
+        ["modules.shell_init: removed in 0.11.0; nothing sources a file before a step: set modules.lmod_cmd if a job has no LMOD_CMD, and build_wrappers for a command that wraps one line's build"]
+    );
+    assert!(errs("lmod_cmd").is_empty());
     let d = tempfile::tempdir().unwrap();
     let path = d.path().join("site.toml");
-    std::fs::write(&path, with_shell("zsh")).unwrap();
-    let list = d.path().join("l.txt");
-    std::fs::write(&list, "Foo-1.0-foss-2025a.eb\n").unwrap();
-    for args in [
-        vec!["check", "--site"],
-        vec![
-            "plan",
-            "--target",
-            "cpu",
-            "--build-type",
-            "production",
-            "--list",
-            list.to_str().unwrap(),
-            "--site",
-        ],
-    ] {
-        let o = bin().args(&args).arg(&path).output().unwrap();
-        let err = String::from_utf8(o.stderr).unwrap();
-        assert_eq!(o.status.code(), Some(2), "{args:?}: {err}");
-        assert!(
-            err.lines()
-                .any(|l| l == format!("ERROR [check] t: {}", refusal("zsh"))),
-            "{args:?}: {err}"
-        );
-    }
+    std::fs::write(&path, with("shell_init")).unwrap();
+    let o = bin().args(["check", "--site"]).arg(&path).output().unwrap();
+    let err = String::from_utf8(o.stderr).unwrap();
+    assert_eq!(o.status.code(), Some(2), "{err}");
+    assert!(
+        err.lines()
+            .any(|l| l.starts_with("ERROR [check] t: modules.shell_init: removed in 0.11.0")),
+        "{err}"
+    );
 }
 
 #[test]
-fn eessi_site_install_staged_targets_need_both_roots() {
+fn a_forced_line_gets_f_in_a_copy_the_shard_phase_reads() {
+    let d = tempfile::tempdir().unwrap();
+    let s = d.path().join("site.toml");
+    let l = d.path().join("l.txt");
+    std::fs::write(&s, MINIMAL).unwrap();
+    std::fs::write(&l, "Foo-1.0.eb\nBar-1.0.eb --rebuild\n").unwrap();
+    let o = bin()
+        .args(["plan", "--site"])
+        .arg(&s)
+        .arg("--list")
+        .arg(&l)
+        .args([
+            "--target",
+            "other",
+            "--build-type",
+            "bt",
+            "--force",
+            "Bar-1.0.eb",
+        ])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(0), "{err}");
+    assert!(err.contains("forced: Bar-1.0.eb --rebuild -f"), "{err}");
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let text = v.to_string();
+    assert!(text.contains("Bar-1.0.eb"), "{text}");
+    let bad = bin()
+        .args(["plan", "--site"])
+        .arg(&s)
+        .arg("--list")
+        .arg(&l)
+        .args([
+            "--target",
+            "other",
+            "--build-type",
+            "bt",
+            "--force",
+            "Bar;rm.eb",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(78));
+}
+
+#[test]
+fn environment_names_variables_once_and_in_one_list() {
+    let errs = |extra: &str| {
+        site::validate(
+            &site::parse(&format!("{MINIMAL}\n[environment]\n{extra}")).unwrap(),
+            None,
+        )
+    };
+    assert!(errs("refuse = [\"LD_PRELOAD\"]\ndrop = [\"PYTHONPATH\"]\n").is_empty());
+    assert_eq!(
+        errs("refuse = [\"LD-PRELOAD\"]\n"),
+        ["environment.refuse: `LD-PRELOAD` is not a variable name"]
+    );
+    assert_eq!(
+        errs("refuse = [\"A\"]\ndrop = [\"A\"]\n"),
+        ["environment.drop: `A` is in environment.refuse too"]
+    );
+}
+
+#[test]
+fn a_slurm_launch_names_its_program_by_path() {
+    let errs = |launch: &str| {
+        site::validate(
+            &site::parse(
+                &MINIMAL.replace(&format!("launch = \"{}\"\n", "/opt/slurm/bin/srun"), launch),
+            )
+            .unwrap(),
+            None,
+        )
+    };
+    assert_eq!(
+        errs(""),
+        ["scheduler.launch: required with kind = \"slurm\""]
+    );
+    assert_eq!(
+        errs("launch = \"srun --overlap\"\n"),
+        ["scheduler.launch: `srun` is not an absolute path; no program is looked up on PATH"]
+    );
+    assert!(errs("launch = \"/usr/bin/srun --overlap\"\n").is_empty());
+    // A local scheduler launches nothing.
+    let local = MINIMAL
+        .replace("kind = \"slurm\"", "kind = \"local\"")
+        .replace("launch = \"/opt/slurm/bin/srun\"\n", "");
+    assert!(site::validate(&site::parse(&local).unwrap(), None)
+        .iter()
+        .all(|e| !e.starts_with("scheduler.launch")));
+}
+
+#[test]
+fn easyconfigs_url_needs_a_repository() {
+    let errs = |extra: &str| {
+        site::validate(
+            &site::parse(&format!("{MINIMAL}\n[shards]\nenabled = false\n{extra}")).unwrap(),
+            None,
+        )
+    };
+    assert_eq!(
+        errs("easyconfigs_url = \"https://m/ec.git\"\n"),
+        ["shards.easyconfigs_url: needs easyconfigs_repo"]
+    );
+    assert_eq!(
+        errs("easyconfigs_url = \"https://m/ec.git\"\neasyconfigs_repo = \"/c/ec.git\"\nplanning_robot_paths = true\n"),
+        ["shards.easyconfigs_url: needs shards.git, the absolute path of git"]
+    );
+    assert_eq!(
+        errs("easyconfigs_url = \"https://m/ec.git\"\neasyconfigs_repo = \"/c/ec.git\"\nplanning_robot_paths = true\ngit = \"git\"\n"),
+        ["shards.git: not an absolute path; no program is looked up on PATH"]
+    );
+    assert_eq!(
+        errs("easyconfigs_fallback_urls = [\"https://u/ec.git\"]\n"),
+        ["shards.easyconfigs_fallback_urls: has no effect without easyconfigs_url"]
+    );
+}
+
+#[test]
+fn an_abi_probe_is_a_program_not_a_shell_line() {
+    let with = |probe: &str| {
+        format!(
+            "{MINIMAL}\n[watch.abi_drift]\nenabled = true\n[watch.abi_drift.probe]\nglibc = {probe}\n[watch.abi_drift.providers]\nglibc = [\"glibc-2.39.eb\"]\n"
+        )
+    };
+    let errs = |probe: &str| site::validate(&site::parse(&with(probe)).unwrap(), None);
+    assert!(errs(r#"["ldd", "--version"]"#).is_empty());
+    assert_eq!(
+        errs(r#""ldd --version | head -1""#),
+        ["watch.abi_drift.probe.glibc: a string, a shell command line, was removed in 0.11.0; eb-pipeline runs no shell: give the program and its arguments as an array, such as [\"ldd\", \"--version\"]"]
+    );
+    assert_eq!(
+        errs("[]"),
+        ["watch.abi_drift.probe.glibc: command must not be empty"]
+    );
+}
+
+#[test]
+fn a_build_wrapper_runs_one_line_and_not_the_others() {
+    let site = format!("{MINIMAL}\n[build_wrappers]\n\"Foo-1.0.eb\" = [\"bash\", \"wrap.sh\"]\n");
+    assert!(site::validate(&site::parse(&site).unwrap(), None).is_empty());
+    let v = plan_of(&site, "Foo-1.0.eb\nBar-1.0.eb\n", "other");
+    let cmds = phase(&v, "build")["commands"].clone();
+    let foo = argv_of(&cmds[0]);
+    let at = foo.iter().position(|w| w == "bash").unwrap();
+    assert_eq!(
+        foo[at..at + 4],
+        ["bash", "wrap.sh", "eb", "Foo-1.0.eb"],
+        "{foo:?}"
+    );
+    let bar = argv_of(&cmds[1]);
+    assert!(!bar.iter().any(|w| w == "wrap.sh"), "{bar:?}");
+    let bad = format!("{MINIMAL}\n[build_wrappers]\n\"sub/Foo.eb\" = []\n");
+    let e = site::validate(&site::parse(&bad).unwrap(), None);
+    assert!(
+        e.iter()
+            .any(|e| e.contains("is not an easyconfig file name")),
+        "{e:?}"
+    );
+    assert!(e.iter().any(|e| e.contains("names no command")), "{e:?}");
+}
+
+#[test]
+fn a_force_left_in_the_list_is_refused_but_run_force_is_not() {
+    let site = format!(
+        "{MINIMAL}\n[list]\nallowed_options = [\"--rebuild\", \"-f\"]\nrefuse_written = [\"-f\"]\n"
+    );
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("site.toml");
+    std::fs::write(&path, &site).unwrap();
+    let plan = |text: &str, extra: &[&str]| {
+        let list = d.path().join("l.txt");
+        std::fs::write(&list, text).unwrap();
+        bin()
+            .args([
+                "plan",
+                "--target",
+                "other",
+                "--build-type",
+                "production",
+                "--list",
+            ])
+            .arg(&list)
+            .arg("--site")
+            .arg(&path)
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let o = plan("Foo-1.0.eb -f\n", &[]);
+    let err = String::from_utf8(o.stderr).unwrap();
+    assert_eq!(o.status.code(), Some(78), "{err}");
+    assert!(
+        err.contains("build list line `Foo-1.0.eb -f`: `-f` is written in the list"),
+        "{err}"
+    );
+    let o = plan("Foo-1.0.eb\n", &["--force", "Foo-1.0.eb"]);
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+}
+
+#[test]
+fn a_build_wrapper_on_a_staged_rebuild_is_refused() {
+    let site = format!(
+        "{MINIMAL}\n[rebuild]\nstaged = true\n[build_wrappers]\n\"Foo-1.0.eb\" = [\"bash\", \"wrap.sh\"]\n"
+    );
+    let d = tempfile::tempdir().unwrap();
+    let list = d.path().join("l.txt");
+    std::fs::write(&list, "Foo-1.0.eb --rebuild\n").unwrap();
+    let path = d.path().join("site.toml");
+    std::fs::write(&path, &site).unwrap();
+    let o = bin()
+        .args([
+            "plan",
+            "--target",
+            "other",
+            "--build-type",
+            "production",
+            "--list",
+        ])
+        .arg(&list)
+        .arg("--site")
+        .arg(&path)
+        .output()
+        .unwrap();
+    let err = String::from_utf8(o.stderr).unwrap();
+    assert_ne!(o.status.code(), Some(0), "{err}");
+    assert!(
+        err.contains("build_wrappers names a wrapper for a line that is a staged rebuild"),
+        "{err}"
+    );
+}
+
+#[test]
+fn eessi_site_install_refuses_split_install_vars() {
     let errs = |text: &str| -> Vec<String> {
         site::validate(&site::parse(text).unwrap(), None)
             .into_iter()
-            .filter(|e| e.contains("need software_root and modules_root"))
+            .filter(|e| e.starts_with("filesystems.export_install_vars: `split`"))
             .collect()
     };
     let site =
         format!("{MINIMAL}\n[modules.eessi]\nsite_install = true\n[rebuild]\nstaged = true\n");
-    let e = errs(&site);
-    assert_eq!(e.len(), 2, "{e:?}");
-    assert!(e[0].starts_with("targets.cpu: "), "{e:?}");
-    assert!(e[1].starts_with("targets.other: "), "{e:?}");
-
-    let roots = "\nsoftware_root = \"/opt/s\"\nmodules_root = \"/opt/m\"";
-    let fixed = site
-        .replace("name = \"cpu\"", &format!("name = \"cpu\"{roots}"))
-        .replace("name = \"other\"", "name = \"other\"\nstaged = false");
-    assert!(errs(&fixed).is_empty(), "{:?}", errs(&fixed));
-    let half = site.replace(
-        "name = \"cpu\"",
-        "name = \"cpu\"\nmodules_root = \"/opt/m\"",
+    // Staged targets need no roots of their own: the node gives them.
+    let all = site::validate(&site::parse(&site).unwrap(), None);
+    assert!(
+        all.iter()
+            .all(|e| !e.contains("software_root") && !e.contains("export_install_vars")),
+        "{all:?}"
     );
-    assert_eq!(errs(&half).len(), 2);
     let split = site.replace(
         "install_root = \"/opt/eb\"",
         "install_root = \"/opt/eb\"\nexport_install_vars = \"split\"",
     );
-    assert!(errs(&split).is_empty());
-    assert!(errs(&site.replace("staged = true", "staged = false")).is_empty());
-    assert!(errs(&site.replace("site_install = true", "site_install = false")).is_empty());
+    let e = errs(&split);
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(e[0].contains("use `single`"), "{e:?}");
+    assert!(errs(&split.replace("site_install = true", "site_install = false")).is_empty());
 }
 
 #[test]
@@ -2333,9 +2725,10 @@ fn plan_leaves_a_rebuild_line_to_the_build_node_to_decide() {
     let v = plan_of(&site, "Foo-1.0.eb --rebuild\nBar-1.0.eb\n", "other");
     let cmds = phase(&v, "build")["commands"].clone();
     let a = argv_of(&cmds[0]);
-    let at = a.iter().position(|w| w == "sh").unwrap();
-    assert_eq!(a[at + 1], "-c");
-    assert_eq!(a[at + 4], "/opt/eb/modules/all/Foo/1.0");
+    let at = a.windows(2).position(|w| w == ["exec", "rebuild"]).unwrap();
+    assert_eq!(a[at + 2], "--module");
+    assert_eq!(a[at + 3], "/opt/eb/modules/all/Foo/1.0");
+    assert_eq!(a[at + 4], "--mode-file");
     assert!(a[at + 5].ends_with("/Foo-1.0.rebuild-mode"), "{a:?}");
     assert_eq!(a.iter().filter(|w| *w == "eb").count(), 1);
     assert!(cmds[0]["note"]
@@ -2932,6 +3325,52 @@ fn licence_apply_is_planned_after_each_licensed_line_with_its_group() {
 }
 
 #[test]
+fn with_gids_eb_pipeline_plans_its_own_licence_step() {
+    let site = format!(
+        "{MINIMAL}\n[licences]\nexempt = [\"ANSYS\"]\n[licences.groups]\nVASP6 = \"vasp6\"\n[licences.gids]\nvasp6 = 4242\n[licences.below_version]\nVASP6 = \"6.6.0\"\n[licences.required]\nsoftware = [\"VASP6\", \"ANSYS\"]\n"
+    );
+    let v = plan_of(
+        &site,
+        "VASP6-6.5.1-foss-2025a.eb --installpath-software=/x\nFoo-1.0-foss-2025a.eb\n",
+        "other",
+    );
+    let c = &phase(&v, "build")["commands"];
+    assert_eq!(c[1]["name"], "licence-apply:VASP6-6.5.1-foss-2025a");
+    let a = argv_of(&c[1]);
+    let at = a.iter().position(|w| w == "licence-apply").unwrap();
+    assert_eq!(a[at - 1], "exec");
+    for want in [
+        "--easyconfig=VASP6-6.5.1-foss-2025a.eb",
+        "--robot-paths-from-eb",
+        "--status=<line-status>",
+        "--line-option=--installpath-software=/x",
+        "--stem=VASP6-6.5.1-foss-2025a",
+        "--licensed=ANSYS",
+        "--licensed=VASP6",
+        "--group=VASP6=vasp6:4242",
+        "--below=VASP6=6.6.0",
+    ] {
+        assert!(a.iter().any(|w| w == want), "{want} not in {a:?}");
+    }
+    assert_eq!(c.as_array().unwrap().len(), 3, "Foo is not licensed");
+
+    let errs = |extra: &str| {
+        site::validate(
+            &site::parse(&format!("{MINIMAL}\n[licences]\n{extra}")).unwrap(),
+            None,
+        )
+    };
+    assert!(
+        errs("[licences.groups]\nVASP6 = \"vasp6\"\n[licences.gids]\nother = 1\n")
+            .contains(&"licences.gids: no id for group `vasp6` of `VASP6`".to_string())
+    );
+    assert!(errs(
+        "apply = \"/x\"\n[licences.groups]\nVASP6 = \"vasp6\"\n[licences.gids]\nvasp6 = 1\n"
+    )
+    .contains(&"licences.gids: set gids or apply, not both".to_string()));
+}
+
+#[test]
 fn an_empty_licence_apply_is_refused() {
     let text =
         format!("{MINIMAL}\n[licences]\napply = \"  \"\n[licences.groups]\nVASP6 = \"vasp6\"\n");
@@ -2944,81 +3383,445 @@ fn an_empty_licence_apply_is_refused() {
 }
 
 #[test]
-fn the_rebuild_dispatch_picks_staged_or_plain_by_the_module_file_where_it_runs() {
-    // A modules root under a link that resolves per node names another tree
-    // on the node that runs eb-pipeline, so the build node decides.
-    let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().join("all/Foo/1.0");
-    let mode = dir.path().join("Foo-1.0.rebuild-mode");
-    let run = || {
-        let o = std::process::Command::new("sh")
-            .arg("-c")
-            .arg(eb_pipeline::plan::REBUILD_DISPATCH)
-            .arg("eb-pipeline-rebuild")
-            .arg(&base)
-            .arg(&mode)
-            .arg("3")
-            .args(["printf", "%s|", "staged arg"])
-            .args(["printf", "%s|", "plain arg"])
-            .output()
-            .unwrap();
-        assert!(o.status.success(), "{o:?}");
+fn admission_runs_no_shell_command_line() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("site.toml");
+    let text = std::fs::read_to_string(example("eessi-site.toml")).unwrap();
+    for (from, to, want) in [
         (
-            String::from_utf8(o.stdout).unwrap(),
-            std::fs::read_to_string(&mode).unwrap(),
-        )
-    };
-    assert_eq!(run(), ("plain arg|".to_string(), "plain\n".to_string()));
-    std::fs::create_dir_all(base.parent().unwrap()).unwrap();
-    std::fs::write(base.with_extension("0.lua"), "-- module\n").unwrap();
-    assert_eq!(run(), ("staged arg|".to_string(), "staged\n".to_string()));
+            "quota_gpfs = \"scratch1\"\n",
+            "quota_cmd = \"/opt/q\"\n",
+            "admission.quota_cmd: removed in 0.11.0",
+        ),
+        (
+            "live_jobs_user = \"build-user\"\n",
+            "live_jobs_user = \"build-user\"\nlive_jobs_cmd = \"squeue\"\n",
+            "admission.live_jobs_cmd: removed in 0.11.0",
+        ),
+        (
+            "quota_gpfs = \"scratch1\"\n",
+            "quota_gpfs = \"scratch1\"\nquota_json = \"/q.json\"\n",
+            "two quota sources",
+        ),
+        ("quota_user = \"build-user\"\n", "", "admission.quota_user"),
+        (
+            "live_jobs_user = \"build-user\"\n",
+            "live_jobs_skip = [\"probe_\"]\n",
+            "only read with live_jobs_user",
+        ),
+        (
+            "mmlsquota = \"/opt/storage-scale/bin/mmlsquota\"\n",
+            "",
+            "admission.mmlsquota",
+        ),
+        (
+            "mmlsquota = \"/opt/storage-scale/bin/mmlsquota\"\n",
+            "mmlsquota = \"mmlsquota\"\n",
+            "no program is looked up on PATH",
+        ),
+        (
+            "squeue = \"/opt/slurm/bin/squeue\"\n",
+            "",
+            "needs scheduler.squeue",
+        ),
+    ] {
+        let site = text.replacen(from, to, 1);
+        assert_ne!(site, text, "{from}");
+        std::fs::write(&path, site).unwrap();
+        let o = bin().args(["check", "--site"]).arg(&path).output().unwrap();
+        let err = String::from_utf8(o.stderr).unwrap();
+        assert_eq!(o.status.code(), Some(2), "{want}: {err}");
+        assert!(err.contains(want), "{want}: {err}");
+    }
 }
 
 #[test]
-fn the_rebuild_dispatch_hands_eb_staged_rebuild_the_physical_roots() {
-    // eb-staged-rebuild refuses a root under a symbolic link; /sw/arch on
-    // Snellius is a link that resolves per node.
-    let dir = tempfile::tempdir().unwrap();
-    let real = dir.path().join("arch/ZEN4/2026");
-    std::fs::create_dir_all(real.join("all/Foo")).unwrap();
-    std::fs::write(real.join("all/Foo/1.0.lua"), "-- module\n").unwrap();
-    let link = dir.path().join("sw");
-    std::os::unix::fs::symlink(dir.path().join("arch/ZEN4"), &link).unwrap();
-    let logical = link.join("2026");
-    let mode = dir.path().join("Foo-1.0.rebuild-mode");
-    let staged = [
-        "printf".to_string(),
-        "%s|".into(),
-        "--software".into(),
-        logical.display().to_string(),
-        "--modules".into(),
-        logical.display().to_string(),
-        "--state-root".into(),
-        link.join("state").display().to_string(),
-        "--".into(),
-        "--software".into(),
-        "Foo-1.0.eb".into(),
-    ];
-    let o = std::process::Command::new("sh")
-        .arg("-c")
-        .arg(eb_pipeline::plan::REBUILD_DISPATCH)
-        .arg("eb-pipeline-rebuild")
-        .arg(logical.join("all/Foo/1.0"))
-        .arg(&mode)
-        .arg(staged.len().to_string())
-        .args(&staged)
-        .args(["printf", "plain"])
+fn admit_reads_the_gpfs_quota_and_the_live_jobs_as_programs() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("site.toml");
+    let text = std::fs::read_to_string(example("eessi-site.toml"))
+        .unwrap()
+        .replacen(
+            "live_jobs_user = \"build-user\"\n",
+            "live_jobs_user = \"build-user\"\nlive_jobs_skip = [\"probe_\", \"check-\"]\n",
+            1,
+        );
+    std::fs::write(&path, &text).unwrap();
+    let o = bin()
+        .args(["explain", "--site"])
+        .arg(&path)
         .output()
         .unwrap();
-    assert!(o.status.success(), "{o:?}");
-    let physical = std::fs::canonicalize(&real).unwrap();
-    let arch = std::fs::canonicalize(dir.path().join("arch/ZEN4")).unwrap();
     assert_eq!(
-        String::from_utf8(o.stdout).unwrap(),
-        format!(
-            "--software|{p}|--modules|{p}|--state-root|{s}/state|--|--software|Foo-1.0.eb|",
-            p = physical.display(),
-            s = arch.display()
-        )
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let list = d.path().join("l.txt");
+    std::fs::write(&list, "Foo-1.0.eb\n").unwrap();
+    let target = String::from_utf8(
+        bin()
+            .args(["targets", "--site"])
+            .arg(&path)
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let target = target.lines().next().unwrap().to_string();
+    let o = bin()
+        .args(["plan", "--site"])
+        .arg(&path)
+        .arg("--list")
+        .arg(&list)
+        .args(["--target", &target, "--build-type", "production"])
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+    for want in [
+        "--quota-gpfs",
+        "scratch1",
+        "--quota-user",
+        "--live-jobs-user",
+        "--live-jobs-skip",
+        "probe_",
+        "check-",
+        "--squeue",
+        "/opt/slurm/bin/squeue",
+        "--mmlsquota",
+        "/opt/storage-scale/bin/mmlsquota",
+    ] {
+        assert!(out.contains(want), "{want}: {out}");
+    }
+    assert!(
+        !out.contains("--quota-cmd") && !out.contains("--live-jobs-cmd"),
+        "{out}"
+    );
+}
+
+/// `[[modules.env]]` for the cache step: one entry, its parts.
+const MODULE_ENV: &str = "\n[[modules.env]]\nmodule = \"OpenMPI/*\"\nreason = \"HPCV-3479: Slurm defaults to pmi2\"\n[modules.env.set]\nSLURM_MPI_TYPE = \"pmix\"\n";
+
+#[test]
+fn module_env_reaches_the_cache_step_as_json() {
+    let site = format!(
+        "{MINIMAL}\n[caches]\nfinalize = [\"/usr/bin/python3\"]\ninit_module = \"m\"\n[[caches.targets]]\ntarget = \"cpu\"\nconfig = \"/opt/c\"\nconfig_sha256 = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n{MODULE_ENV}"
+    );
+    let v = plan_of(&site, "Foo-1.0.eb\n", "cpu");
+    let env = &phase(&v, "caches")["commands"][0]["env"];
+    let table: serde_json::Value =
+        serde_json::from_str(env["EB_PIPELINE_CACHE_MODULE_ENV"].as_str().unwrap()).unwrap();
+    assert_eq!(table[0]["module"], "OpenMPI/*");
+    assert_eq!(table[0]["set"]["SLURM_MPI_TYPE"], "pmix");
+    assert!(table[0]["provider"].is_null());
+    // no table: nothing exported
+    let site = site.replace(MODULE_ENV, "");
+    let v = plan_of(&site, "Foo-1.0.eb\n", "cpu");
+    assert!(phase(&v, "caches")["commands"][0]["env"]
+        .get("EB_PIPELINE_CACHE_MODULE_ENV")
+        .is_none());
+}
+
+#[test]
+fn module_env_entries_are_checked() {
+    let errs = |text: &str| site::validate(&site::parse(text).unwrap(), None);
+    let good = format!("{MINIMAL}{MODULE_ENV}");
+    assert!(errs(&good).is_empty(), "{:?}", errs(&good));
+    for (from, to, want) in [
+        (
+            "module = \"OpenMPI/*\"",
+            "module = \"OpenMPI\"",
+            "is not a `Name/version` glob",
+        ),
+        (
+            "module = \"OpenMPI/*\"",
+            "module = \"Open MPI/*\"",
+            "is not a `Name/version` glob",
+        ),
+        (
+            "reason = \"HPCV-3479: Slurm defaults to pmi2\"",
+            "reason = \" \"",
+            "give one line",
+        ),
+        (
+            "SLURM_MPI_TYPE = \"pmix\"",
+            "SLURM_MPI_TYPE = \"pm\\\"ix\"",
+            "has a quote",
+        ),
+        (
+            "SLURM_MPI_TYPE = \"pmix\"",
+            "SLURM_MPI_TYPE = \"pm\\\\ix\"",
+            "a backslash",
+        ),
+        (
+            "SLURM_MPI_TYPE = \"pmix\"",
+            "SLURM_MPI_TYPE = \"pm\\nix\"",
+            "control character",
+        ),
+        (
+            "SLURM_MPI_TYPE = \"pmix\"",
+            "9BAD = \"pmix\"",
+            "is not an environment variable name",
+        ),
+        ("SLURM_MPI_TYPE = \"pmix\"\n", "", "names no variable"),
+    ] {
+        let bad = good.replace(from, to);
+        assert_ne!(bad, good, "{want}: the case changed nothing");
+        let e = errs(&bad);
+        assert!(e.iter().any(|m| m.contains(want)), "{want}: {e:?}");
+    }
+    let bad = good.replace(
+        "module = \"OpenMPI/*\"",
+        "module = \"OpenMPI/*\"\nprovider = \"no key\"",
+    );
+    assert!(errs(&bad)
+        .iter()
+        .any(|m| m.contains("is not a provider key")));
+}
+
+#[test]
+fn read_units_parses_and_validates_prelude_waves() {
+    let d = tempfile::tempdir().unwrap();
+    let sp = d.path().join("sp");
+    std::fs::create_dir(&sp).unwrap();
+    std::fs::write(
+        sp.join("cpu-prerequisites.list"),
+        "Alpha-1.0.eb\nBeta-1.0.eb\nGamma-1.0.eb\nDelta-1.0.eb\n",
+    )
+    .unwrap();
+    std::fs::write(sp.join("shard-01.list"), "App-1.0.eb\n").unwrap();
+    std::fs::write(
+        sp.join("plan.json"),
+        r#"{
+            "cpu_prerequisites": {
+                "file": "cpu-prerequisites.list",
+                "inode_footprint": 40,
+                "waves": [
+                    {"index": 0, "line_indices": [0, 2], "modules": ["Alpha/1.0", "Gamma/1.0"], "weight": 2},
+                    {"index": 1, "line_indices": [1, 3], "modules": ["Beta/1.0", "Delta/1.0"], "weight": 2}
+                ]
+            },
+            "prelude": {"file": null},
+            "shards": [{"name": "shard-01", "file": "shard-01.list", "inode_footprint": 10}]
+        }"#,
+    )
+    .unwrap();
+    let units = eb_pipeline::plan::read_units(&sp).unwrap();
+    assert_eq!(units.len(), 2);
+    assert_eq!(units[0].name, "cpu-prerequisites");
+    assert_eq!(units[0].waves, vec![vec![0, 2], vec![1, 3]]);
+    assert!(units[1].waves.is_empty());
+
+    // Malformed waves (duplicate index / incomplete coverage) must be rejected.
+    std::fs::write(
+        sp.join("plan.json"),
+        r#"{
+            "cpu_prerequisites": {
+                "file": "cpu-prerequisites.list",
+                "waves": [{"index": 0, "line_indices": [0, 0]}]
+            },
+            "shards": []
+        }"#,
+    )
+    .unwrap();
+    let err = eb_pipeline::plan::read_units(&sp).unwrap_err();
+    assert!(err.msg.contains("duplicate line index"), "{}", err.msg);
+
+    std::fs::write(
+        sp.join("plan.json"),
+        r#"{
+            "cpu_prerequisites": {
+                "file": "cpu-prerequisites.list",
+                "waves": [{"index": 0, "line_indices": [0, 1]}]
+            },
+            "shards": []
+        }"#,
+    )
+    .unwrap();
+    let err = eb_pipeline::plan::read_units(&sp).unwrap_err();
+    assert!(err.msg.contains("covers 2 of 4"), "{}", err.msg);
+}
+
+#[test]
+fn plan_groups_prelude_waves_according_to_prelude_batching_mode() {
+    let d = tempfile::tempdir().unwrap();
+    let sp = d.path().join("sp");
+    std::fs::create_dir(&sp).unwrap();
+    std::fs::write(
+        sp.join("cpu-prerequisites.list"),
+        "Alpha-1.0.eb\nBeta-1.0.eb\nGamma-1.0.eb\nDelta-1.0.eb\n",
+    )
+    .unwrap();
+    std::fs::write(sp.join("shard-01.list"), "App1-1.0.eb\nApp2-1.0.eb\n").unwrap();
+    std::fs::write(
+        sp.join("plan.json"),
+        r#"{
+            "cpu_prerequisites": {
+                "file": "cpu-prerequisites.list",
+                "waves": [
+                    {"index": 0, "line_indices": [0, 1, 2], "modules": ["Alpha/1.0", "Beta/1.0", "Gamma/1.0"]},
+                    {"index": 1, "line_indices": [3], "modules": ["Delta/1.0"]}
+                ]
+            },
+            "shards": [{"name": "shard-01", "file": "shard-01.list"}]
+        }"#,
+    )
+    .unwrap();
+    let l = d.path().join("l.txt");
+    std::fs::write(&l, "App1-1.0.eb\nApp2-1.0.eb\n").unwrap();
+
+    let run_plan = |extra_shards: &str| -> Vec<serde_json::Value> {
+        let mut toml = cpu_shard_site("");
+        if !extra_shards.is_empty() {
+            toml = toml.replace("[shards]", &format!("[shards]\n{extra_shards}"));
+        }
+        let s = d.path().join("site.toml");
+        std::fs::write(&s, toml).unwrap();
+        let o = bin()
+            .args(["plan", "--site"])
+            .arg(&s)
+            .arg("--list")
+            .arg(&l)
+            .args([
+                "--target",
+                "other",
+                "--build-type",
+                "production",
+                "--shard-plan",
+            ])
+            .arg(&sp)
+            .output()
+            .unwrap();
+        assert_eq!(
+            o.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        phase(&v, "build")["commands"].as_array().unwrap().clone()
+    };
+
+    // Default ("waves"): Wave 0 (3 independent lines) -> 1 grouped batch cmd;
+    // Wave 1 (1 line) -> 1 single-line build cmd; shard-01 -> 2 single-line cmds.
+    let waves_cmds = run_plan("");
+    let names: Vec<&str> = waves_cmds
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            "build-batch:cpu-prerequisites:0",
+            "build:Delta-1.0",
+            "build:App1-1.0",
+            "build:App2-1.0",
+        ]
+    );
+
+    // "unit": All 4 lines of cpu-prerequisites in ONE allocation with --barrier!
+    let unit_cmds = run_plan("prelude_batching = \"unit\"\nprelude_concurrency = 2");
+    let unit_names: Vec<&str> = unit_cmds
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        unit_names,
+        vec![
+            "build-batch:cpu-prerequisites:0",
+            "build:App1-1.0",
+            "build:App2-1.0",
+        ]
+    );
+    let batch_argv = argv_of(&unit_cmds[0]);
+    assert!(
+        batch_argv.contains(&"run-batch".to_string()) && batch_argv.contains(&"--spec".to_string()),
+        "unit mode must invoke typed run-batch subcommand: {batch_argv:?}"
+    );
+    assert!(
+        unit_cmds[0]["note"]
+            .as_str()
+            .unwrap()
+            .contains("2 wave(s) (concurrency 2)"),
+        "{}",
+        unit_cmds[0]["note"]
+    );
+
+    // "waves" with prelude_max_batch = 2 splits the 3-line Wave 0 into [2, 1].
+    let capped_cmds = run_plan("prelude_batching = \"waves\"\nprelude_max_batch = 2");
+    let capped_names: Vec<&str> = capped_cmds
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        capped_names,
+        vec![
+            "build-batch:cpu-prerequisites:0",
+            "build:Gamma-1.0",
+            "build:Delta-1.0",
+            "build:App1-1.0",
+            "build:App2-1.0",
+        ]
+    );
+
+    // A target whose build goes through its command route groups as well:
+    // the route runs the whole run-batch allocation, a KVM guest on Snellius.
+    let routed_site = ROUTE.replace(
+        "[targets.route.env]",
+        "phases = [\"build\"]\n[targets.route.env]",
+    );
+    let s = d.path().join("site.toml");
+    std::fs::write(&s, cpu_shard_site(&routed_site)).unwrap();
+    let o = bin()
+        .args(["plan", "--site"])
+        .arg(&s)
+        .arg("--list")
+        .arg(&l)
+        .args([
+            "--target",
+            "other",
+            "--build-type",
+            "production",
+            "--shard-plan",
+        ])
+        .arg(&sp)
+        .output()
+        .unwrap();
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let routed_cmds = phase(&v, "build")["commands"].as_array().unwrap().clone();
+    assert_eq!(
+        routed_cmds[0]["name"].as_str().unwrap(),
+        "build-batch:cpu-prerequisites:0"
+    );
+    let routed_argv = argv_of(&routed_cmds[0]);
+    let at = routed_argv.iter().position(|a| a == "run-batch").unwrap();
+    assert!(
+        routed_argv[..at].iter().any(|a| a == "/opt/r/route"),
+        "the batch must run through the route: {routed_argv:?}"
+    );
+
+    // "line": Legacy one allocation per line.
+    let line_cmds = run_plan("prelude_batching = \"line\"");
+    let line_names: Vec<&str> = line_cmds
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        line_names,
+        vec![
+            "build:Alpha-1.0",
+            "build:Beta-1.0",
+            "build:Gamma-1.0",
+            "build:Delta-1.0",
+            "build:App1-1.0",
+            "build:App2-1.0",
+        ]
     );
 }

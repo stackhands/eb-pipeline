@@ -489,7 +489,14 @@ fn refusal_quote(log: &Path) -> String {
 pub fn probe(p: &Planner, work: &Path) -> Result<(Probe, BTreeMap<String, String>), Fail> {
     let w = p.scope.site.watch_on().expect("[watch] is on");
     let target = &p.scope.target.name;
-    let inner = vec!["env".into(), "-0".into()];
+    // The dump holds the whole environment, a webhook's URL among it, and
+    // the work directory can outlive the run, so it comes back through a pipe.
+    let inner = vec![
+        crate::util::self_exe(),
+        "exec".into(),
+        "env-dump".into(),
+        "-".into(),
+    ];
     let cmd = p.plan_role_cmd("watch", inner)?;
     let log_path = work.join("eessi-probe.log");
     let (code, bytes) = crate::run::exec_capture_stdout(
@@ -1218,16 +1225,18 @@ pub fn abi_baseline(p: &Planner, work: &Path, conf: &AbiDrift) -> Result<AbiBase
     let mut fields = BTreeMap::new();
     for (field, cmd_text) in &conf.probe {
         let out = work.join(format!("abi-{field}.txt"));
-        let argv = vec!["sh".into(), "-c".into(), cmd_text.clone()];
+        // The probe is a program and its arguments; no shell runs it.
+        let mut argv = vec![
+            crate::util::self_exe(),
+            "exec".into(),
+            "capture".into(),
+            out.display().to_string(),
+            "--".into(),
+        ];
+        argv.extend(cmd_text.argv().iter().cloned());
         let cmd = p.plan_role_cmd("watch", argv)?;
         let log_path = work.join(format!("abi-{field}.log"));
-        let code = crate::run::exec_logged_split(
-            &cmd,
-            &p.scope.env(),
-            &p.scope.eessi_unset_env(),
-            &out,
-            &log_path,
-        )?;
+        let code = exec_logged(&cmd, &p.scope.env(), &p.scope.eessi_unset_env(), &log_path)?;
         if code != 0 {
             return Err(Fail::new(
                 exit::TEMPFAIL,

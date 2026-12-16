@@ -49,7 +49,7 @@ It is one file in Tom's Obvious Minimal Language (TOML), named by =--site=.
 | ={shares_rw}=    | the same for =targets.route.shares_rw=                                                                |
 | ={job_dir}=      | =filesystems.job_dir=, with ={job}= and ={user}= replaced inside each job                             |
 | ={job}=          | the Slurm job id, =SLURM_JOB_ID= inside the job                                                       |
-| ={user}=         | the job's user, =SLURM_JOB_USER= inside the job, else =id -un=                                        |
+| ={user}=         | the job's user, =SLURM_JOB_USER= inside the job; no user database is read                             |
 
 *** {target} in paths
 
@@ -102,10 +102,17 @@ So every job that a run or =watch= starts needs the directory, whatever its phas
 | =logs=           | table          | none     | Keeping the logs of a failed line, and rotating the log tree.                   |
 | =rebuild=        | table          | none     | Rebuilding installed software in a staged tree, with eb-staged-rebuild.         |
 | =licences=       | table          | none     | The licence gate.                                                               |
+| =easyblocks_pins= | table          | none     | Where =run= materializes =--include-easyblocks-from-commit= pins. |
+| =environment=    | table          | none     | Variables of eb-pipeline's own environment that =run= refuses or drops before it starts anything; none without the table. |
 | =notify=         | table          | none     | Sending the summary of each run to a webhook.                                   |
 | =sbom=           | table          | none     | After a clean build, storing the CycloneDX document of a lock beside the summary. |
 | =watch=          | table          | none     | Recording what each install was built against in EESSI.                         |
 | =closure=        | table          | none     | Signed relocatable closure publication and verification, for =closure publish= and =closure verify=. |
+| =build_wrappers= | table of arrays | ={}= | A command that runs one line's build in place of =eb=, by easyconfig file name: ="X.eb" = ["bash", "wrap.sh"]= builds =X.eb= as =bash wrap.sh eb X.eb ...=. Only the build; a fetch or probe runs =eb= itself. =plan= refuses one for a staged rebuild. |
+| =install=        | table          | none     | The release binaries =install= puts in place, each pinned by its SHA-256; none without the table. |
+| =built_sources=  | array of table | =[]=     | Source tarballs the recipe repository builds from its own tracked files, which =check --built-sources= rebuilds from =HEAD= and compares. |
+| =build_types=    | table of tables | ={}= | Values a build type changes over the whole file, =[build_types.NAME]=, applied when a command reads the file with =--build-type NAME=. |
+| =inventory=      | table          | none     | Signed per-shard module inventory emission after a clean build, for =eb-stack where=. |
 
 ** =[site]=
 
@@ -127,10 +134,11 @@ So every job that a run or =watch= starts needs the directory, whatever its phas
 | =eb_keep_logs=      | table | =bin= =eb-keep-logs=      | eb-keep-logs, which runs =failed= and =rotate=.                              |
 | =eb_staged_rebuild= | table | =bin= =eb-staged-rebuild= | eb-staged-rebuild, which runs =run= for a line that rebuilds a live install. |
 | =eb_local=          | table | =bin= =eb-local=          | eb-local, which runs =closure export= and =closure verify= for =closure publish= and =closure verify=. |
+| =eb_where=          | table | =bin= =eb-where=          | eb-where, which runs =emit= after a clean build when =[inventory]= is enabled. |
 
 *** =[site.tools.TOOL]=
 
-=TOOL= is =eb_stack=, =eb_keep_logs=, =eb_staged_rebuild= or =eb_local=.
+=TOOL= is =eb_stack=, =eb_keep_logs=, =eb_staged_rebuild=, =eb_local= or =eb_where=.
 
 | Key           | Type   | Default                                  | Meaning                                                                                                                                                                                                                                                      |
 |---------------+--------+------------------------------------------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -142,10 +150,13 @@ So every job that a run or =watch= starts needs the directory, whatever its phas
 | Key                 | Type            | Default                     | Meaning                                                                                                                                                 |
 |---------------------+-----------------+-----------------------------+---------------------------------------------------------------------------------------------------------------------------------------------------------|
 | =kind=              | string          | required                    | =slurm= starts each command through =launch=, with the launch arguments of its role; =local= starts it as it is, and the launch arguments are not used. |
-| =launch=            | string          | =srun=                      | The launch command of =slurm=; not empty.                                                                                                               |
+| =launch=            | string          | none                        | The launch command of =slurm=, its program by absolute path; required with =slurm=. No program is looked up on PATH.                                    |
 | =common_args=       | array of string | =[]=                        | Arguments of every launch line, after =launch= and before =--job-name=.                                                                                 |
 | =env=               | table of string | ={}=                        | Variables set for every command; a variable that =eb-pipeline= sets itself replaces one of the same name.                                               |
 | =job_name_template= | string          | ={project}-{build}-{phase}= | The job name each launch line passes as =--job-name=.                                                                                                   |
+| =sbatch=  | string | none | Absolute path of Slurm's sbatch, which submits the admission anchor; required with =admission.anchor=. |
+| =squeue=  | string | none | Absolute path of Slurm's squeue, which tells whether the anchor runs and, with =admission.live_jobs_user=, which jobs run; required with either. |
+| =scancel= | string | none | Absolute path of Slurm's scancel, which cancels the anchor when the run ends; required with =admission.anchor=. |
 
 With =kind = "slurm"=, a command starts as =LAUNCH COMMON_ARGS --job-name=NAME ROLE_ARGS COMMAND=, where =ROLE_ARGS= are the launch arguments of the command's role and =COMMAND= starts with the module wrapper when there is one.
 A role without launch arguments launches a bare =srun --job-name=NAME=, and inside an allocation =srun= then starts one task for each task of the allocation, so give each role a task count, such as =-N 1 --ntasks-per-node=1=.
@@ -193,7 +204,8 @@ A run builds for one target, named by =--target=.
 
 With =[modules.eessi]= on and =site_install = true=, EESSI-extend replaces =EASYBUILD_INSTALLPATH= when it loads, with =$EESSI_SITE_SOFTWARE_PREFIX/versions/RELEASE/software/linux/CPU_TARGET=, followed by =/ACCEL_TARGET= for an NVIDIA target when =EESSI_ACCELERATOR_INSTALL= is set. A nonempty =accel_target= makes =eb-pipeline= export =EESSI_ACCELERATOR_INSTALL=1=.
 =explain= names that path as the target's =install_note=.
-A target that then takes staged rebuilds, with =filesystems.export_install_vars = "single"=, sets =software_root= and =modules_root= to the =software= and =modules= directories under it, and =check= refuses the file otherwise.
+That path differs per line, by its accelerator, so a staged rebuild takes the =software= and =modules= trees under it on the node that builds the line, not =software_root= and =modules_root=; see [[file:environment.org::*The staged rebuild step][the staged rebuild step]].
+EasyBuild prefers =EASYBUILD_INSTALLPATH_SOFTWARE= and =EASYBUILD_INSTALLPATH_MODULES= to =EASYBUILD_INSTALLPATH=, so =check= refuses =filesystems.export_install_vars = "split"= with a site install: every install would land outside the EESSI tree, where the install path checks of the EESSI hooks do not apply.
 
 *** =[targets.phases]=
 
@@ -295,6 +307,7 @@ Absent, or without a key, nothing is limited.
 | Key                | Type            | Default | Meaning |
 |--------------------+-----------------+---------+---------|
 | =allowed_options=  | array of string | none    | The options a line may carry, each with its leading dashes, such as =["--rebuild", "-f", "--force"]=. An empty array allows none. Absent, a line may carry any. |
+| =refuse_written=   | array of string | =[]=    | Options a line may not carry as written in the list, though =allowed_options= lists them for what the pipeline adds. |
 | =easyconfig_trees= | array of string | none    | The absolute directories an easyconfig given as a path must be under. A file name without a directory is always accepted. An empty array accepts file names only. Absent, any path is accepted. |
 | =require_module=   | boolean         | =false= | =true= counts a line whose command exited 0 as built only when its module file is there afterwards. |
 
@@ -321,6 +334,10 @@ With =allowed_options=:
 - Listing a name allows every value of it: with =--robot= listed, a line can give any directory.
 - An easystack entry is checked as the line it becomes: =rebuild: true= is =--rebuild=, =rebuild: false= is =--disable-rebuild=, and =from-pr: 123= is =--from-pr=123=.
 
+With =refuse_written = ["-f", "--force"]=, a forced build comes only from =run --force NAME.eb=, which adds =-f= to the lines it names for that run: =plan= and =run= refuse, with exit 78, a line of the list as written that carries one of the names, before =--force= adds anything.
+=allowed_options= still lists =-f=, for the lines =--force= changes.
+Names match as in =allowed_options=, and =check= refuses one that is not an option name.
+
 With =easyconfig_trees=, a path is accepted when it is absolute, has no =..=, and begins with one of the directories.
 The text is compared: a symbolic link under a tree is not resolved.
 
@@ -342,9 +359,15 @@ Before each build unit, =eb-stack stack admit= checks that the unit fits in the 
 | Key                 | Type    | Default        | Meaning                                                                                                                                                                                                                                                                      |
 |---------------------+---------+----------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | =enabled=           | boolean | =true=         | =false= turns the phase off.                                                                                                                                                                                                                                                 |
-| =required=          | boolean | =false=        | =true= refuses the run with exit 78 when =quota_cmd= or =reservations= is missing; with =false=, the phase is then not configured.                                                                                                                                           |
-| =quota_cmd=         | string  | none           | A shell command that prints the quota as JSON: =stack admit --quota-cmd=.                                                                                                                                                                                                    |
-| =live_jobs_cmd=     | string  | none           | A shell command that prints the ids of the running jobs of the build account, such as =squeue -h -t R -u USER -o %A=: =stack admit --live-jobs-cmd=. Without it, every other job's reservation counts, also that of a job that ended without removing it, and =check= warns. |
+| =required=          | boolean | =false=        | =true= refuses the run with exit 78 when the quota source (=quota_gpfs= or =quota_json=) or =reservations= is missing; with =false=, the phase is then not configured. |
+| =quota_gpfs=        | string  | none           | The GPFS file system whose user inode quota =stack admit= reads with =mmlsquota -u USER -Y FS=, without a shell: =stack admit --quota-gpfs=. Needs =quota_user=, and eb-stack 0.16.0 or later. |
+| =quota_user=        | string  | none           | The account whose quota is read: =stack admit --quota-user=. |
+| =mmlsquota=         | string  | none           | Absolute path of GPFS's mmlsquota: =stack admit --mmlsquota=. Required with =quota_gpfs=. |
+| =quota_json=        | string  | none           | A file that holds the quota as JSON, which something else keeps current: =stack admit --quota-json=. Not with =quota_gpfs=. |
+| =live_jobs_user=    | string  | none           | The account whose running jobs count: inside its lock =stack admit= runs =scheduler.squeue --all -h -t RUNNING -u USER -o %i:%j=, without a shell: =stack admit --live-jobs-user=. Without it, every other job's reservation counts, also that of a job that ended without removing it; =check= warns. Needs eb-stack 0.16.0 or later. |
+| =live_jobs_skip=    | array of string | =[]=   | Job name prefixes whose jobs do not count as live, such as the phase jobs of a run whose anchor job holds their reservation: =stack admit --live-jobs-skip=, once each. |
+| =quota_cmd=         | string  | none           | Removed in 0.11.0: a shell command line, which eb-pipeline no longer has run. =check= refuses it; set =quota_gpfs= and =quota_user=, or =quota_json=. |
+| =live_jobs_cmd=     | string  | none           | Removed in 0.11.0: a shell command line, which eb-pipeline no longer has run. =check= refuses it; set =live_jobs_user= and =live_jobs_skip=. |
 | =lock=              | string  | none           | The lock file that every admission takes: =stack admit --lock=. =run= takes it too, to remove the job's reservation.                                                                                                                                                         |
 | =lock_kind=         | string  | =flock=        | =flock= or =posix=, as the other holders of =lock= take it: =stack admit --lock-kind=.                                                                                                                                                                                       |
 | =reservations=      | string  | none           | The directory of reservations: =stack admit --reservations=.                                                                                                                                                                                                                 |
@@ -358,6 +381,8 @@ Before each build unit, =eb-stack stack admit= checks that the unit fits in the 
 | =attempts=          | integer | =5=            | How many times =stack admit= is asked before the run is refused; at least 1.                                                                                                                                                                                                 |
 | =wait_seconds=      | integer | =60=           | The wait before the second attempt, in seconds; it doubles before each later one.                                                                                                                                                                                            |
 | =max_wait_seconds=  | integer | =600=          | The longest wait between two attempts, in seconds.                                                                                                                                                                                                                           |
+| =anchor=            | array of string | =[]=           | =sbatch= arguments of a job =run= holds for the whole run, whose id the run's reservations carry: before any phase =run= submits it (its batch script is =#!EB-PIPELINE anchor-hold=, this program, which waits until the job is cancelled: no shell and no other program runs on the node), waits until it runs, puts its id in =job_id_env=, and cancels it when the run ends. A dry run submits none. |
+| =anchor_wait_seconds= | integer | =3600=         | How long =run= waits for the anchor job to start before it refuses with 78. |
 
 A unit's footprint is the =inode_footprint= of the shard plan, else =default_footprint=.
 When an admitted unit's builds end, or the run ends first, =run= removes =RESERVATIONS/JOB.json= while it holds =lock=, taken as =lock_kind=.
@@ -380,6 +405,16 @@ A record that another writer has replaced since, such as a =forecast= or =waitin
 | =easyconfigs_from_env=             | array of string | =[]=    | Unique variable names whose values, separated by =:=, =run= adds to =easyconfigs=, as =installed_modules_dirs_from_env= adds to its key. Later trees take precedence in =stack shard=, so a site that reads EasyBuild's robot paths gives them in reverse. |
 | =easyconfigs_repo=                 | string          | none    | An absolute path to an easybuild-easyconfigs repository holding the commits of =--from-commit= lines: =stack shard --easyconfigs-repo= with =--materialize=. Needs =build_robot_paths_from_env=. |
 | =build_robot_paths_from_env=       | array of string | =[]=    | Unique variable names whose values, separated by =:=, are EasyBuild's robot paths on the build host, in EasyBuild's order: =stack shard --build-robot-path=, once each. Only with =easyconfigs_repo=. |
+| =easyconfigs_url=                  | string          | none    | Where =easyconfigs_repo= comes from: before =stack shard= runs, the shard phase clones it from here when it is missing (blobless, =easyconfigs_branch= only) and fetches each commit a =--from-commit= line pins that it lacks, under a lock on =<easyconfigs_repo>.lock=. A pin that is not a full 40-digit commit stops the phase with 78. Needs =easyconfigs_repo=. |
+| =easyconfigs_fallback_urls=        | array of string | =[]=    | Where to fetch a pinned commit that =easyconfigs_url= does not have, in order. |
+| =easyconfigs_branch=               | string          | =develop= | The branch a new clone of =easyconfigs_url= takes. |
+| =git=                              | string          | none    | Absolute path of the git program the shard phase clones and fetches =easyconfigs_repo= with; required with =easyconfigs_url=. It runs without the host's system and global git configuration. |
+| =planning_module_dirs=             | array of string | =[]=    | Installed module trees read in the shard phase's own environment, its modules loaded: =${NAME}= is the variable's value there. A tree whose variable is unset or empty, or that is not a directory, is left out; one that ends in =/modules= stands for its =all= tree. |
+| =planning_modulepath_match=        | array of string | =[]=    | Patterns, as fnmatch(3) reads them (=*= matches =/= too), for the =MODULEPATH= entries of the shard phase's environment that are installed module trees, as =planning_module_dirs= are. |
+| =planning_robot_paths=             | boolean         | =false= | Read EasyBuild's robot paths with =eb --show-config= in the shard phase's environment: appended to =easyconfigs= last first, and with =easyconfigs_repo= given to =--build-robot-path= in EasyBuild's order. |
+| =prelude_batching=                 | string          | =waves= | How =cpu-prerequisites= and =prelude= lines share scheduler allocations: =waves= (default) groups each independent dependency wave from =plan.json= into one allocation; =unit= runs all waves of a prelude unit inside one allocation with wave barriers; =line= keeps one allocation per line. |
+| =prelude_max_batch=                | integer         | =0=     | Maximum lines per grouped =cpu-prerequisites= or =prelude= allocation; =0= places no cap beyond the wave or unit boundary. |
+| =prelude_concurrency=              | integer         | =1=     | Independent lines from the same dependency wave to build concurrently inside one grouped prelude allocation; values above =1= divide =EASYBUILD_PARALLEL= and isolate =EASYBUILD_BUILDPATH= per line (clamped to =1= when =plan.json= omits =waves=). |
 
 =stack shard= runs inside the module wrapper, so what the modules of =[modules] init= set reaches it, such as the =EASYBUILD_FILTER_DEPS= of EESSI-extend.
 It writes its plan to =SHARD_DIR/RUN_ID/plan.json=, and =plan --shard-plan DIR= reads such a plan.
@@ -495,13 +530,31 @@ earlier valid bundle.
 | Key           | Type            | Default  | Meaning                                                                                                                                                                                                                                                       |
 |---------------+-----------------+----------+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | =init=        | array of string | =[]=     | The modules to load, in order, after =module purge=, before the shard, prefetch, build, =eb-keep-logs failed= and cache commands; may be empty. An entry is one module name, so =module load A B= is =["A", "B"]=; =check= refuses an entry with white space. |
-| =unuse_path=  | boolean         | =false=  | =true= empties =MODULEPATH= after =shell_init= and before =init= loads, so that the first module of =init= needs an absolute path; =check= warns when it has none.                                                                                            |
-| =shell=       | string          | =bash=   | The shell that runs the module wrapper, a script for a POSIX shell, by name or by path: =sh=, =bash=, =dash=, =ash=, =ksh=, =ksh93=, =mksh= or =yash=. =check= refuses any other, such as =zsh=, which does not split the names of =init=.                    |
-| =shell_init=  | string          | none     | A file to source before =module= is called, for a shell that does not define it. It is sourced without =set -e= and =set -u=; a =module= call that fails still stops the command.                                                                             |
+| =unuse_path=  | boolean         | =false=  | =true= empties =MODULEPATH= before =module purge= and before =init= loads, so that the first module of =init= needs an absolute path; =check= warns when it has none. |
+| =lmod_cmd=    | string          | none     | The Lmod command, its =libexec/lmod=, that loads =init= on the node that runs a command, through Lmod's JSON interface; without it, the job's =LMOD_CMD=. Lmod 8.4 or later. |
+| =shell=       | string          | none     | Removed in 0.11.0: =check= refuses it. No shell runs around a command. |
+| =shell_init=  | string          | none     | Removed in 0.11.0: =check= refuses it. Set =lmod_cmd= for a job without =LMOD_CMD=, and =build_wrappers= for a command that wraps one line's build. |
 | =eessi=       | table           | none     | The site layer of EESSI.                                                                                                                                                                                                                                      |
 | =package_env= | table of tables | ={}=     | Variables per package name, =[modules.package_env.NAME]=, for the prefetch and build commands of the lines of that package.                                                                                                                                   |
+| =env=         | array of tables | =[]=     | Settings for modules the site does not build, one =[[modules.env]]= table each, that the module cache projection writes into the modules they match. |
 
-The module wrapper starts when =init= is not empty, =unuse_path= is =true= or =shell_init= is set; [[file:environment.org][Environment variables]] describes it.
+The module wrapper, =eb-pipeline exec modules=, starts when =init= is not empty or =unuse_path= is =true=; [[file:environment.org][Environment variables]] describes it.
+
+*** =[[modules.env]]=
+| Key        | Type   | Default  | Meaning |
+|------------+--------+----------+---------|
+| =module=   | string | required | A =Name/version= glob, with =*= and =?=, matched against each module of the cache projection, such as =OpenMPI/*=. |
+| =provider= | string | none     | The projection provider key, =providers[].key= of the cache configuration, whose modules may match; without it, every provider. |
+| =reason=   | string | required | One line saying why the site adds the settings, such as a ticket; written into the module as a comment. |
+| =set=      | table  | required | The variables, =NAME = "value"=; each becomes a =setenv= line of the projected module. |
+
+A site sometimes needs a setting on a module it does not build: EESSI's OpenMPI on a cluster whose Slurm defaults to the =pmi2= MPI plugin needs =SLURM_MPI_TYPE=pmix=, which a site's EasyBuild hook gives only to the modules the site builds.
+An Lmod hook could set it, but a hook runs only once its package path is read, which a module that sets =LMOD_PACKAGE_PATH= changes for the next command only, and Lmod does not undo what a hook sets.
+So the table goes where the modules are read: =eb-pipeline exec cache-finalize= adds it to the private copy of the cache configuration as =projection.module_env=, and the projection writes each matched module as a file, the module's own bytes followed by the =setenv= lines, in place of its link.
+Lmod then sets the variables on load and unsets them on unload, as for any line of the module, and =module show= prints them with the reason.
+
+A value goes into the module as written, so =check= refuses one with a quote, a backslash or a control character, and a =set= with no variable.
+A cache configuration without a projection cannot carry the table: =cache-finalize= refuses it before the finaliser runs.
 
 *** =[modules.eessi]=
 
@@ -525,15 +578,27 @@ With =hooks_chain=, each prefetch and build command gets =--hooks=CHAIN= in plac
 
 ** =[caches]=
 
-| Key           | Type           | Default | Meaning                                                                                                                                                                 |
-|---------------+----------------+---------+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| =enabled=     | boolean        | =true=  | =false= turns the phase off.                                                                                                                                            |
-| =command=     | string         | none    | The command that writes the module caches, run once after a clean build of a target that has an entry in =[[caches.targets]]=; without it, the phase is not configured. |
-| =bindings=    | string         | none    | Passed to =command= as =EB_PIPELINE_CACHE_BINDINGS=.                                                                                                                    |
-| =init_module= | string         | none    | Passed as =EB_PIPELINE_CACHE_INIT_MODULE= for an entry that sets none.                                                                                                  |
-| =targets=     | array of table | =[]=    | One =[[caches.targets]]= table per target that has caches.                                                                                                              |
+| Key               | Type            | Default | Meaning                                                                                                                                                                               |
+|-------------------+-----------------+---------+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| =enabled=         | boolean         | =true=  | =false= turns the phase off.                                                                                                                                                          |
+| =command=         | string          | none    | The command that writes the module caches, run once after a clean build of a target that has an entry in =[[caches.targets]]=; without it or =finalize=, the phase is not configured. |
+| =finalize=        | array of string | =[]=    | The cache finaliser's argv, in place of =command=, run through =eb-pipeline exec cache-finalize= (below). Its program is an absolute path or starts with =${NAME}=.                   |
+| =bindings=        | string          | none    | Passed to =command= as =EB_PIPELINE_CACHE_BINDINGS=.                                                                                                                                  |
+| =bindings_sha256= | string          | none    | The SHA-256 of =bindings=; required with =finalize= when =bindings= is set.                                                                                                           |
+| =init_module=     | string          | none    | Passed as =EB_PIPELINE_CACHE_INIT_MODULE= for an entry that sets none.                                                                                                                |
+| =modules=         | array of string | =[]=    | Modules =finalize= loads after the init module, in order.                                                                                                                             |
+| =targets=         | array of table  | =[]=    | One =[[caches.targets]]= table per target that has caches.                                                                                                                            |
 
 A build is clean when no line failed, was refused or is pending; otherwise the =caches= phase is =skipped=.
+
+With =finalize=, the step runs in the cache allocation:
+1. =module purge=, then =module load= of the init module, through Lmod's JSON interface. A variable of the entry's =keep_env= that was set before the load and differs after it refuses the phase.
+2. =module load= of each name in =modules=.
+3. The bindings file, when set, is compared with =bindings_sha256= and passed as =EB_LMOD_CACHE_BINDINGS= and =EB_LMOD_CACHE_BINDINGS_SHA256=.
+4. The configuration is read once and compared with =config_sha256=. The finaliser gets a private copy of those bytes, mode 0600 in the temporary directory, as =EB_PIPELINE_CACHE_BOUND_CONFIG=, removed when it ends, so what was checked is what it reads.
+5. =EB_PIPELINE_CACHE_OPERATION= is =RUN_ID-TARGET= with each byte outside =[A-Za-z0-9_-]= replaced by =_=, at most 128 bytes.
+6. =${NAME}= in each word of =finalize= expands from the environment after the loads; an unset name refuses the phase.
+Every refusal exits 78; otherwise the phase takes the finaliser's status.
 
 ** =[checks]=
 
@@ -550,12 +615,14 @@ The swapped tree stays where the rebuild left it; =eb-staged-rebuild rollback= p
 
 *** =[[caches.targets]]=
 
-| Key           | Type   | Default                | Meaning                                                                      |
-|---------------+--------+------------------------+------------------------------------------------------------------------------|
-| =target=      | string | required               | The name of a target; each target has one entry at most.                     |
-| =config=      | string | required               | The cache configuration file, passed as =EB_PIPELINE_CACHE_CONFIG=.          |
-| =alloc=       | string | =phase_defaults.cache= | The launch arguments of the cache command for this target.                   |
-| =init_module= | string | none                   | Passed as =EB_PIPELINE_CACHE_INIT_MODULE=, in place of =caches.init_module=. |
+| Key             | Type            | Default                | Meaning                                                                                                               |
+|-----------------+-----------------+------------------------+-----------------------------------------------------------------------------------------------------------------------|
+| =target=        | string          | required               | The name of a target; each target has one entry at most.                                                              |
+| =config=        | string          | required               | The cache configuration file, passed as =EB_PIPELINE_CACHE_CONFIG=.                                                   |
+| =config_sha256= | string          | none                   | The SHA-256 of =config=, 64 lowercase hex digits; required with =[caches] finalize=.                                  |
+| =alloc=         | string          | =phase_defaults.cache= | The launch arguments of the cache command for this target.                                                            |
+| =init_module=   | string          | none                   | Passed as =EB_PIPELINE_CACHE_INIT_MODULE=, in place of =caches.init_module=.                                          |
+| =keep_env=      | array of string | =[]=                   | Variables that loading the init module must leave as they were, with =[caches] finalize=; a change refuses the phase. |
 
 ** =[logs]=
 
@@ -600,14 +667,28 @@ Otherwise the line builds with =eb=; on a target that takes staged rebuilds, a l
 | =prepare=       | string  | none         | A program, passed as =eb-staged-rebuild run --prepare=.                                                                                                                                                                                                          |
 | =ledger_config= | string  | none         | A file in JSON, passed as =eb-staged-rebuild run --ledger-config=, for a target that sets no =ledger_config=.                                                                                                                                                    |
 
-A staged line starts =eb-staged-rebuild run --software SOFTWARE_ROOT --modules MODULES_ROOT --backend BACKEND --run-id RUN_ID-STEM --lock-timeout SECONDS=, with the other keys of the table that are set, then =--=, the easyconfig and the options of the line.
+A staged line starts =eb-staged-rebuild run --software SOFTWARE_ROOT --modules MODULES_ROOT --backend BACKEND --run-id ebp-HASH --lock-timeout SECONDS=, where =HASH= is the first 16 hexadecimal digits of the SHA-256 of =RUN_ID-STEM=, with the other keys of the table that are set, then =--=, the easyconfig and the options of the line.
 =STEM= is the easyconfig file name without =.eb=, with =.2=, =.3= and so on added when the list repeats a line, since eb-staged-rebuild refuses a run id it has seen.
 A line whose wait for a lock runs out is =refused=; its note and its =ERROR= line name the lock that another eb-staged-rebuild holds and, when it is the state root's, say that =lock_timeout= ran out.
+
+** =[easyblocks_pins]=
+
+A line with =--include-easyblocks-from-commit=COMMIT= makes EasyBuild download and unpack the whole easybuild-easyblocks repository.
+With this table =run= does it instead, before it plans: under an exclusive lock on =cache=, it keeps one blobless bare repository per =url=, fetches the commit and its first parent, and writes each =.py= file under =easybuild/easyblocks/= that the commit adds or changes to =files/COMMIT/= read-only, or checks the one already there against its content and refuses one that differs.
+The line then builds with =--include-easyblocks== those files, joined with the line's own =--include-easyblocks= where the first stood, and =stack shard= reads the lines from =LOG_DIR/pinned-TARGET.list=.
+A pin that is not a full commit, or that git cannot give, stops the run with 78 before it plans; =plan= shows the lines as they stand.
+
+| Key               | Type    | Default  | Meaning                                                                                                                           |
+|-------------------+---------+----------+-----------------------------------------------------------------------------------------------------------------------------------|
+| =cache=           | string  | required | Absolute directory of the repositories and of the files of each pinned commit.                                                    |
+| =url=             | string  | required | The easybuild-easyblocks repository: =https://=, =ssh://= or =file://=.                                                           |
+| =git=             | string  | required | Absolute path of the git program; it runs without the host's system and global git configuration.                                 |
+| =timeout_seconds= | integer | =120=    | The longest one git command may take.                                                                                             |
 
 ** =[licences]=
 
 The licence gate checks the site file only: every package that needs a licence has a group, a version threshold or an exemption.
-It does not check file permissions or group membership on the host.
+It does not check file permissions or group membership on the host; =check --licences= checks the recipes and =check --installed= the installed trees against this table.
 
 | Key             | Type            | Default | Meaning                                                                                                                                                            |
 |-----------------+-----------------+---------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -617,7 +698,10 @@ It does not check file permissions or group membership on the host.
 | =below_version= | table of string | ={}=    | Package name to a version in dotted numbers; the package's group applies below that version only, and to a version that does not parse. The package needs a group. |
 | =required=      | table           | none    | A second list of the packages that need a licence, kept apart from =groups=.                                                                                       |
 | =exempt=        | array of string | =[]=    | Names of =[licences.required]= that have no group on purpose.                                                                                                      |
+| =evidence=      | table of string | ={}=    | Package name to a string its own licence check compiles into its binaries, such as its revoked-keys path. =check --installed= calls a version at or above =below_version= exempt only when a file under its =bin/= holds it. |
+| =audit_roots=   | array of string | =[]=    | Absolute software trees that =check --installed= reads when it names none; a =*= in a component matches any name that does not start with =.=. |
 | =env=           | table of tables | ={}=    | Variables per package name, =[licences.env.NAME]=, for the prefetch and build commands of the lines of that package.                                               |
+| =gids=          | table of integer | ={}=    | Unix group name to its numeric id, for every group of =groups=. With it and no =apply=, eb-pipeline applies the permissions itself; no group database of the node is read. |
 | =apply=         | string          | none    | The command run after the build of each line whose package is in =groups= or =[licences.required]=, whatever the line's result.                                    |
 
 The gate is on when =enabled= and =enforce= are both =true=, and only then do the lines get =EB_PIPELINE_LICENCE_GROUP= and the variables of =[licences.env]=.
@@ -629,11 +713,27 @@ The command, split on whitespace with quotes honoured, gets the line's environme
 Its output goes to =LOG_DIR/STEM.licence-apply.log=.
 A command that cannot start or exits non-zero makes the line =failed=, with the reason in the line's note, and the run exits 1.
 
+With =gids= in place of =apply=, eb-pipeline sets the permissions itself, in the same place and with the same outcome: [[file:environment.org::*The licence step][the licence step]] says what it changes.
+Groups are set by their ids from =gids=, so a node without the site's directory service, or a static build, sets the same groups.
+
 *** =[licences.required]=
 
 | Key        | Type            | Default | Meaning                                                                |
 |------------+-----------------+---------+------------------------------------------------------------------------|
 | =software= | array of string | =[]=    | The package names that each need a group, a threshold or an exemption. |
+
+** =[environment]=
+
+| Key      | Type            | Default | Meaning                                                                                                                                                                |
+|----------+-----------------+---------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| =refuse= | array of string | =[]=    | Variables that stop =run= with 78 when they are set and not empty: each loads code into the programs a run starts, such as =LD_PRELOAD= or =PYTHONSTARTUP=.               |
+| =drop=   | array of string | =[]=    | Variables =run= removes from its own environment, and so from every command it starts, with a =WARN= for each that was set, such as =PYTHONPATH= or =EASYBUILD_HOOKS=. |
+| =keep=   | array of string | =[]=    | Variables =run= takes from the environment of the job, such as =HOME= or =USER=. With =keep= or =set= given, =run= removes every other variable of its own environment. |
+| =set=    | table           | ={}=    | Variables =run= sets in its own environment, by name and value, such as =MODULEPATH= or =PATH=: the environment a login shell would have given, written down.          |
+
+=run= reads the table before it starts anything, a dry run too.
+With =keep= or =set=, the commands a run starts see the variables of =keep= that the job set, the values of =set=, and the variables =run= sets for its phases, and nothing the job happened to inherit.
+=check= refuses a name that is not a variable name, a duplicate, a name in both =refuse= and =drop=, a name of =keep= or =set= that is also in another list, and a value of =set= that holds a NUL byte.
 
 ** =[notify]=
 
@@ -686,13 +786,13 @@ A record that fails is a =WARN= line, and the run exits as it would have without
 
 ** =[watch.abi_drift]=
 
-With the table and =enabled = true=, =watch= runs each command of =probe= in the target environment, trims each command's standard output, and compares the resulting field map with the baseline in the watch state.
+With the table and =enabled = true=, =watch= runs each command of =probe= in the target environment, with no shell, trims each command's standard output, and compares the resulting field map with the baseline in the watch state.
 For each field whose value changed, =watch= reads =providers.FIELD= and passes those easyconfig file names to =eb-stack rebuild-set --changed=.
 
 | Key         | Type                     | Default | Meaning                                                                                                                                             |
 |-------------+--------------------------+---------+-----------------------------------------------------------------------------------------------------------------------------------------------------|
 | =enabled=   | boolean                  | =false= | =true= enables ABI drift checks; =false= leaves =watch= byte-identical to earlier behavior.                                                       |
-| =probe=     | table of string          | ={}=    | One shell command per field; each command's trimmed standard output is the field value. Required when enabled.                                    |
+| =probe=     | table of array of string | ={}=    | One command per field, as a program and its arguments: =glibc = ["ldd", "--version"]=; it runs with no shell, and its trimmed standard output is the field value. Required when enabled. |
 | =providers= | table of array of string | ={}=    | One provider easyconfig file-name list per field. A changed field with no providers is refused, as =watch= cannot compute a selective rebuild set. |
 
 ** =[closure]=
@@ -712,6 +812,96 @@ With the table and =enabled = true=, =eb-pipeline closure publish= exports a rel
 | =ledger_pubkey=   | string  | none      | Absolute path to the Ed25519 public key (PEM or 64 hex) passed to =eb-stack ledger prove --public-key= and =eb-local closure verify --ledger-pubkey=. |
 | =stack=           | string  | none      | Stack label recorded in the =eb-stack= ledger entry; defaults to =site.stack_generation= or =site.name=.                                     |
 | =actor=           | string  | none      | Actor label recorded in the =eb-stack= ledger entry; defaults to =site.name=.                                                                |
+
+** =[install]=
+
+#+begin_src toml
+[install]
+root = "/home/builder/.local/libexec"
+[[install.tools]]
+name = "eb-stack"
+version = "0.16.0"
+url = "https://github.com/stackhands/eb-stack/releases/download/v0.16.0/eb_stack-x86_64-unknown-linux-musl.tar.xz"
+sha256 = "<sha256 of the archive>"
+member = "eb_stack-x86_64-unknown-linux-musl/eb-stack"
+program_sha256 = "<sha256 of the program>"
+#+end_src
+
+| Key     | Type           | Default  | Meaning |
+|---------+----------------+----------+---------|
+| =root=  | string         | required | Absolute directory each tool goes under, as =ROOT/NAME/VERSION/NAME=. |
+| =proxy= | string         | none     | HTTP proxy URL each download goes through, such as =http://proxy:3128=; without it none is used, whatever the environment says. |
+| =asset_dir= | string     | none     | Directory that holds the assets, each under the last part of its URL, read in place of downloading them: for a host without network access. |
+| =timeout_seconds= | integer | =600= | Longest one download may take. |
+| =tools= | array of table | =[]=     | The pinned tools, =[[install.tools]]=. |
+
+*** =[[install.tools]]=
+
+| Key              | Type   | Default  | Meaning |
+|------------------+--------+----------+---------|
+| =name=           | string | required | The tool's name: its directory, and the file name of the program. |
+| =version=        | string | required | Its version: a directory under the name, and text =PROGRAM --version= must print. |
+| =url=            | string | required | The =https://= URL of the release asset. |
+| =sha256=         | string | required | SHA-256 of the asset, in lowercase hex, pinned here and never fetched beside it. |
+| =member=         | string | none     | Path of the program inside a =.tar.xz= asset, read without extracting anything else; absent when the asset is the program. |
+| =program_sha256= | string | none     | SHA-256 of the program taken out of the archive; required with =member=, and only then. |
+
+** =[[built_sources]]=
+
+A source tarball that the recipe repository builds from its own tracked files, such as helper scripts a recipe installs. =check --built-sources= rebuilds each one from =HEAD= of =filesystems.configs_repo= and compares it with the committed tarball and with each SHA-256 its recipes declare; =check --write-built-sources= writes it.
+
+| Key       | Type    | Default | Meaning |
+|-----------+---------+---------+---------|
+| =tree=    | string  | required | Directory of the repository, relative to it, whose files at =HEAD= the tarball holds. |
+| =tarball= | string  | required | The committed tarball, relative to the repository. |
+| =top=     | string  | required | Name of the one directory the files are held under. |
+| =mtime=   | integer | required | Modification time of every member, in seconds since 1970. |
+| =recipes= | string  | required | Directory, relative to the repository, whose =.eb= files that name the tarball declare its SHA-256; one of them has to name it. |
+| =git=     | string  | required | Absolute path of the git program that runs =git archive=, without the host's system and global git configuration. |
+
+The archive depends on the content only: the files =git archive HEAD= gives for =tree=, so nothing untracked reaches it; mode 644, or 755 for a file git records as executable; directories 755; owner and group 0 with no names; members sorted by name within each directory; GNU tar format padded to 10240-byte records.
+These are the bytes of =tar --format=gnu --sort=name --owner=0 --group=0 --numeric-owner --mtime=@MTIME= under umask 022.
+A declared SHA-256 is the first quoted 64-digit hexadecimal value on the line of ='NAME':=, or on the line after it.
+
+** =[build_types.NAME]=
+
+A command that takes =--build-type NAME= reads the file with this table applied; =check= reads it once as written and once per build type. A test build of the production file, for example, installs under its own root, writes its logs elsewhere, leaves the install directory writable, and refuses a line that names its own destination:
+
+#+begin_src toml
+[build_types.test]
+install_root = "/sw/arch/RHEL9/EB_testing/2026"
+refuse_text = ["EB_production"]
+refuse_options = ["--installp*", "--pref*", "--subdir-*", "--configf*"]
+refuse_easyconfigs = ["ORCA-6.1.1-gompi-2026.1-avx2.eb"]
+[build_types.test.set]
+"filesystems.log_root" = "/sw/arch/RHEL9/EB_testing/2026/logs"
+"filesystems.read_only_installdir" = false
+"filesystems.configs_repo" = "/home/jenkins/easyconfigs-surf-testing"
+"caches.enabled" = false
+"rebuild.enabled" = false
+#+end_src
+
+| Key                  | Type            | Default | Meaning |
+|----------------------+-----------------+---------+---------|
+| =install_root=       | string          | none    | Sets =filesystems.install_root=, and in every target the =site_prefix=, =software_root=, =modules_root= and =fetch_profile.software_prefix= it sets, to this path. |
+| =set=                | table           | ={}=    | Values set by dotted key after =install_root=. A key reaches tables only, never into =targets=; =site.env_overrides= and =build_types= are not set here. |
+| =refuse_text=        | array of string | =[]=    | Text no value of the result may hold, such as the name of the production tree; a value left behind is a usage error that names its key. |
+| =refuse_options=     | array of string | =[]=    | =fnmatch(3)= patterns of option names a list line may not carry, matched against each =--word= of a line before any ===. |
+| =refuse_easyconfigs= | array of string | =[]=    | =fnmatch(3)= patterns of easyconfig file names this build type does not build. |
+
+The order is: this table, then the =EB_PIPELINE__*= variables, then the recipes. When =filesystems.configs_repo= of the result differs from the file's, it is resolved to its physical path, which must exist, and every value that names the file's one or a path inside it, whole or as one part of a colon-separated list (the =rebuild.prepare= program in the recipes, the =[shards]= =easyconfigs= entry, a robot path in =[scheduler.env]=), names the new one. A run whose list has a refused line stops with 78 before it starts anything, and logs each such line.
+** =[inventory]=
+
+With the table and =enabled = true=, after a clean build =eb-pipeline= runs =eb-where emit= to write a signed per-shard module inventory under =<out_dir>/shards/<target>/<shard>.json= so login nodes can answer =eb-stack where= across architectures without walking remote trees.
+
+| Key           | Type    | Default | Meaning                                                                                                                                   |
+|---------------+---------+---------+-------------------------------------------------------------------------------------------------------------------------------------------|
+| =enabled=     | boolean | =false= | =true= runs =eb-where emit= after a clean build.                                                                                          |
+| =out_dir=     | string  | none    | Shared world-readable =noarch= directory where =<out_dir>/shards/<target>/<shard>.json= is written. Required when enabled.                |
+| =modules_dir= | string  | none    | Lmod =modules/all= directory to scan; defaults to =<filesystems.install_root>/modules/all=.                                               |
+| =key=         | string  | none    | Optional Ed25519 private signing key (PKCS#8 PEM or 64-hex seed). Must not reside inside =out_dir=.                                       |
+| =scope=       | string  | none    | Optional scope override (=arch= or =noarch=; defaults to =noarch= when target is =noarch= else =arch=).                                   |
+| =shard=       | string  | none    | Shard identifier written under =<out_dir>/shards/<target>/<shard>.json=; defaults to the run's build id or =full=.                        |
 
 ** See also
 

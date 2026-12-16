@@ -203,7 +203,14 @@ fn probe_target_env(
     planner: &Planner<'_>,
     work: &Path,
 ) -> Result<(Probe, BTreeMap<String, String>), Fail> {
-    let inner = vec!["env".into(), "-0".into()];
+    // The dump comes back through a pipe: it holds the whole environment and
+    // never goes on disk.
+    let inner = vec![
+        crate::util::self_exe(),
+        "exec".into(),
+        "env-dump".into(),
+        "-".into(),
+    ];
     let cmd = planner.plan_role_cmd(PHASE, inner)?;
     let log_path = work.join("probe.log");
     let (code, bytes) = crate::run::exec_capture_stdout(

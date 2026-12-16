@@ -1,7 +1,7 @@
 //! Loading and validating site files.
 
 use crate::exit::Fail;
-use crate::resolve::{Scope, MODULE_SHELLS};
+use crate::resolve::Scope;
 use crate::schema::*;
 use crate::util::{parse_version, read_text_file, split_args};
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
@@ -18,6 +18,12 @@ pub fn parse(text: &str) -> Result<Site, Fail> {
 /// Read and parse a site file, then apply the `EB_PIPELINE__*` overrides
 /// from the environment (see [`parse_with_overrides`]).
 pub fn load(path: &Path) -> Result<Site, Fail> {
+    load_for(path, None)
+}
+
+/// [`load`] for one build type: `[build_types.NAME]` of the file applies
+/// first (see [`parse_for`]).
+pub fn load_for(path: &Path, build_type: Option<&str>) -> Result<Site, Fail> {
     let text = read_text_file(path)
         .map_err(|e| Fail::usage(format!("cannot read {}: {e}", path.display())))?;
     let mut vars = Vec::new();
@@ -35,7 +41,7 @@ pub fn load(path: &Path) -> Result<Site, Fail> {
         })?;
         vars.push((name, value));
     }
-    parse_with_overrides(&text, &vars)
+    parse_for(&text, &vars, build_type)
 }
 
 /// Prefix of an environment variable that overrides one site file value.
@@ -58,33 +64,209 @@ pub const OVERRIDE_PREFIX: &str = "EB_PIPELINE__";
 /// `all` by default, `none`, or the listed keys. A pair it does not allow is
 /// a usage error that names the variable, and nothing is applied.
 pub fn parse_with_overrides(text: &str, vars: &[(String, String)]) -> Result<Site, Fail> {
-    if vars.is_empty() {
+    parse_for(text, vars, None)
+}
+
+/// [`parse_with_overrides`] for one build type.
+///
+/// With `build_type` NAME and a `[build_types.NAME]` table in the file, its
+/// `install_root` and `set` apply before the variables. When the result's
+/// `filesystems.configs_repo` differs from the file's, every value that names
+/// the file's one or a path inside it, whole or as one part of a
+/// colon-separated list, names the new one: the same tree is the shard phase's recipes and the head of a
+/// robot path. Last, no value may hold a `refuse_text` entry of the build
+/// type. A build type the file has no table for changes nothing.
+pub fn parse_for(
+    text: &str,
+    vars: &[(String, String)],
+    build_type: Option<&str>,
+) -> Result<Site, Fail> {
+    if vars.is_empty() && build_type.is_none() {
         return parse(text);
     }
     // `toml::Value` stores an integer as `i64`. A site field of type `u64`
     // accepts a larger value, and that value has to survive the round trip.
     let mut table: BTreeMap<String, Node> =
         toml::from_str(text).map_err(|e| Fail::usage(format!("invalid site file: {e}")))?;
+    let repo = configs_repo(&table);
+    let refuse_text = match build_type {
+        Some(name) => apply_build_type(&mut table, name)?,
+        None => Vec::new(),
+    };
+    apply_overrides(&mut table, vars)?;
+    if let (Some(old), Some(new)) = (repo, configs_repo(&table)) {
+        if old != new {
+            // Another node reads the tree too, so it gets the physical path:
+            // a link such as /home may resolve differently there, and
+            // eb-staged-rebuild and the route refuse a path through one.
+            let physical = std::fs::canonicalize(&new).map_err(|e| {
+                Fail::usage(format!(
+                    "filesystems.configs_repo: cannot resolve {new}: {e}"
+                ))
+            })?;
+            let physical = physical.to_str().ok_or_else(|| {
+                Fail::usage(format!(
+                    "filesystems.configs_repo: {new} resolves to a path that is not UTF-8"
+                ))
+            })?;
+            if let Some(Node::Table(f)) = table.get_mut("filesystems") {
+                f.insert("configs_repo".into(), Node::String(physical.to_string()));
+            }
+            rebase(&mut table, &old, physical);
+        }
+    }
+    for t in refuse_text.iter().filter(|t| !t.is_empty()) {
+        if let Some(key) = find_text(&table, t) {
+            return Err(Fail::usage(format!(
+                "build_types.{}.refuse_text: `{key}` still holds `{t}`",
+                build_type.unwrap_or_default()
+            )));
+        }
+    }
+    let rendered = toml::to_string(&table)
+        .map_err(|e| Fail::usage(format!("invalid site file after its overrides: {e}")))?;
+    toml::from_str(&rendered)
+        .map_err(|e| Fail::usage(format!("invalid site file after its overrides: {e}")))
+}
+
+/// `filesystems.configs_repo` of a table, when it is a string.
+fn configs_repo(table: &BTreeMap<String, Node>) -> Option<String> {
+    match table.get("filesystems") {
+        Some(Node::Table(f)) => match f.get("configs_repo") {
+            Some(Node::String(s)) => Some(s.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Apply `[build_types.NAME]` of the table to it, and return its
+/// `refuse_text`.
+fn apply_build_type(table: &mut BTreeMap<String, Node>, name: &str) -> Result<Vec<String>, Fail> {
+    let node = match table.get("build_types") {
+        Some(Node::Table(t)) => t.get(name),
+        _ => None,
+    };
+    let Some(node) = node else {
+        return Ok(Vec::new());
+    };
+    let bad = |e: &dyn fmt::Display| Fail::usage(format!("build_types.{name}: {e}"));
+    let rendered = toml::to_string(node).map_err(|e| bad(&e))?;
+    let bt: SiteBuildType = toml::from_str(&rendered).map_err(|e| bad(&e))?;
+    if let Some(root) = &bt.install_root {
+        let root = Node::String(root.clone());
+        if let Some(Node::Table(f)) = table.get_mut("filesystems") {
+            f.insert("install_root".into(), root.clone());
+        }
+        if let Some(Node::Array(targets)) = table.get_mut("targets") {
+            for t in targets.iter_mut() {
+                let Node::Table(t) = t else { continue };
+                for key in ["site_prefix", "software_root", "modules_root"] {
+                    if let Some(v) = t.get_mut(key) {
+                        *v = root.clone();
+                    }
+                }
+                if let Some(Node::Table(p)) = t.get_mut("fetch_profile") {
+                    if let Some(v) = p.get_mut("software_prefix") {
+                        *v = root.clone();
+                    }
+                }
+            }
+        }
+    }
+    for (key, value) in &bt.set {
+        let path: Vec<String> = key.split('.').map(str::to_string).collect();
+        if path.iter().any(String::is_empty) || path[0] == "build_types" || key == ENV_OVERRIDES_KEY
+        {
+            return Err(bad(&format_args!(
+                "set: `{key}` is not a key a build type sets"
+            )));
+        }
+        crate::run::log(
+            "INFO",
+            "site",
+            "-",
+            &format!("{key} set by build type {name}"),
+        );
+        set_at(
+            table,
+            &path,
+            &format!("build_types.{name}.set.\"{key}\""),
+            override_value(&value.to_string()),
+        )?;
+    }
+    Ok(bt.refuse_text)
+}
+
+/// Every string value outside `build_types` that is `old`, whole or as one
+/// part of a colon-separated list, names `new` in its place.
+fn rebase(table: &mut BTreeMap<String, Node>, old: &str, new: &str) {
+    fn walk(n: &mut Node, old: &str, new: &str) {
+        match n {
+            Node::String(s) => {
+                // A part that is the tree, or a path inside it.
+                let moved = |p: &str| -> Option<String> {
+                    let rest = p.strip_prefix(old)?;
+                    (rest.is_empty() || rest.starts_with('/')).then(|| format!("{new}{rest}"))
+                };
+                if s.split(':').any(|p| moved(p).is_some()) {
+                    *s = s
+                        .split(':')
+                        .map(|p| moved(p).unwrap_or_else(|| p.to_string()))
+                        .collect::<Vec<_>>()
+                        .join(":");
+                }
+            }
+            Node::Array(a) => a.iter_mut().for_each(|x| walk(x, old, new)),
+            Node::Table(t) => t.values_mut().for_each(|x| walk(x, old, new)),
+            _ => {}
+        }
+    }
+    for (k, v) in table.iter_mut() {
+        if k != "build_types" {
+            walk(v, old, new);
+        }
+    }
+}
+
+/// The dotted key of the first string value outside `build_types` that
+/// holds `text`.
+fn find_text(table: &BTreeMap<String, Node>, text: &str) -> Option<String> {
+    fn walk(key: &str, n: &Node, text: &str) -> Option<String> {
+        match n {
+            Node::String(s) => s.contains(text).then(|| key.to_string()),
+            Node::Array(a) => a
+                .iter()
+                .enumerate()
+                .find_map(|(i, x)| walk(&format!("{key}[{i}]"), x, text)),
+            Node::Table(t) => t
+                .iter()
+                .find_map(|(k, x)| walk(&format!("{key}.{k}"), x, text)),
+            _ => None,
+        }
+    }
+    table
+        .iter()
+        .filter(|(k, _)| k.as_str() != "build_types")
+        .find_map(|(k, v)| walk(k, v, text))
+}
+
+/// Apply the `EB_PIPELINE__*` pairs to the table.
+fn apply_overrides(
+    table: &mut BTreeMap<String, Node>,
+    vars: &[(String, String)],
+) -> Result<(), Fail> {
     let mut sorted: Vec<&(String, String)> = vars.iter().collect();
     sorted.sort();
     // Decided by the file as written, before any variable changes it.
-    let allowed = AllowedOverrides::of(&table)?;
+    let allowed = AllowedOverrides::of(table)?;
     for (name, _) in &sorted {
         allowed.check(name)?;
     }
     for (name, raw) in sorted {
-        apply_override(&mut table, name, raw)?;
+        apply_override(table, name, raw)?;
     }
-    let rendered = toml::to_string(&table).map_err(|e| {
-        Fail::usage(format!(
-            "invalid site file after environment overrides: {e}"
-        ))
-    })?;
-    toml::from_str(&rendered).map_err(|e| {
-        Fail::usage(format!(
-            "invalid site file after environment overrides: {e}"
-        ))
-    })
+    Ok(())
 }
 
 /// The key no variable sets: it decides which variables count.
@@ -176,7 +358,23 @@ fn override_value(raw: &str) -> Node {
 
 fn apply_override(table: &mut BTreeMap<String, Node>, name: &str, raw: &str) -> Result<(), Fail> {
     let path = override_path(name)?;
-    let (last, parents) = path.split_last().expect("split yields one part");
+    crate::run::log(
+        "INFO",
+        "site",
+        "-",
+        &format!("{} set from {name}", path.join(".")),
+    );
+    set_at(table, &path, name, override_value(raw))
+}
+
+/// Set the value at `path`, creating missing tables. `name` labels an error.
+fn set_at(
+    table: &mut BTreeMap<String, Node>,
+    path: &[String],
+    name: &str,
+    value: Node,
+) -> Result<(), Fail> {
+    let (last, parents) = path.split_last().expect("a path has one part");
     let mut here = table;
     for (i, part) in parents.iter().enumerate() {
         let entry = here
@@ -207,20 +405,14 @@ fn apply_override(table: &mut BTreeMap<String, Node>, name: &str, raw: &str) -> 
         }
         _ => {}
     }
-    crate::run::log(
-        "INFO",
-        "site",
-        "-",
-        &format!("{} set from {name}", path.join(".")),
-    );
-    here.insert(last.clone(), override_value(raw));
+    here.insert(last.clone(), value);
     Ok(())
 }
 
 /// One TOML value, with whole numbers kept up to `u64::MAX`.
 ///
 /// The `toml` crate's `Value` type rejects an integer past `i64::MAX`.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(untagged)]
 enum Node {
     String(String),
@@ -340,6 +532,47 @@ fn validate_env_map(path: &str, values: &BTreeMap<String, String>, errs: &mut Ve
         errs.push(format!(
             "{path}: `{name}` is not an environment variable name"
         ));
+    }
+}
+
+/// Check one `[[modules.env]]` entry. Each value goes into a modulefile as a
+/// Lua string, so a value that would need escaping is refused rather than
+/// escaped: the line in the module reads exactly as the site file wrote it.
+fn validate_module_env(path: &str, m: &crate::schema::ModuleEnv, errs: &mut Vec<String>) {
+    let glob_char =
+        |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+' | '*' | '?');
+    match m.module.split_once('/') {
+        Some((name, version))
+            if !name.is_empty()
+                && !version.is_empty()
+                && !version.contains('/')
+                && name.chars().all(glob_char)
+                && version.chars().all(glob_char) => {}
+        _ => errs.push(format!(
+            "{path}.module: `{}` is not a `Name/version` glob of letters, digits, `._-+`, `*` and `?`, such as `OpenMPI/*`",
+            m.module
+        )),
+    }
+    if let Some(k) = &m.provider {
+        if !name_ok(k) {
+            errs.push(format!("{path}.provider: `{k}` is not a provider key"));
+        }
+    }
+    if m.reason.trim().is_empty() || m.reason.chars().any(char::is_control) {
+        errs.push(format!(
+            "{path}.reason: give one line saying why the site adds the settings, such as a ticket"
+        ));
+    }
+    if m.set.is_empty() {
+        errs.push(format!("{path}.set: names no variable"));
+    }
+    validate_env_map(&format!("{path}.set"), &m.set, errs);
+    for (k, v) in &m.set {
+        if v.chars().any(|c| c.is_control() || c == '"' || c == '\\') {
+            errs.push(format!(
+                "{path}.set.{k}: the value has a quote, a backslash or a control character, which the modulefile line cannot carry as written"
+            ));
+        }
     }
 }
 
@@ -695,6 +928,15 @@ fn validate_list_policy(site: &Site, e: &mut Vec<String>) {
             }
         }
     }
+    for o in &policy.refuse_written {
+        let long = o.starts_with("--") && o.len() > 2;
+        let short = !o.starts_with("--") && o.starts_with('-') && o.chars().count() == 2;
+        if !(long || short) || o.contains(['=', ' ', '\t']) {
+            e.push(format!(
+                "list.refuse_written: `{o}` is not an option name with its leading dashes and without a value, such as `--force` or `-f`"
+            ));
+        }
+    }
     for tree in policy.easyconfig_trees.iter().flatten() {
         let path = Path::new(tree);
         if !path.is_absolute()
@@ -810,8 +1052,14 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
             "scheduler.kind: expected slurm or local, found `{k}`"
         )),
     }
-    if site.scheduler.launch.trim().is_empty() {
-        e.push("scheduler.launch: must not be empty".into());
+    if site.scheduler.kind == "slurm" {
+        match site.scheduler.launch.split_whitespace().next() {
+            None => e.push("scheduler.launch: required with kind = \"slurm\"".into()),
+            Some(p) if !p.starts_with('/') => e.push(format!(
+                "scheduler.launch: `{p}` is not an absolute path; no program is looked up on PATH"
+            )),
+            Some(_) => {}
+        }
     }
     validate_env_map("scheduler.env", &site.scheduler.env, &mut e);
     check_placeholders(
@@ -891,18 +1139,11 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
             fs.export_install_vars
         ));
     }
-    if site.eessi_on().is_some_and(|es| es.site_install) && fs.export_install_vars != "split" {
-        for t in &site.targets {
-            let staged = site
-                .rebuild_on()
-                .is_some_and(|r| t.staged.unwrap_or(r.staged));
-            if staged && (t.software_root.is_none() || t.modules_root.is_none()) {
-                e.push(format!(
-                    "targets.{}: staged rebuilds with modules.eessi.site_install need software_root and modules_root; EESSI-extend installs into <site prefix>/versions/<release>/software/linux/<cpu_target>, so set them to its software and modules directories",
-                    t.name
-                ));
-            }
-        }
+    if site.eessi_on().is_some_and(|es| es.site_install) && fs.export_install_vars == "split" {
+        e.push(
+            "filesystems.export_install_vars: `split` with modules.eessi.site_install; EasyBuild prefers EASYBUILD_INSTALLPATH_SOFTWARE and EASYBUILD_INSTALLPATH_MODULES to the EASYBUILD_INSTALLPATH EESSI-extend sets when it loads, so every install would land outside the EESSI tree, where the install path checks of the EESSI hooks do not apply: use `single`"
+                .into(),
+        );
     }
     for (k, v) in [
         ("scratch", &fs.scratch),
@@ -958,6 +1199,71 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
         if a.enabled && a.default_footprint.is_none() {
             e.push("admission.default_footprint: required when admission is enabled".into());
         }
+        if a.quota_cmd.is_some() {
+            e.push("admission.quota_cmd: removed in 0.11.0; eb-pipeline has no shell command line run: set quota_gpfs and quota_user to read a GPFS quota, or quota_json".into());
+        }
+        if a.live_jobs_cmd.is_some() {
+            e.push("admission.live_jobs_cmd: removed in 0.11.0; eb-pipeline has no shell command line run: set live_jobs_user, and live_jobs_skip for the job names that do not count".into());
+        }
+        if a.quota_gpfs.is_some() && a.quota_json.is_some() {
+            e.push("admission: quota_gpfs and quota_json are two quota sources; set one".into());
+        }
+        if a.quota_gpfs.is_some() != a.quota_user.is_some() {
+            e.push("admission.quota_user: set it with quota_gpfs, and only then".into());
+        }
+        if a.quota_gpfs.is_some() != a.mmlsquota.is_some() {
+            e.push("admission.mmlsquota: the absolute path of mmlsquota, set with quota_gpfs, and only then".into());
+        }
+        if a.live_jobs_user.is_none() && !a.live_jobs_skip.is_empty() {
+            e.push("admission: live_jobs_skip is only read with live_jobs_user".into());
+        }
+        let sch = &site.scheduler;
+        if a.live_jobs_user.is_some() && sch.squeue.is_none() {
+            e.push(
+                "admission.live_jobs_user: needs scheduler.squeue, the absolute path of squeue"
+                    .into(),
+            );
+        }
+        if !a.anchor.is_empty() {
+            for (key, v) in [
+                ("sbatch", &sch.sbatch),
+                ("squeue", &sch.squeue),
+                ("scancel", &sch.scancel),
+            ] {
+                if v.is_none() {
+                    e.push(format!(
+                        "admission.anchor: needs scheduler.{key}, the absolute path of {key}"
+                    ));
+                }
+            }
+        }
+        for (key, v) in [
+            ("quota_gpfs", &a.quota_gpfs),
+            ("quota_user", &a.quota_user),
+            ("live_jobs_user", &a.live_jobs_user),
+        ] {
+            if v.as_deref()
+                .is_some_and(|v| v.is_empty() || v.starts_with('-'))
+            {
+                e.push(format!("admission.{key}: empty, or read as an option"));
+            }
+        }
+        for p in &a.live_jobs_skip {
+            if p.is_empty() {
+                e.push("admission.live_jobs_skip: an empty prefix leaves out every job".into());
+            }
+        }
+        for w in &a.anchor {
+            if w.trim().is_empty()
+                || w.starts_with("--wrap")
+                || w.starts_with("--job-name")
+                || w.starts_with("--output")
+            {
+                e.push(format!(
+                    "admission.anchor: `{w}` is not an sbatch argument the anchor takes; run sets the script, the job name and the output"
+                ));
+            }
+        }
         if !env_name_ok(&a.job_id_env) {
             e.push("admission.job_id_env: use letters, digits and `_`".into());
         }
@@ -1007,20 +1313,73 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
                     "shards.easyconfigs_repo: `{repo}` is not an absolute path"
                 ));
             }
-            if s.build_robot_paths_from_env.is_empty() {
-                e.push("shards.easyconfigs_repo: needs build_robot_paths_from_env, which --materialize requires".into());
+            if s.build_robot_paths_from_env.is_empty() && !s.planning_robot_paths {
+                e.push("shards.easyconfigs_repo: needs build_robot_paths_from_env or planning_robot_paths, which --materialize requires".into());
             }
         } else if !s.build_robot_paths_from_env.is_empty() {
             e.push(
                 "shards.build_robot_paths_from_env: has no effect without easyconfigs_repo".into(),
             );
         }
+        if s.git.as_deref().is_some_and(|g| !g.starts_with('/')) {
+            e.push("shards.git: not an absolute path; no program is looked up on PATH".into());
+        }
+        match (&s.easyconfigs_url, &s.easyconfigs_repo) {
+            (Some(_), None) => e.push("shards.easyconfigs_url: needs easyconfigs_repo".into()),
+            (Some(_), Some(_)) if s.git.is_none() => {
+                e.push("shards.easyconfigs_url: needs shards.git, the absolute path of git".into())
+            }
+            (None, _) if !s.easyconfigs_fallback_urls.is_empty() => e.push(
+                "shards.easyconfigs_fallback_urls: has no effect without easyconfigs_url".into(),
+            ),
+            _ => {}
+        }
+        for (key, u) in s
+            .easyconfigs_url
+            .iter()
+            .map(|u| ("easyconfigs_url", u))
+            .chain(
+                s.easyconfigs_fallback_urls
+                    .iter()
+                    .map(|u| ("easyconfigs_fallback_urls", u)),
+            )
+        {
+            if u.trim().is_empty() || u.starts_with('-') {
+                e.push(format!("shards.{key}: `{u}` is not a repository URL"));
+            }
+        }
+        if s.easyconfigs_branch.trim().is_empty() || s.easyconfigs_branch.starts_with('-') {
+            e.push(format!(
+                "shards.easyconfigs_branch: `{}` is not a branch name",
+                s.easyconfigs_branch
+            ));
+        }
+        for (i, d) in s.planning_module_dirs.iter().enumerate() {
+            let ok = crate::exec::expand_vars(d, &|n| env_name_ok(n).then(|| "/x".to_string()))
+                .is_some_and(|x| x.starts_with('/'));
+            if !ok {
+                e.push(format!(
+                    "shards.planning_module_dirs[{i}]: `{d}` is not an absolute path whose `${{NAME}}` are variable names"
+                ));
+            }
+        }
+        for (i, g) in s.planning_modulepath_match.iter().enumerate() {
+            if g.trim().is_empty() {
+                e.push(format!(
+                    "shards.planning_modulepath_match[{i}]: must not be empty"
+                ));
+            }
+        }
         if s.enabled
             && s.count >= 2
             && s.easyconfigs.is_empty()
             && s.easyconfigs_from_env.is_empty()
+            && !s.planning_robot_paths
         {
             e.push("shards.easyconfigs: at least one tree is required when count >= 2".into());
+        }
+        if s.prelude_concurrency < 1 {
+            e.push("shards.prelude_concurrency: must be at least 1".into());
         }
     }
     validate_resume(site, &mut e);
@@ -1087,6 +1446,9 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
     for (package, values) in &site.modules.package_env {
         validate_env_map(&format!("modules.package_env.{package}"), values, &mut e);
     }
+    for (i, m) in site.modules.env.iter().enumerate() {
+        validate_module_env(&format!("modules.env[{i}]"), m, &mut e);
+    }
     if let Some(layer) = site.eessi_on() {
         for (key, name) in [
             ("cpu_override_var", &layer.cpu_override_var),
@@ -1099,16 +1461,138 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
             }
         }
     }
-    let shell = &site.modules.shell;
-    let shell_name = Path::new(shell).file_name().and_then(|n| n.to_str());
-    if !shell_name.is_some_and(|n| MODULE_SHELLS.contains(&n)) {
-        let (last, rest) = MODULE_SHELLS
-            .split_last()
-            .expect("MODULE_SHELLS is not empty");
-        e.push(format!(
-            "modules.shell: expected a POSIX shell that runs the module wrapper, one of {} or {last}, by name or by path, found `{shell}`",
-            rest.join(", ")
-        ));
+    if site.modules.shell.is_some() {
+        e.push("modules.shell: removed in 0.11.0; eb-pipeline runs no shell around a step, and loads modules through Lmod's JSON interface: drop the key, and set modules.lmod_cmd if a job has no LMOD_CMD".into());
+    }
+    if site.modules.shell_init.is_some() {
+        e.push("modules.shell_init: removed in 0.11.0; nothing sources a file before a step: set modules.lmod_cmd if a job has no LMOD_CMD, and build_wrappers for a command that wraps one line's build".into());
+    }
+    if site.modules.lmod_cmd.as_deref().is_some_and(str::is_empty) {
+        e.push(
+            "modules.lmod_cmd: empty; name the Lmod command, or drop the key to use LMOD_CMD"
+                .into(),
+        );
+    }
+    for (key, v) in [
+        ("scheduler.sbatch", &site.scheduler.sbatch),
+        ("scheduler.squeue", &site.scheduler.squeue),
+        ("scheduler.scancel", &site.scheduler.scancel),
+        (
+            "admission.mmlsquota",
+            &site.admission.as_ref().and_then(|a| a.mmlsquota.clone()),
+        ),
+    ] {
+        if v.as_deref().is_some_and(|p| !p.starts_with('/')) {
+            e.push(format!(
+                "{key}: not an absolute path; no program is looked up on PATH"
+            ));
+        }
+    }
+    if let Some(inst) = &site.install {
+        let hex = |s: &str| {
+            s.len() == 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        };
+        let word = |s: &str| {
+            !s.is_empty()
+                && s != "."
+                && s != ".."
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+        };
+        if !inst.root.starts_with('/') {
+            e.push("install.root: not an absolute path".into());
+        }
+        if inst
+            .asset_dir
+            .as_deref()
+            .is_some_and(|d| !d.starts_with('/'))
+        {
+            e.push("install.asset_dir: not an absolute path".into());
+        }
+        if inst.proxy.as_deref().is_some_and(|p| {
+            !(p.starts_with("http://") || p.starts_with("https://") || p.starts_with("socks5://"))
+        }) {
+            e.push("install.proxy: not an http://, https:// or socks5:// URL".into());
+        }
+        if inst.timeout_seconds == 0 {
+            e.push("install.timeout_seconds: at least 1".into());
+        }
+        let mut seen = BTreeSet::new();
+        for t in &inst.tools {
+            let at = format!("install.tools.{}", t.name);
+            if !word(&t.name) || !word(&t.version) {
+                e.push(format!(
+                    "{at}: name and version are words of letters, digits, `.`, `_`, `+` and `-`"
+                ));
+            }
+            if !seen.insert(t.name.as_str()) {
+                e.push(format!("{at}: listed twice"));
+            }
+            if !t.url.starts_with("https://") {
+                e.push(format!("{at}.url: not an https:// URL"));
+            }
+            if !hex(&t.sha256) {
+                e.push(format!("{at}.sha256: not 64 lowercase hex digits"));
+            }
+            match (&t.member, &t.program_sha256) {
+                (Some(m), Some(p)) => {
+                    if m.starts_with('/')
+                        || m.split('/').any(|c| c.is_empty() || c == "." || c == "..")
+                    {
+                        e.push(format!(
+                            "{at}.member: a relative path inside the archive, with no `.` or `..`"
+                        ));
+                    }
+                    if !hex(p) {
+                        e.push(format!("{at}.program_sha256: not 64 lowercase hex digits"));
+                    }
+                }
+                (None, None) => {}
+                _ => e.push(format!("{at}: member and program_sha256 go together")),
+            }
+        }
+    }
+    for (name, bt) in &site.build_types {
+        if !name_ok(name) {
+            e.push(format!(
+                "build_types.{name}: use letters, digits, `.`, `_` and `-`"
+            ));
+        }
+        if bt
+            .install_root
+            .as_deref()
+            .is_some_and(|r| !r.starts_with('/'))
+        {
+            e.push(format!(
+                "build_types.{name}.install_root: not an absolute path"
+            ));
+        }
+        for p in &bt.refuse_options {
+            if !p.starts_with("--") {
+                e.push(format!(
+                    "build_types.{name}.refuse_options: `{p}` is not a pattern of a long option, `--name*`"
+                ));
+            }
+        }
+        for p in bt.refuse_easyconfigs.iter().chain(&bt.refuse_text) {
+            if p.is_empty() {
+                e.push(format!(
+                    "build_types.{name}: an empty pattern refuses everything"
+                ));
+            }
+        }
+    }
+    for (name, argv) in &site.build_wrappers {
+        if name.contains('/') || !name.ends_with(".eb") {
+            e.push(format!(
+                "build_wrappers: `{name}` is not an easyconfig file name, such as `X-1.0.eb`"
+            ));
+        }
+        if argv.first().is_none_or(|a| a.is_empty()) {
+            e.push(format!("build_wrappers.\"{name}\": names no command"));
+        }
     }
     // eb-staged-rebuild copies the one `target` of a ledger configuration into
     // every record it writes.
@@ -1181,6 +1665,34 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
         }
     }
     if let Some(c) = &site.caches {
+        let sha =
+            |s: &str| s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        let name = |s: &str| {
+            s.bytes()
+                .next()
+                .is_some_and(|b| b == b'_' || b.is_ascii_alphabetic())
+                && s.bytes().all(|b| b == b'_' || b.is_ascii_alphanumeric())
+        };
+        let finalize = !c.finalize.is_empty();
+        if finalize && c.command.is_some() {
+            e.push("caches: set `command` or `finalize`, not both".into());
+        }
+        if let Some(p) = c.finalize.first() {
+            if !(p.starts_with('/') || p.starts_with("${")) {
+                e.push(format!(
+                    "caches.finalize: the program `{p}` is not an absolute path or a `${{NAME}}` path"
+                ));
+            }
+        }
+        match (&c.bindings, &c.bindings_sha256) {
+            (_, Some(s)) if !sha(s) => {
+                e.push("caches.bindings_sha256: not 64 lowercase hex digits".into())
+            }
+            (Some(_), None) if finalize => {
+                e.push("caches.bindings_sha256: required with finalize when bindings is set".into())
+            }
+            _ => {}
+        }
         let mut seen = BTreeSet::new();
         for ct in &c.targets {
             if !site.targets.iter().any(|t| t.name == ct.target) {
@@ -1188,6 +1700,29 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
             }
             if !seen.insert(ct.target.clone()) {
                 e.push(format!("caches.targets: duplicate target `{}`", ct.target));
+            }
+            match &ct.config_sha256 {
+                Some(s) if !sha(s) => e.push(format!(
+                    "caches.targets `{}`: config_sha256 is not 64 lowercase hex digits",
+                    ct.target
+                )),
+                None if finalize => e.push(format!(
+                    "caches.targets `{}`: config_sha256 is required with finalize",
+                    ct.target
+                )),
+                _ => {}
+            }
+            if finalize && ct.init_module.is_none() && c.init_module.is_none() {
+                e.push(format!(
+                    "caches.targets `{}`: no init_module, here or in [caches], for finalize",
+                    ct.target
+                ));
+            }
+            for k in ct.keep_env.iter().filter(|k| !name(k)) {
+                e.push(format!(
+                    "caches.targets `{}`: keep_env `{k}` is not a variable name",
+                    ct.target
+                ));
             }
         }
     }
@@ -1215,6 +1750,48 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
                 }
                 Ok(_) => {}
             }
+        }
+    }
+    if let Some(p) = &site.easyblocks_pins {
+        if !p.cache.starts_with('/') {
+            e.push("easyblocks_pins.cache: must be an absolute path".into());
+        }
+        if !p.git.starts_with('/') {
+            e.push(
+                "easyblocks_pins.git: not an absolute path; no program is looked up on PATH".into(),
+            );
+        }
+        if !["https://", "ssh://", "file://"]
+            .iter()
+            .any(|s| p.url.starts_with(s))
+        {
+            e.push("easyblocks_pins.url: must start with https://, ssh:// or file://".into());
+        }
+        if p.cache.chars().any(|c| c.is_whitespace() || c == ',') {
+            e.push("easyblocks_pins.cache: must hold no whitespace or comma, since its files go into an option value".into());
+        }
+        if p.timeout_seconds == 0 {
+            e.push("easyblocks_pins.timeout_seconds: must be at least 1".into());
+        }
+    }
+    for (i, b) in site.built_sources.iter().enumerate() {
+        let at = format!("built_sources[{i}]");
+        if !b.git.starts_with('/') {
+            e.push(format!("{at}.git: `{}` is not an absolute path", b.git));
+        }
+        for (k, v) in [
+            ("tree", &b.tree),
+            ("tarball", &b.tarball),
+            ("recipes", &b.recipes),
+        ] {
+            if v.is_empty() || v.starts_with('/') || v.split('/').any(|c| c == "..") {
+                e.push(format!(
+                    "{at}.{k}: `{v}` is not a path inside filesystems.configs_repo"
+                ));
+            }
+        }
+        if b.top.is_empty() || b.top.contains('/') {
+            e.push(format!("{at}.top: `{}` is not one directory name", b.top));
         }
     }
     if let Some(l) = &site.licences {
@@ -1249,8 +1826,37 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
                 ));
             }
         }
+        for (n, v) in &l.evidence {
+            if v.is_empty() {
+                e.push(format!("licences.evidence.{n}: empty"));
+            }
+            if !l.below_version.contains_key(n) {
+                e.push(format!(
+                    "licences.evidence.{n}: no below_version for `{n}`, so no version of it is exempt"
+                ));
+            }
+        }
+        for r in &l.audit_roots {
+            if !r.starts_with('/') {
+                e.push(format!(
+                    "licences.audit_roots: `{r}` is not an absolute path"
+                ));
+            }
+        }
         for (package, values) in &l.env {
             validate_env_map(&format!("licences.env.{package}"), values, &mut e);
+        }
+        if !l.gids.is_empty() {
+            if l.apply.is_some() {
+                e.push("licences.gids: set gids or apply, not both".into());
+            }
+            for (package, group) in &l.groups {
+                if !l.gids.contains_key(group) {
+                    e.push(format!(
+                        "licences.gids: no id for group `{group}` of `{package}`"
+                    ));
+                }
+            }
         }
         if let Some(cmd) = &l.apply {
             match split_args(cmd) {
@@ -1314,10 +1920,18 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
                         "watch.abi_drift.probe.{field}: use letters, digits, `.`, `_` and `-`"
                     ));
                 }
-                if cmd.trim().is_empty() {
-                    e.push(format!(
-                        "watch.abi_drift.probe.{field}: command must not be empty"
-                    ));
+                match cmd {
+                    crate::schema::ProbeCommand::Text(_) => e.push(format!(
+                        "watch.abi_drift.probe.{field}: a string, a shell command line, was removed in 0.11.0; eb-pipeline runs no shell: give the program and its arguments as an array, such as [\"ldd\", \"--version\"]"
+                    )),
+                    crate::schema::ProbeCommand::Argv(v)
+                        if v.first().is_none_or(|w| w.trim().is_empty()) =>
+                    {
+                        e.push(format!(
+                            "watch.abi_drift.probe.{field}: command must not be empty"
+                        ));
+                    }
+                    crate::schema::ProbeCommand::Argv(_) => {}
                 }
             }
             for (field, providers) in &a.providers {
@@ -1338,6 +1952,51 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
                         ));
                     }
                 }
+            }
+        }
+    }
+    if let Some(env) = &site.environment {
+        for (key, names) in [("refuse", &env.refuse), ("drop", &env.drop)] {
+            let mut seen = BTreeSet::new();
+            for n in names {
+                if !env_name_ok(n) {
+                    e.push(format!("environment.{key}: `{n}` is not a variable name"));
+                }
+                if !seen.insert(n) {
+                    e.push(format!("environment.{key}: duplicate variable `{n}`"));
+                }
+            }
+        }
+        for n in env.refuse.iter().filter(|n| env.drop.contains(n)) {
+            e.push(format!(
+                "environment.drop: `{n}` is in environment.refuse too"
+            ));
+        }
+        let mut seen = BTreeSet::new();
+        for n in &env.keep {
+            if !env_name_ok(n) {
+                e.push(format!("environment.keep: `{n}` is not a variable name"));
+            }
+            if !seen.insert(n) {
+                e.push(format!("environment.keep: duplicate variable `{n}`"));
+            }
+            if env.refuse.contains(n) || env.drop.contains(n) {
+                e.push(format!(
+                    "environment.keep: `{n}` is in environment.refuse or environment.drop too"
+                ));
+            }
+        }
+        for (n, v) in &env.set {
+            if !env_name_ok(n) {
+                e.push(format!("environment.set: `{n}` is not a variable name"));
+            }
+            if env.keep.contains(n) || env.refuse.contains(n) || env.drop.contains(n) {
+                e.push(format!(
+                    "environment.set: `{n}` is in environment.keep, refuse or drop too"
+                ));
+            }
+            if v.contains('\0') {
+                e.push(format!("environment.set.{n}: the value holds a NUL byte"));
             }
         }
     }
@@ -1376,6 +2035,18 @@ pub fn validate(site: &Site, lists_dir: Option<&Path>) -> Vec<String> {
             );
         }
     }
+    if let Some(inv) = site.inventory_on() {
+        if inv.out_dir.as_deref().is_none_or(|s| s.trim().is_empty()) {
+            e.push("inventory.out_dir is required when inventory.enabled is true".into());
+        }
+        if let Some(scope) = &inv.scope {
+            if !matches!(scope.as_str(), "arch" | "noarch") {
+                e.push(format!(
+                    "inventory.scope: expected `arch` or `noarch`, found `{scope}`"
+                ));
+            }
+        }
+    }
     e
 }
 
@@ -1412,6 +2083,12 @@ impl Site {
     pub fn logs_on(&self) -> Option<&Logs> {
         self.logs.as_ref().filter(|l| l.enabled)
     }
+    /// The `build_wrappers` command of the line building `easyconfig`, by
+    /// its file name.
+    pub fn build_wrapper(&self, easyconfig: &str) -> Option<&[String]> {
+        let name = Path::new(easyconfig).file_name()?.to_str()?;
+        self.build_wrappers.get(name).map(Vec::as_slice)
+    }
     /// Rebuild section when active and `staged` is set in it or on a target.
     pub fn rebuild_on(&self) -> Option<&Rebuild> {
         self.rebuild.as_ref().filter(|r| {
@@ -1441,6 +2118,10 @@ impl Site {
     /// `[watch]` when active.
     pub fn watch_on(&self) -> Option<&Watch> {
         self.watch.as_ref().filter(|w| w.enabled)
+    }
+    /// `[inventory]` when active.
+    pub fn inventory_on(&self) -> Option<&Inventory> {
+        self.inventory.as_ref().filter(|i| i.enabled)
     }
     /// The target called `name`.
     ///
@@ -1529,15 +2210,15 @@ mod override_tests {
         );
         let s = set_over(
             "\"all\"",
-            &[("EB_PIPELINE__MODULES__SHELL_INIT", "/tmp/init.sh")],
+            &[("EB_PIPELINE__MODULES__LMOD_CMD", "/tmp/lmod")],
         )
         .unwrap();
-        assert_eq!(s.modules.shell_init.as_deref(), Some("/tmp/init.sh"));
+        assert_eq!(s.modules.lmod_cmd.as_deref(), Some("/tmp/lmod"));
 
         // Without a variable the file loads as it is.
         assert!(set_over("\"none\"", &[]).is_ok());
         for name in [
-            "EB_PIPELINE__MODULES__SHELL_INIT",
+            "EB_PIPELINE__MODULES__LMOD_CMD",
             "EB_PIPELINE__SITE__TOOLS__EB_STACK__BIN",
             "EB_PIPELINE__FILESYSTEMS__INSTALL_ROOT",
             "EB_PIPELINE__SITE__NAME",
@@ -1569,14 +2250,14 @@ mod override_tests {
             list,
             &[
                 ("EB_PIPELINE__FILESYSTEMS__SCRATCH", "/scratch/x"),
-                ("EB_PIPELINE__MODULES__SHELL_INIT", "/tmp/init.sh"),
+                ("EB_PIPELINE__MODULES__LMOD_CMD", "/tmp/init.sh"),
             ],
         )
         .unwrap_err();
         assert_eq!(err.code, 2);
         assert_eq!(
             err.msg,
-            "EB_PIPELINE__MODULES__SHELL_INIT: site.env_overrides in the site file does not list `modules.shell_init`; unset the variable or list the key"
+            "EB_PIPELINE__MODULES__LMOD_CMD: site.env_overrides in the site file does not list `modules.lmod_cmd`; unset the variable or list the key"
         );
         // A key is matched whole: a listed table does not allow its keys.
         assert!(set_over(
@@ -1840,6 +2521,24 @@ mod validation_tests {
             "{errors:?}"
         );
     }
+
+    #[test]
+    fn invalid_prelude_batching_and_concurrency_are_refused() {
+        // Invalid `prelude_batching` is rejected at parse time by the typed enum.
+        let bad_mode = include_str!("../templates/eessi-site.toml")
+            .replace("[shards]", "[shards]\nprelude_batching = \"bogus\"");
+        assert!(parse(&bad_mode).is_err());
+
+        let mut parsed = parse(include_str!("../templates/eessi-site.toml")).unwrap();
+        parsed.shards.as_mut().unwrap().prelude_concurrency = 0;
+        let errors = validate(&parsed, None);
+        assert!(
+            errors
+                .iter()
+                .any(|m| m.contains("shards.prelude_concurrency")),
+            "{errors:?}"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1864,5 +2563,195 @@ mod route_doc_tests {
     fn route_texts_name_the_placeholders_check_accepts() {
         assert_eq!(named("args"), ROUTE_ALL.iter().copied().collect());
         assert_eq!(named("shares_ro"), ROUTE_BASIC.iter().copied().collect());
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::disallowed_methods)]
+mod build_type_tests {
+    use super::*;
+
+    const SITE: &str = r#"
+schema_version = 1
+kind = "site"
+[site]
+name = "t"
+[scheduler]
+kind = "local"
+[scheduler.env]
+EASYBUILD_ROBOT_PATHS = "/prod/configs:"
+[[targets]]
+name = "a"
+site_prefix = "/prod/a"
+software_root = "/prod/sw"
+modules_root = "/prod/sw"
+[[targets]]
+name = "b"
+[targets.fetch_profile]
+software_prefix = "/prod/a"
+[filesystems]
+scratch = "/s"
+tmp = "/t"
+build_path = "/b"
+install_root = "/prod/sw"
+log_root = "/prod/logs"
+read_only_installdir = true
+configs_repo = "/prod/configs"
+[shards]
+easyconfigs = ["/prod/configs"]
+[rebuild]
+prepare = "/prod/configs/bin/prepare"
+[build_types.test]
+install_root = "/test/sw"
+refuse_text = ["/prod/"]
+[build_types.test.set]
+"filesystems.log_root" = "/test/logs"
+"filesystems.read_only_installdir" = false
+"filesystems.configs_repo" = "/test/configs"
+"#;
+
+    fn vars(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    /// A real directory for the configs repository of the build type, and
+    /// the site file that names it; the directory's physical path.
+    fn site_with_test_configs() -> (tempfile::TempDir, String, String) {
+        let d = tempfile::tempdir().unwrap();
+        let real = std::fs::canonicalize(d.path()).unwrap();
+        let real = real.to_str().unwrap().to_string();
+        (d, SITE.replace("/test/configs", &real), real)
+    }
+
+    #[test]
+    fn a_build_type_moves_every_root_and_the_recipes() {
+        let (_d, site, configs) = site_with_test_configs();
+        let s = parse_for(&site, &[], Some("test")).unwrap();
+        assert_eq!(s.filesystems.install_root, "/test/sw");
+        assert_eq!(s.filesystems.log_root, "/test/logs");
+        assert!(!s.filesystems.read_only_installdir);
+        assert_eq!(
+            s.filesystems.configs_repo.as_deref(),
+            Some(configs.as_str())
+        );
+        assert_eq!(s.targets[0].site_prefix.as_deref(), Some("/test/sw"));
+        assert_eq!(s.targets[0].software_root.as_deref(), Some("/test/sw"));
+        assert_eq!(s.targets[0].modules_root.as_deref(), Some("/test/sw"));
+        assert_eq!(
+            s.targets[1].site_prefix, None,
+            "a key the target does not set stays unset"
+        );
+        let shards = serde_json::to_value(&s.shards).unwrap();
+        assert_eq!(shards["easyconfigs"][0], configs.as_str());
+        assert_eq!(
+            s.scheduler
+                .env
+                .get("EASYBUILD_ROBOT_PATHS")
+                .map(String::as_str),
+            Some(format!("{configs}:").as_str())
+        );
+        assert!(validate(&s, None).is_empty(), "{:?}", validate(&s, None));
+    }
+
+    #[test]
+    fn without_the_build_type_the_file_is_as_written() {
+        let s = parse_for(SITE, &[], Some("nextProduction")).unwrap();
+        assert_eq!(s.filesystems.install_root, "/prod/sw");
+        let plain = parse(SITE).unwrap();
+        assert_eq!(
+            serde_json::to_string(&s).unwrap(),
+            serde_json::to_string(&plain).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_variable_wins_over_the_build_type_and_rebases_from_the_file() {
+        let (d, site, _) = site_with_test_configs();
+        let checkout = d.path().join("checkout");
+        std::fs::create_dir(&checkout).unwrap();
+        let link = d.path().join("link");
+        std::os::unix::fs::symlink(&checkout, &link).unwrap();
+        let s = parse_for(
+            &site,
+            &vars(&[(
+                "EB_PIPELINE__FILESYSTEMS__CONFIGS_REPO",
+                link.to_str().unwrap(),
+            )]),
+            Some("test"),
+        )
+        .unwrap();
+        // The checkout is named through a link; every value gets its physical path.
+        let real = std::fs::canonicalize(&checkout).unwrap();
+        let real = real.to_str().unwrap();
+        assert_eq!(s.filesystems.configs_repo.as_deref(), Some(real));
+        let shards = serde_json::to_value(&s.shards).unwrap();
+        assert_eq!(shards["easyconfigs"][0], real);
+        let rebuild = serde_json::to_value(&s.rebuild).unwrap();
+        assert_eq!(rebuild["prepare"], format!("{real}/bin/prepare"));
+        // Without the build type: a path that only starts with the same
+        // letters as the tree stays.
+        let sibling = site.replace(
+            "prepare = \"/prod/configs/bin/prepare\"",
+            "prepare = \"/prod/configs-other/bin/prepare\"",
+        );
+        let s = parse_for(
+            &sibling,
+            &vars(&[(
+                "EB_PIPELINE__FILESYSTEMS__CONFIGS_REPO",
+                link.to_str().unwrap(),
+            )]),
+            None,
+        )
+        .unwrap();
+        let rebuild = serde_json::to_value(&s.rebuild).unwrap();
+        assert_eq!(rebuild["prepare"], "/prod/configs-other/bin/prepare");
+        assert_eq!(
+            s.scheduler
+                .env
+                .get("EASYBUILD_ROBOT_PATHS")
+                .map(String::as_str),
+            Some(format!("{real}:").as_str())
+        );
+        let e = parse_for(
+            &site,
+            &vars(&[(
+                "EB_PIPELINE__FILESYSTEMS__CONFIGS_REPO",
+                "/no/such/checkout",
+            )]),
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            e.msg.contains("cannot resolve /no/such/checkout"),
+            "{}",
+            e.msg
+        );
+    }
+
+    #[test]
+    fn a_production_path_left_behind_is_refused_with_its_key() {
+        let (_d, site, _) = site_with_test_configs();
+        let text = site.replace("\"filesystems.log_root\" = \"/test/logs\"\n", "");
+        let e = parse_for(&text, &[], Some("test")).unwrap_err();
+        assert!(e.msg.contains("filesystems.log_root"), "{}", e.msg);
+        assert!(e.msg.contains("/prod/"), "{}", e.msg);
+    }
+
+    #[test]
+    fn a_build_type_does_not_set_the_override_policy_or_reach_into_targets() {
+        for key in [
+            "site.env_overrides",
+            "build_types.x.install_root",
+            "targets.name",
+        ] {
+            let text = SITE.replace(
+                "[build_types.test.set]\n",
+                &format!("[build_types.test.set]\n\"{key}\" = \"x\"\n"),
+            );
+            assert!(parse_for(&text, &[], Some("test")).is_err(), "{key}");
+        }
     }
 }

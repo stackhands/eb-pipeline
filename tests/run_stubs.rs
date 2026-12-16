@@ -32,6 +32,11 @@ case "$sub" in
     exit 0;;
   admit)
     n=$(cat "$D/admit.count" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$D/admit.count"
+    if [ -n "${STUB_ADMIT_FAIL_EXIT:-}" ] && [ "$n" -le "${STUB_ADMIT_FAIL_UNTIL:-1000}" ]; then
+      echo "srun: error: Unable to create step for job 1: Job/step already completing or completed" >&2
+      [ -n "${STUB_ADMIT_FAIL_JSON:-}" ] && printf '%s\n' "$STUB_ADMIT_FAIL_JSON"
+      exit "$STUB_ADMIT_FAIL_EXIT"
+    fi
     ok="${STUB_ADMIT_OK_AT:-1}"
     if [ "$ok" -gt 0 ] && [ "$n" -ge "$ok" ]; then
       res=""; job=""
@@ -633,6 +638,278 @@ fn success_exits_zero_and_records_lines() {
 }
 
 #[test]
+fn the_environment_table_refuses_or_drops_before_anything_starts() {
+    let env = setup("[environment]\nrefuse = [\"EBP_TEST_INJECT\"]\ndrop = [\"EBP_TEST_DROP\"]\n");
+    let o = go(&env, LIST, &[("EBP_TEST_INJECT", "1")]);
+    assert_eq!(o.code, 78, "{}", o.stderr);
+    assert!(o.stderr.contains("EBP_TEST_INJECT is set"), "{}", o.stderr);
+    assert!(o.result.is_none());
+    assert!(calls(&env, "eb.calls").is_empty());
+
+    let o = go(
+        &env,
+        LIST,
+        &[("EBP_TEST_INJECT", ""), ("EBP_TEST_DROP", "x")],
+    );
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    assert!(
+        o.stderr
+            .contains("dropping the inherited EBP_TEST_DROP (x)"),
+        "{}",
+        o.stderr
+    );
+}
+
+#[test]
+fn a_named_environment_is_all_the_commands_of_a_run_see() {
+    let env = setup(
+        "[environment]\nkeep = [\"PATH\", \"STUB_DIR\", \"SLURM_JOB_ID\"]\n\
+         [environment.set]\nMODULEPATH = \"/site/modules\"\n",
+    );
+    let dump = env.dir.path().join("eb.env");
+    write_exec(
+        &env.stubs.join("eb"),
+        &EB.replacen('\n', &format!("\nenv >> {}\n", dump.display()), 1),
+    );
+    let o = go(
+        &env,
+        LIST,
+        &[("EBP_TEST_LEAK", "1"), ("MODULEPATH", "/inherited")],
+    );
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    assert!(
+        o.stderr
+            .contains("environment named by the site file: 3 kept, 1 set"),
+        "{}",
+        o.stderr
+    );
+    let seen = std::fs::read_to_string(&dump).unwrap();
+    let names: Vec<&str> = seen.lines().filter_map(|l| l.split('=').next()).collect();
+    assert!(
+        seen.lines().any(|l| l == "MODULEPATH=/site/modules"),
+        "{seen}"
+    );
+    assert!(!seen.contains("/inherited"), "{seen}");
+    assert!(!names.contains(&"EBP_TEST_LEAK"), "{seen}");
+    assert!(names.contains(&"STUB_DIR"), "{seen}");
+}
+
+#[test]
+fn a_kept_variable_the_site_also_refuses_is_invalid_input() {
+    let env = setup("[environment]\nrefuse = [\"LD_PRELOAD\"]\nkeep = [\"LD_PRELOAD\"]\n");
+    let o = go(&env, LIST, &[]);
+    assert_eq!(o.code, 2, "{}", o.stderr);
+    assert!(
+        o.stderr
+            .contains("environment.keep: `LD_PRELOAD` is in environment.refuse"),
+        "{}",
+        o.stderr
+    );
+}
+
+#[test]
+fn the_summary_gets_one_row_per_line_of_the_result() {
+    let env = setup("");
+    let summary = env.dir.path().join("summary.log");
+    std::fs::write(&summary, "earlier\n").unwrap();
+    let c = driver(&env, LIST, &[], &["--summary", summary.to_str().unwrap()]);
+    let o = finish(&env, c);
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    let text = std::fs::read_to_string(&summary).unwrap();
+    let rows: Vec<&str> = text.lines().collect();
+    assert_eq!(rows.len(), 3, "{text}");
+    assert_eq!(rows[0], "earlier");
+    for r in &rows[1..] {
+        assert!(r.ends_with(" SUCCESS"), "{r}");
+        assert_eq!(r.find(" SUCCESS"), Some(60), "{r}");
+    }
+}
+
+/// Stub `sbatch`, `squeue` and `scancel` for an `[admission] anchor`, named
+/// by path in `[scheduler]`: `sbatch` submits job 77, `squeue` reports it in
+/// `state`, and each records its arguments in the file returned.
+fn anchor_stubs(env: &Env, state: &str) -> PathBuf {
+    let stubs = &env.stubs;
+    let calls = env.dir.path().join("slurm.calls");
+    for (n, body) in [
+        (
+            "sbatch",
+            format!(
+                "#!/bin/sh\necho \"sbatch $*\" >> {c}\ncat > {d}/anchor.script\necho \"77;cluster\"\n",
+                c = calls.display(),
+                d = env.dir.path().display()
+            ),
+        ),
+        (
+            "squeue",
+            format!(
+                "#!/bin/sh\necho \"squeue $*\" >> {c}\necho {state}\n",
+                c = calls.display()
+            ),
+        ),
+        (
+            "scancel",
+            format!("#!/bin/sh\necho \"scancel $*\" >> {c}\n", c = calls.display()),
+        ),
+    ] {
+        let p = stubs.join(n);
+        std::fs::write(&p, body).unwrap();
+        std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    // The programs are named by path; none is looked up on PATH.
+    let named = format!(
+        "[scheduler]\nsbatch = \"{s}/sbatch\"\nsqueue = \"{s}/squeue\"\nscancel = \"{s}/scancel\"\n",
+        s = stubs.display()
+    );
+    let site = std::fs::read_to_string(&env.site).unwrap();
+    if !site.contains(&named) {
+        std::fs::write(&env.site, site.replacen("[scheduler]\n", &named, 1)).unwrap();
+    }
+    calls
+}
+
+#[test]
+fn a_run_refused_before_it_writes_a_result_appends_no_earlier_rows() {
+    let env = setup("[environment]\nrefuse = [\"EBP_TEST_INJECT\"]\n");
+    let summary = env.dir.path().join("summary.log");
+    let s = summary.to_str().unwrap();
+    let o = finish(&env, driver(&env, LIST, &[], &["--summary", s]));
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    let first = std::fs::read_to_string(&summary).unwrap();
+    assert_eq!(first.lines().count(), 2, "{first}");
+    // The earlier run's result stays where the refused run would write its own.
+    let o = finish(
+        &env,
+        driver(&env, LIST, &[("EBP_TEST_INJECT", "1")], &["--summary", s]),
+    );
+    assert_eq!(o.code, 78, "{}", o.stderr);
+    assert!(o.result.is_some());
+    assert_eq!(std::fs::read_to_string(&summary).unwrap(), first);
+}
+
+#[test]
+fn a_failed_gate_refuses_the_run_with_78_before_anything_starts() {
+    let env = setup("");
+    let summary = env.dir.path().join("summary.log");
+    for gate in ["--check-built-sources", "--check-licences"] {
+        let o = finish(
+            &env,
+            driver(
+                &env,
+                LIST,
+                &[],
+                &[gate, "--summary", summary.to_str().unwrap()],
+            ),
+        );
+        assert_eq!(o.code, 78, "{gate}: {}", o.stderr);
+        assert!(
+            o.stderr.contains("the run is refused"),
+            "{gate}: {}",
+            o.stderr
+        );
+        assert!(o.result.is_none(), "{gate}");
+        assert!(calls(&env, "eb.calls").is_empty(), "{gate}");
+    }
+    assert!(!summary.exists());
+}
+
+#[test]
+fn the_admission_anchor_is_held_for_the_run_and_cancelled_after() {
+    let env = setup(&format!(
+        "{ADMISSION}anchor = [\"-p\", \"short\", \"-t\", \"1:00:00\"]\n"
+    ));
+    let calls = anchor_stubs(&env, "RUNNING");
+    let o = go(&env, LIST, &[]);
+    let lines: Vec<String> = std::fs::read_to_string(&calls)
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    assert_eq!(
+        lines.first().map(String::as_str),
+        Some(
+            "sbatch --parsable -p short -t 1:00:00 --job-name=r1-cpu-admission --output=/dev/null"
+        ),
+        "{}",
+        o.stderr
+    );
+    assert_eq!(lines.last().map(String::as_str), Some("scancel 77"));
+    assert_eq!(
+        std::fs::read_to_string(env.dir.path().join("anchor.script")).unwrap(),
+        format!(
+            "#!{} anchor-hold\n",
+            std::fs::canonicalize(env!("CARGO_BIN_EXE_eb-pipeline"))
+                .unwrap()
+                .display()
+        )
+    );
+    assert!(o.stderr.contains("anchor job 77 holds"), "{}", o.stderr);
+}
+
+#[test]
+fn an_anchor_job_that_ends_before_it_runs_refuses_the_run_and_is_cancelled() {
+    let env = setup(&format!("{ADMISSION}anchor = [\"-p\", \"short\"]\n"));
+    for (state, why) in [
+        ("", "is gone, not running"),
+        ("FAILED", "is FAILED, not running"),
+    ] {
+        let slurm = anchor_stubs(&env, state);
+        let _ = std::fs::remove_file(&slurm);
+        let o = go(&env, LIST, &[]);
+        assert_eq!(o.code, 78, "{state}: {}", o.stderr);
+        assert!(o.stderr.contains(why), "{state}: {}", o.stderr);
+        assert_eq!(
+            std::fs::read_to_string(&slurm).unwrap().lines().last(),
+            Some("scancel 77"),
+            "{state}"
+        );
+        assert!(
+            calls(&env, "eb.calls").is_empty(),
+            "{state}: a line was built"
+        );
+    }
+}
+
+#[test]
+fn an_anchor_job_that_does_not_start_in_time_refuses_the_run_and_is_cancelled() {
+    let env = setup(&format!(
+        "{ADMISSION}anchor = [\"-p\", \"short\"]\nanchor_wait_seconds = 0\n"
+    ));
+    let slurm = anchor_stubs(&env, "PENDING");
+    let o = go(&env, LIST, &[]);
+    assert_eq!(o.code, 78, "{}", o.stderr);
+    assert!(
+        o.stderr.contains("job 77 did not start within 0 seconds"),
+        "{}",
+        o.stderr
+    );
+    let lines = std::fs::read_to_string(&slurm).unwrap();
+    assert_eq!(lines.lines().last(), Some("scancel 77"), "{lines}");
+    assert!(calls(&env, "eb.calls").is_empty());
+}
+
+#[test]
+fn a_signalled_run_cancels_its_anchor_job() {
+    let env = setup(&format!("{ADMISSION}anchor = [\"-p\", \"short\"]\n"));
+    let slurm = anchor_stubs(&env, "RUNNING");
+    let ready = common::ReadyFifo::open(&env.dir.path().join("ready.fifo"));
+    let mut child = driver(
+        &env,
+        LIST,
+        &[("STUB_EB_SLEEP", "1"), ("STUB_READY_FIFO", ready.path())],
+        &[],
+    );
+    ready.wait();
+    // SAFETY: the pid is the driver child this test started.
+    unsafe {
+        libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
+    }
+    assert_eq!(child.wait().unwrap().code(), Some(143));
+    let lines = std::fs::read_to_string(&slurm).unwrap();
+    assert_eq!(lines.lines().last(), Some("scancel 77"), "{lines}");
+}
+
+#[test]
 fn successful_run_default_output_bytes_remain_unchanged() {
     let env = setup("");
     let o = go(&env, "Foo-1.0-foss-2025a.eb\n", &[]);
@@ -1053,15 +1330,16 @@ fn one_failed_line_exits_one_never_a_sum() {
     assert!(k[0].starts_with("failed 1 Foo-1.0-foss-2025a "), "{k:?}");
 }
 
-/// Replace the site's `[modules]` table: source `init`, then load `modules`.
-fn with_modules(env: &Env, init: &str, modules: &[&str]) {
-    let path = env.dir.path().join("init.sh");
-    std::fs::write(&path, init).unwrap();
+/// Replace the site's `[modules]` table: `lmod_cmd` is a stub that runs
+/// `checks`, then [`LMOD_STUB`]; `init` is `modules`.
+fn with_modules(env: &Env, checks: &str, modules: &[&str]) {
+    let path = env.dir.path().join("lmod");
+    write_exec(&path, &format!("#!/bin/sh\n{checks}\n{LMOD_STUB}"));
     let list: Vec<String> = modules.iter().map(|m| format!("{m:?}")).collect();
     let text = std::fs::read_to_string(&env.site).unwrap().replace(
         "[modules]\ninit = []",
         &format!(
-            "[modules]\nshell_init = {:?}\ninit = [{}]",
+            "[modules]\nlmod_cmd = {:?}\ninit = [{}]",
             path.display().to_string(),
             list.join(", ")
         ),
@@ -1069,23 +1347,20 @@ fn with_modules(env: &Env, init: &str, modules: &[&str]) {
     std::fs::write(&env.site, text).unwrap();
 }
 
-/// `module` for the stub inits: it records each call, and `Missing/1.0` does
-/// not load.
-const MODULE_FN: &str = r#"module() {
-    echo "$*" >> "$STUB_DIR/module.calls"
-    [ "$*" != "load Missing/1.0" ]
-}
+/// Lmod's JSON interface for the stub: `lmod json CMD ARGS...` records
+/// `CMD ARGS...`, and `Missing/1.0` does not load.
+const LMOD_STUB: &str = r#"shift
+echo "$*" >> "$STUB_DIR/module.calls"
+if [ "$*" = "load Missing/1.0" ]; then echo '{"_mlstatus":false}'; exit 1; fi
+echo '{"alias":{},"shellFunc":{},"env":{},"unset":{},"_mlstatus":true}'
 "#;
 
 #[test]
-fn the_module_wrapper_sources_an_init_that_reads_unset_variables() {
-    // EESSI 2026.06's init/lmod/bash reads EESSI_NO_MODULE_PURGE_ON_INIT
-    // without a default.
+fn the_module_wrapper_purges_then_loads_each_init_module_in_order() {
     let env = setup("");
-    let init = format!("if [ -z \"$EESSI_NO_MODULE_PURGE_ON_INIT\" ]; then :; fi\n{MODULE_FN}");
     with_modules(
         &env,
-        &init,
+        "",
         &["EESSI/2026.06", "EESSI-extend/2026.06-easybuild"],
     );
     let o = go(&env, LIST, &[]);
@@ -1104,16 +1379,13 @@ fn the_module_wrapper_sources_an_init_that_reads_unset_variables() {
 #[test]
 fn eessi_commands_do_not_inherit_another_install_mode_or_cpu_override() {
     let env = setup("\n[modules.eessi]\nsite_install = true\n");
-    let init = format!(
-        r#"
-[ -z "${{EESSI_CVMFS_INSTALL+x}}" ] || exit 17
-[ -z "${{EESSI_SOFTWARE_SUBDIR_OVERRIDE+x}}" ] || exit 18
-[ "${{EESSI_SITE_INSTALL:-}}" = 1 ] || exit 19
-{MODULE_FN}"#
-    );
+    let init = r#"
+[ -z "${EESSI_CVMFS_INSTALL+x}" ] || exit 17
+[ -z "${EESSI_SOFTWARE_SUBDIR_OVERRIDE+x}" ] || exit 18
+[ "${EESSI_SITE_INSTALL:-}" = 1 ] || exit 19"#;
     with_modules(
         &env,
-        &init,
+        init,
         &["EESSI/2026.06", "EESSI-extend/2026.06-easybuild"],
     );
 
@@ -1134,15 +1406,12 @@ fn eessi_commands_do_not_inherit_default_or_custom_target_overrides() {
     let env = setup(
         "\n[modules.eessi]\nsite_install = true\ncpu_override_var = \"SITE_CPU_OVERRIDE\"\naccel_override_var = \"SITE_ACCEL_OVERRIDE\"\n",
     );
-    let init = format!(
-        r#"
-[ -z "${{EESSI_SOFTWARE_SUBDIR_OVERRIDE+x}}" ] || exit 17
-[ -z "${{EESSI_ACCELERATOR_TARGET_OVERRIDE+x}}" ] || exit 18
-[ -z "${{SITE_CPU_OVERRIDE+x}}" ] || exit 19
-[ -z "${{SITE_ACCEL_OVERRIDE+x}}" ] || exit 20
-{MODULE_FN}"#
-    );
-    with_modules(&env, &init, &["EESSI/2026.06"]);
+    let init = r#"
+[ -z "${EESSI_SOFTWARE_SUBDIR_OVERRIDE+x}" ] || exit 17
+[ -z "${EESSI_ACCELERATOR_TARGET_OVERRIDE+x}" ] || exit 18
+[ -z "${SITE_CPU_OVERRIDE+x}" ] || exit 19
+[ -z "${SITE_ACCEL_OVERRIDE+x}" ] || exit 20"#;
+    with_modules(&env, init, &["EESSI/2026.06"]);
 
     let o = go(
         &env,
@@ -1159,19 +1428,9 @@ fn eessi_commands_do_not_inherit_default_or_custom_target_overrides() {
 }
 
 #[test]
-fn the_module_wrapper_sources_an_init_whose_last_test_is_false() {
-    let env = setup("");
-    let init = format!("{MODULE_FN}[ -n \"${{EESSI_MODULE_DEBUG_INIT:-}}\" ] && echo debug\n");
-    with_modules(&env, &init, &["EESSI/2026.06"]);
-    let o = go(&env, LIST, &[]);
-    assert_eq!(o.code, 0, "{}", o.stderr);
-    assert_eq!(calls(&env, "eb.calls").len(), 2);
-}
-
-#[test]
 fn the_module_wrapper_uses_the_bootstrap_modulepath_before_the_init_modules() {
     let env = setup("\n[modules.eessi]\nbootstrap_modulepath = \"/sw/noarch/modulefiles/all\"\n");
-    with_modules(&env, MODULE_FN, &["EESSI/2026.06", "EasyBuild/5.4.2"]);
+    with_modules(&env, "", &["EESSI/2026.06", "EasyBuild/5.4.2"]);
     let o = go(&env, LIST, &[]);
     assert_eq!(o.code, 0, "{}", o.stderr);
     assert_eq!(
@@ -1188,7 +1447,7 @@ fn the_module_wrapper_uses_the_bootstrap_modulepath_before_the_init_modules() {
 #[test]
 fn a_module_that_does_not_load_fails_the_line() {
     let env = setup("");
-    with_modules(&env, MODULE_FN, &["Missing/1.0"]);
+    with_modules(&env, "", &["Missing/1.0"]);
     let o = go(&env, "Foo-1.0-foss-2025a.eb\n", &[]);
     assert_eq!(o.code, 1, "{}", o.stderr);
     assert!(calls(&env, "eb.calls").is_empty());
@@ -1202,7 +1461,7 @@ fn a_module_that_does_not_load_fails_the_line() {
 
 const ADMISSION: &str = r#"
 [admission]
-quota_cmd = "/opt/q"
+quota_json = "/opt/q.json"
 reservations = "/scratch/res"
 default_footprint = 500
 attempts = 3
@@ -1261,6 +1520,99 @@ fn admission_admitted_on_second_attempt() {
     assert_eq!(r["admission"][0]["attempts"], 2);
     assert_eq!(r["admission"][0]["outcome"], "admitted");
     assert_eq!(calls(&env, "eb.calls").len(), 2);
+}
+
+#[test]
+fn an_admission_step_that_never_started_is_retried() {
+    let env = setup(ADMISSION);
+    let o = go(
+        &env,
+        LIST,
+        &[
+            ("STUB_ADMIT_FAIL_EXIT", "1"),
+            ("STUB_ADMIT_FAIL_UNTIL", "1"),
+        ],
+    );
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    assert!(
+        o.stderr
+            .contains("the admission step did not start (exit 1) on attempt 1 of 3"),
+        "{}",
+        o.stderr
+    );
+    let r = o.result.unwrap();
+    assert_eq!(r["admission"][0]["attempts"], 2);
+    assert_eq!(r["admission"][0]["outcome"], "admitted");
+    assert_eq!(calls(&env, "eb.calls").len(), 2);
+}
+
+#[test]
+fn an_admission_step_that_never_starts_fails_after_the_last_attempt() {
+    let env = setup(ADMISSION);
+    let o = go(&env, LIST, &[("STUB_ADMIT_FAIL_EXIT", "1")]);
+    assert_eq!(o.code, 1, "{}", o.stderr);
+    assert!(
+        o.stderr
+            .contains("admission failed: the admission step never started (exit 1) in 3 attempts"),
+        "{}",
+        o.stderr
+    );
+    assert_eq!(calls(&env, "admit.count"), ["3"]);
+    assert!(
+        calls(&env, "eb.calls").is_empty(),
+        "no build step may start"
+    );
+    let r = o.result.unwrap();
+    assert_eq!(r["admission"][0]["attempts"], 3);
+    assert_eq!(r["admission"][0]["outcome"], "failed");
+    assert!(r["admission"][0].get("last_json").is_none());
+    assert_eq!(result_phase(&r, "admission")["status"], "failed");
+}
+
+#[test]
+fn a_failed_stack_admit_that_reported_json_ends_the_run_at_once() {
+    let env = setup(ADMISSION);
+    let o = go(
+        &env,
+        LIST,
+        &[
+            ("STUB_ADMIT_FAIL_EXIT", "1"),
+            (
+                "STUB_ADMIT_FAIL_JSON",
+                r#"{"error":"quota source unreadable"}"#,
+            ),
+        ],
+    );
+    assert_eq!(o.code, 1, "{}", o.stderr);
+    assert!(
+        o.stderr.contains("admission failed: stack admit exited 1"),
+        "{}",
+        o.stderr
+    );
+    assert_eq!(calls(&env, "admit.count"), ["1"]);
+    let r = o.result.unwrap();
+    assert_eq!(r["admission"][0]["attempts"], 1);
+    assert_eq!(r["admission"][0]["outcome"], "failed");
+    assert_eq!(
+        r["admission"][0]["last_json"],
+        r#"{"error":"quota source unreadable"}"#
+    );
+}
+
+#[test]
+fn a_stack_admit_usage_error_ends_the_run_with_usage() {
+    let env = setup(ADMISSION);
+    let o = go(&env, LIST, &[("STUB_ADMIT_FAIL_EXIT", "2")]);
+    assert_eq!(o.code, 2, "{}", o.stderr);
+    assert!(
+        o.stderr.contains("admission failed: stack admit exited 2"),
+        "{}",
+        o.stderr
+    );
+    assert_eq!(calls(&env, "admit.count"), ["1"]);
+    let r = o.result.unwrap();
+    assert_eq!(r["admission"][0]["attempts"], 1);
+    assert_eq!(r["admission"][0]["outcome"], "failed");
 }
 
 /// Put the reservations and the admission lock under the test directory;
@@ -1515,9 +1867,12 @@ fn a_held_lock_at_a_state_root_a_module_sets_names_lock_timeout() {
     let r = env.dir.path().display().to_string();
     install_module(&env, "Foo/1.0-foss-2025a.lua");
     let root = format!("{r}/module-state");
+    // Lmod's JSON for `load StateRoot/1.0` sets the state root.
     let init = format!(
-        "module() {{\n    echo \"$*\" >> \"$STUB_DIR/module.calls\"\n    \
-         [ \"$*\" != \"load StateRoot/1.0\" ] || export EB_STAGED_REBUILD_STATE_ROOT=\"{root}\"\n}}\n"
+        "if [ \"$2 $3\" = \"load StateRoot/1.0\" ]; then\n    \
+         echo \"load StateRoot/1.0\" >> \"$STUB_DIR/module.calls\"\n    \
+         echo '{{\"env\":{{\"EB_STAGED_REBUILD_STATE_ROOT\":\"{root}\"}},\"unset\":{{}},\"_mlstatus\":true}}'\n    \
+         exit 0\nfi"
     );
     with_modules(&env, &init, &["StateRoot/1.0"]);
     std::fs::create_dir(&root).unwrap();
@@ -1562,12 +1917,23 @@ fn each_staged_line_passes_its_own_run_id() {
     let o = go(&env, list, &[]);
     assert_eq!(o.code, 0, "{}", o.stderr);
     assert_eq!(o.result.unwrap()["counts"]["success"], 3);
+    let id = |s: &str| {
+        use sha2::{Digest, Sha256};
+        let d = Sha256::digest(format!("r1-{s}").as_bytes());
+        format!(
+            "ebp-{}",
+            d.iter()
+                .take(8)
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        )
+    };
     assert_eq!(
         calls(&env, "staged.runs"),
         [
-            "r1-Foo-1.0-foss-2025a",
-            "r1-Bar-2.0-foss-2025a",
-            "r1-Foo-1.0-foss-2025a.2"
+            id("Foo-1.0-foss-2025a"),
+            id("Bar-2.0-foss-2025a"),
+            id("Foo-1.0-foss-2025a.2")
         ]
     );
     assert!(calls(&env, "eb.calls").is_empty());
@@ -1666,27 +2032,32 @@ fn sharded_plan_admits_each_unit_with_its_footprint() {
     assert!(admits[1].contains("--footprint 222"));
 }
 
-/// A `module` function: EESSI-extend sets EASYBUILD_FILTER_DEPS when it loads.
-const MODULE_INIT: &str = r#"module() {
-  case "$1" in
-    purge) unset EASYBUILD_FILTER_DEPS ;;
-    load)
-      echo "$2" >> "$STUB_DIR/module.loads"
-      if [ "$2" = EESSI-extend ]; then EASYBUILD_FILTER_DEPS=M4,Bison; export EASYBUILD_FILTER_DEPS; fi ;;
-  esac
-}
+/// Lmod's JSON interface: purge unsets EASYBUILD_FILTER_DEPS, and
+/// EESSI-extend sets it when it loads.
+const MODULE_INIT: &str = r#"#!/bin/sh
+shift
+case "$1" in
+  purge) echo '{"env":{},"unset":["EASYBUILD_FILTER_DEPS"],"_mlstatus":true}' ;;
+  load)
+    echo "$2" >> "$STUB_DIR/module.loads"
+    if [ "$2" = EESSI-extend ]; then
+      echo '{"env":{"EASYBUILD_FILTER_DEPS":"M4,Bison"},"unset":{},"_mlstatus":true}'
+    else
+      echo '{"env":{},"unset":{},"_mlstatus":true}'
+    fi ;;
+esac
 "#;
 
 #[test]
 fn shard_planner_runs_inside_the_module_wrapper() {
     let env = setup("[shards]\ncount = 2\neasyconfigs = [\"/opt/ec\"]\n");
-    let init = env.dir.path().join("module-init.sh");
-    std::fs::write(&init, MODULE_INIT).unwrap();
+    let lmod = env.dir.path().join("lmod");
+    write_exec(&lmod, MODULE_INIT);
     let text = std::fs::read_to_string(&env.site).unwrap().replace(
         "init = []",
         &format!(
-            "init = [\"EESSI/2026.06\", \"EESSI-extend\"]\nshell_init = \"{}\"",
-            init.display()
+            "init = [\"EESSI/2026.06\", \"EESSI-extend\"]\nlmod_cmd = \"{}\"",
+            lmod.display()
         ),
     );
     std::fs::write(&env.site, text).unwrap();
@@ -2335,6 +2706,62 @@ fn staged_rebuild_gets_the_target_roots() {
     assert_eq!(c.len(), 1);
     assert!(c[0].contains(&format!("--software {r}/live/sw ")), "{c:?}");
     assert!(c[0].contains(&format!("--modules {r}/live/mod ")), "{c:?}");
+}
+
+#[test]
+fn an_eessi_site_install_stages_into_the_tree_eessi_extend_names() {
+    // EESSI-extend sets EASYBUILD_INSTALLPATH when it loads, for the line's
+    // CPU and accelerator, and that is where the line's module and software
+    // are, not under the target's roots.
+    let env = setup("[rebuild]\nstaged = true\n\n[modules.eessi]\nsite_install = true\n");
+    let r = env.dir.path().display().to_string();
+    let eessi = format!("{r}/eessi/versions/2026.06/software/linux/x86_64/amd/zen4");
+    let lmod = env.dir.path().join("lmod");
+    write_exec(
+        &lmod,
+        &format!(
+            "#!/bin/sh\nshift\necho \"$*\" >> \"$STUB_DIR/module.calls\"\ncase \"$*\" in\n  \"load EESSI-extend/2026.06-easybuild\") echo '{{\"env\":{{\"EASYBUILD_INSTALLPATH\":\"{eessi}\"}},\"unset\":{{}},\"_mlstatus\":true}}' ;;\n  *) echo '{{\"env\":{{}},\"unset\":{{}},\"_mlstatus\":true}}' ;;\nesac\n"
+        ),
+    );
+    let text = std::fs::read_to_string(&env.site).unwrap().replace(
+        "[modules]\ninit = []",
+        &format!(
+            "[modules]\nlmod_cmd = {:?}\ninit = [\"EESSI/2026.06\", \"EESSI-extend/2026.06-easybuild\"]",
+            lmod.display().to_string()
+        ),
+    );
+    std::fs::write(&env.site, text).unwrap();
+
+    // A module under the target's modules root is not the line's.
+    install_module(&env, "Foo/1.0-foss-2025a.lua");
+    let o = go(&env, "Foo-1.0-foss-2025a.eb --rebuild\n", &[]);
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    assert!(calls(&env, "staged.calls").is_empty());
+    assert!(
+        o.stderr
+            .contains("<EASYBUILD_INSTALLPATH>/modules/all/Foo/1.0-foss-2025a"),
+        "{}",
+        o.stderr
+    );
+
+    // One in the EESSI tree is, and the staged rebuild gets that tree.
+    let m = std::path::PathBuf::from(format!("{eessi}/modules/all/Foo"));
+    std::fs::create_dir_all(&m).unwrap();
+    std::fs::create_dir_all(format!("{eessi}/software")).unwrap();
+    std::fs::write(m.join("1.0-foss-2025a.lua"), "-- module\n").unwrap();
+    let o = go(&env, "Foo-1.0-foss-2025a.eb --rebuild\n", &[]);
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    let c = calls(&env, "staged.calls");
+    assert_eq!(c.len(), 1, "{c:?}");
+    let phys = std::fs::canonicalize(&eessi).unwrap().display().to_string();
+    assert!(
+        c[0].contains(&format!("--software {phys}/software ")),
+        "{c:?}"
+    );
+    assert!(
+        c[0].contains(&format!("--modules {phys}/modules ")),
+        "{c:?}"
+    );
 }
 
 #[test]
@@ -3141,17 +3568,11 @@ fn with_job_dirs(env: &Env) -> PathBuf {
 fn each_job_builds_in_its_own_directory() {
     let env = setup("");
     let local = with_job_dirs(&env);
-    let user = Command::new("id").arg("-un").output().unwrap().stdout;
-    let user = String::from_utf8(user).unwrap();
-    // The job's user, else the user the job runs as.
-    for (stem, job_user, owner) in [
-        ("Foo-1.0-foss-2025a", None, "alice"),
-        ("Baz-3.0-foss-2025a", Some(""), user.trim()),
-    ] {
+    // The job's user is the one Slurm names.
+    for (stem, owner) in [("Foo-1.0-foss-2025a", "alice")] {
         let dir = local.join(format!("{owner}.4242"));
         std::fs::create_dir_all(&dir).unwrap();
-        let vars: Vec<(&str, &str)> = job_user.map(|u| ("STUB_JOB_USER", u)).into_iter().collect();
-        let o = go(&env, &format!("{stem}.eb\n"), &vars);
+        let o = go(&env, &format!("{stem}.eb\n"), &[]);
         assert_eq!(o.code, 0, "{}", o.stderr);
         let e = file_text(&env, &format!("env.build.{stem}"));
         let d = dir.display();
@@ -3163,6 +3584,18 @@ fn each_job_builds_in_its_own_directory() {
             assert!(e.lines().any(|l| l == want), "{want} not in\n{e}");
         }
     }
+
+    // Without SLURM_JOB_USER no user database is read in its place: the
+    // job starts no command.
+    let o = go(&env, "Baz-3.0-foss-2025a.eb\n", &[("STUB_JOB_USER", "")]);
+    assert_eq!(o.code, 1, "{}", o.stderr);
+    assert!(file_text(&env, "env.build.Baz-3.0-foss-2025a").is_empty());
+    let log = file_text(
+        &env,
+        "logs/20260101_000000/cpu/Baz-3.0-foss-2025a.stdout.log",
+    );
+    let want = "eb-pipeline: filesystems.job_dir names {user}, and SLURM_JOB_USER does not give the user of job 4242";
+    assert!(log.lines().any(|l| l == want), "{want} not in\n{log}");
 
     // A job without its directory starts no command.
     let o = go(&env, "Bar-2.0-foss-2025a.eb\n", &[("STUB_JOB_ID", "4343")]);
@@ -3406,52 +3839,27 @@ fn a_command_that_runs_eb_pipeline_reads_the_site_file_of_the_run() {
 }
 
 /// The module wrapper gives each name of `modules.init` to `module load` as
-/// written, in bash and in sh: a name with a `*` is not matched against the
-/// files it would name.
+/// written: a name with a `*` is not matched against the files it would name.
 #[test]
 fn the_module_wrapper_loads_each_name_as_written() {
-    // Each shell `modules.shell` may name, of those installed.
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let shells: Vec<&str> = eb_pipeline::resolve::MODULE_SHELLS
-        .iter()
-        .copied()
-        .filter(|s| std::env::split_paths(&path).any(|d| d.join(s).is_file()))
-        .collect();
-    assert!(
-        shells.contains(&"bash") && shells.contains(&"sh"),
-        "{shells:?}"
+    let env = setup("");
+    let root = env.dir.path();
+    let r = root.display().to_string();
+    std::fs::create_dir(root.join("mods")).unwrap();
+    std::fs::write(root.join("mods/Example-1.0.lua"), "").unwrap();
+    let pattern = format!("{r}/mods/Example*");
+    with_modules(&env, "", &[pattern.as_str(), "Other/2.0"]);
+    let o = go(&env, "Foo-1.0-foss-2025a.eb\n", &[]);
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    assert_eq!(
+        calls(&env, "module.calls"),
+        [
+            "purge".to_string(),
+            format!("load {r}/mods/Example*"),
+            "load Other/2.0".to_string()
+        ]
     );
-    for shell in shells {
-        let env = setup("");
-        let root = env.dir.path();
-        let r = root.display().to_string();
-        std::fs::create_dir(root.join("mods")).unwrap();
-        std::fs::write(root.join("mods/Example-1.0.lua"), "").unwrap();
-        std::fs::write(
-            root.join("module.sh"),
-            "module() { echo \"$*\" >> \"$STUB_DIR/module.calls\"; }\n",
-        )
-        .unwrap();
-        let text = std::fs::read_to_string(&env.site).unwrap().replace(
-            "[modules]\ninit = []",
-            &format!(
-                "[modules]\ninit = [\"{r}/mods/Example*\", \"Other/2.0\"]\nshell = \"{shell}\"\nshell_init = \"{r}/module.sh\""
-            ),
-        );
-        std::fs::write(&env.site, text).unwrap();
-        let o = go(&env, "Foo-1.0-foss-2025a.eb\n", &[]);
-        assert_eq!(o.code, 0, "{shell}: {}", o.stderr);
-        assert_eq!(
-            calls(&env, "module.calls"),
-            [
-                "purge".to_string(),
-                format!("load {r}/mods/Example*"),
-                "load Other/2.0".to_string()
-            ],
-            "{shell}"
-        );
-        assert_eq!(calls(&env, "eb.calls").len(), 1, "{shell}");
-    }
+    assert_eq!(calls(&env, "eb.calls").len(), 1);
 }
 
 #[test]
@@ -3586,6 +3994,69 @@ fn a_clean_build_runs_the_check_command() {
         recorded.contains("EB_PIPELINE_CHECK_MODULES="),
         "{recorded}"
     );
+}
+
+/// `exec cache` with the site's cache command, on target `target`.
+fn exec_cache(env: &Env, target: &str) -> std::process::Output {
+    let path = format!(
+        "{}:{}",
+        env.stubs.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+        .args(["exec", "cache", "--site"])
+        .arg(&env.site)
+        .args(["--target", target, "--build-type", "production"])
+        .args(["--run-id", "r1-reconcile", "--log"])
+        .arg(env.dir.path().join("reconcile.log"))
+        .env("PATH", path)
+        .env("STUB_DIR", env.dir.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn exec_cache_runs_the_cache_command_as_a_run_does() {
+    let env = setup(
+        "[caches]\ncommand = \"CACHEBIN\"\n[[caches.targets]]\ntarget = \"cpu\"\nconfig = \"/opt/c\"\n",
+    );
+    let cache = env.stubs.join("cache");
+    write_exec(
+        &cache,
+        "#!/bin/sh\necho \"$EB_PIPELINE_CACHE_CONFIG $EB_PIPELINE_RUN_ID $EB_PIPELINE_TARGET\" >> \"${STUB_DIR:?}/cache.calls\"\necho cache-output\n",
+    );
+    let text = std::fs::read_to_string(&env.site)
+        .unwrap()
+        .replace("CACHEBIN", &cache.display().to_string());
+    std::fs::write(&env.site, text).unwrap();
+    let o = exec_cache(&env, "cpu");
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(0), "{stderr}");
+    assert_eq!(
+        calls(&env, "cache.calls"),
+        vec!["/opt/c r1-reconcile cpu".to_string()]
+    );
+    let log = std::fs::read_to_string(env.dir.path().join("reconcile.log")).unwrap();
+    assert!(log.contains("cache-output"), "{log}");
+
+    write_exec(&cache, "#!/bin/sh\nexit 4\n");
+    let o = exec_cache(&env, "cpu");
+    assert_eq!(o.status.code(), Some(4));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("cache command exited 4"));
+}
+
+#[test]
+fn exec_cache_without_a_cache_entry_runs_nothing() {
+    let env = setup("");
+    let o = exec_cache(&env, "cpu");
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(!env.dir.path().join("reconcile.log").exists());
 }
 
 #[test]
@@ -3839,4 +4310,434 @@ fn a_required_module_that_an_exit_0_left_missing_fails_the_line() {
     );
     assert_eq!(o.code, 0, "{}", o.stderr);
     assert_eq!(o.result.unwrap()["lines"][0]["status"], "success");
+}
+
+#[test]
+fn a_build_type_refuses_a_line_that_names_its_own_destination() {
+    let env = setup(
+        "[build_types.production]\nrefuse_options = [\"--installp*\"]\nrefuse_easyconfigs = [\"Bar-*.eb\"]\n",
+    );
+    for list in [
+        "Foo-1.0-foss-2025a.eb --installpath=/elsewhere\n",
+        "Foo-1.0-foss-2025a.eb --installp /elsewhere\n",
+        "Bar-2.0.eb\n",
+    ] {
+        let o = go(&env, list, &[]);
+        assert_eq!(o.code, 78, "{list}: {}", o.stderr);
+        assert!(
+            o.stderr.contains("a production build refuses this line"),
+            "{}",
+            o.stderr
+        );
+        assert!(calls(&env, "eb.calls").is_empty(), "{list}");
+    }
+    let o = go(&env, "Foo-1.0-foss-2025a.eb\n", &[]);
+    assert_eq!(o.code, 0, "{}", o.stderr);
+}
+
+#[test]
+fn the_anchor_program_waits_until_it_is_signalled() {
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+        .args(["anchor-hold", "/nonexistent/script"])
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "anchor-hold ended by itself"
+    );
+    // SAFETY: the pid is that of the child this test started.
+    unsafe {
+        libc::kill(child.id() as i32, libc::SIGTERM);
+    }
+    let status = child.wait().unwrap();
+    assert!(!status.success());
+}
+
+#[test]
+fn an_anchor_without_its_slurm_programs_is_refused_by_check() {
+    let env = setup(&format!("{ADMISSION}anchor = [\"-p\", \"short\"]\n"));
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+        .args(["check", "--site"])
+        .arg(&env.site)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(2), "{err}");
+    for key in ["scheduler.sbatch", "scheduler.squeue", "scheduler.scancel"] {
+        assert!(err.contains(key), "{key}: {err}");
+    }
+}
+
+#[test]
+fn grouped_cpu_prerequisites_waves_share_one_slurm_allocation() {
+    let env = setup("");
+    let srun_stub = env.stubs.join("srun");
+    write_exec(
+        &srun_stub,
+        r#"#!/bin/sh
+D="${STUB_DIR:?}"
+echo "$*" >> "$D/srun.calls"
+# Skip srun options (--job-name=..., -p ..., etc.) until the wrapped command.
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --*=*) shift ;;
+    -*) shift; [ $# -gt 0 ] && shift ;;
+    *) break ;;
+  esac
+done
+exec "$@"
+"#,
+    );
+    let root = env.dir.path();
+    let sp = root.join("shard-plan");
+    std::fs::create_dir(&sp).unwrap();
+    std::fs::write(
+        sp.join("cpu-prerequisites.list"),
+        "Alpha-1.0-foss-2025a.eb\nBeta-1.0-foss-2025a.eb\nGamma-1.0-foss-2025a.eb\nDelta-1.0-foss-2025a.eb\n",
+    )
+    .unwrap();
+    std::fs::write(sp.join("shard-01.list"), "App-1.0-foss-2025a.eb\n").unwrap();
+    std::fs::write(
+        sp.join("plan.json"),
+        r#"{
+            "cpu_prerequisites": {
+                "file": "cpu-prerequisites.list",
+                "inode_footprint": 40,
+                "waves": [
+                    {"index": 0, "line_indices": [0, 1, 2], "modules": ["Alpha/1.0-foss-2025a", "Beta/1.0-foss-2025a", "Gamma/1.0-foss-2025a"]},
+                    {"index": 1, "line_indices": [3], "modules": ["Delta/1.0-foss-2025a"]}
+                ]
+            },
+            "prelude": {"file": null},
+            "shards": [{"name": "shard-01", "file": "shard-01.list", "inode_footprint": 10}]
+        }"#,
+    )
+    .unwrap();
+
+    let base_toml = std::fs::read_to_string(&env.site).unwrap();
+    let path_env = format!(
+        "{}:{}",
+        env.stubs.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let write_slurm_site = |batching: &str, concurrency: u32| {
+        let mut toml = base_toml.replace(
+            "kind = \"local\"",
+            &format!("kind = \"slurm\"\nlaunch = \"{}\"", srun_stub.display()),
+        );
+        toml.push_str(&format!(
+            "\n[shards]\ncount = 2\neasyconfigs = [\"{}/ec\"]\nlift_cpu_prerequisites = true\nprelude_batching = \"{batching}\"\nprelude_concurrency = {concurrency}\n",
+            root.display()
+        ));
+        std::fs::write(&env.site, toml).unwrap();
+    };
+
+    // 1) Default "waves" mode: 3 independent lines in Wave 0 share 1 srun allocation,
+    //    Wave 1 (1 line) takes 1 srun allocation, shard-01 (1 line) takes 1 srun allocation.
+    //    Total build srun allocations = 3 instead of 5!
+    write_slurm_site("waves", 1);
+    let list = root.join("list.txt");
+    std::fs::write(&list, "App-1.0-foss-2025a.eb\n").unwrap();
+    let res_path = root.join("result-waves.json");
+    let out = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+        .args([
+            "run",
+            "--site",
+            env.site.to_str().unwrap(),
+            "--list",
+            list.to_str().unwrap(),
+            "--target",
+            "cpu",
+            "--build-type",
+            "production",
+            "--run-id",
+            "rwaves",
+            "--log-stamp",
+            "20260101_000001",
+            "--shard-plan",
+            sp.to_str().unwrap(),
+            "--result",
+            res_path.to_str().unwrap(),
+        ])
+        .env("STUB_DIR", root)
+        .env("PATH", &path_env)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let srun_calls = calls(&env, "srun.calls");
+    let build_sruns: Vec<&String> = srun_calls.iter().filter(|c| c.contains("-build")).collect();
+    assert_eq!(
+        build_sruns.len(),
+        3,
+        "expected 3 srun allocations (Wave 0 batch + Wave 1 + shard-01), got {}: {build_sruns:?}",
+        build_sruns.len()
+    );
+    let res: Value = serde_json::from_slice(&std::fs::read(&res_path).unwrap()).unwrap();
+    let lines = res["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 5);
+    for l in lines {
+        assert_eq!(l["status"], "success", "{l}");
+        let log_file = Path::new(l["log"].as_str().unwrap());
+        assert!(
+            log_file.is_file(),
+            "missing per-line log {}",
+            log_file.display()
+        );
+    }
+
+    // 2) "unit" mode with prelude_concurrency = 2: ALL 4 cpu-prerequisites lines across
+    //    BOTH waves share ONE single srun allocation, with Wave 0 finishing before Wave 1!
+    let _ = std::fs::remove_file(root.join("srun.calls"));
+    let _ = std::fs::remove_file(root.join("eb.calls"));
+    write_slurm_site("unit", 2);
+    let res_unit = root.join("result-unit.json");
+    let out = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+        .args([
+            "run",
+            "--site",
+            env.site.to_str().unwrap(),
+            "--list",
+            list.to_str().unwrap(),
+            "--target",
+            "cpu",
+            "--build-type",
+            "production",
+            "--run-id",
+            "runit",
+            "--log-stamp",
+            "20260101_000002",
+            "--shard-plan",
+            sp.to_str().unwrap(),
+            "--result",
+            res_unit.to_str().unwrap(),
+        ])
+        .env("STUB_DIR", root)
+        .env("EASYBUILD_PARALLEL", "8")
+        .env("PATH", &path_env)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let srun_calls = calls(&env, "srun.calls");
+    let build_sruns: Vec<&String> = srun_calls.iter().filter(|c| c.contains("-build")).collect();
+    assert_eq!(
+        build_sruns.len(),
+        2,
+        "expected 2 srun allocations (1 for entire cpu-prerequisites + 1 for shard-01), got {}: {build_sruns:?}",
+        build_sruns.len()
+    );
+    let eb_order = calls(&env, "eb.calls");
+    let delta_pos = eb_order
+        .iter()
+        .position(|c| c.starts_with("Delta-1.0"))
+        .expect("Delta ran");
+    for wave0 in ["Alpha-1.0", "Beta-1.0", "Gamma-1.0"] {
+        let p = eb_order
+            .iter()
+            .position(|c| c.starts_with(wave0))
+            .unwrap_or_else(|| panic!("{wave0} missing from {eb_order:?}"));
+        assert!(
+            p < delta_pos,
+            "wave barrier violated: {wave0} at {p} vs Delta at {delta_pos}: {eb_order:?}"
+        );
+    }
+
+    // 3) Failure inside a grouped wave records exact per-line failure without
+    //    dropping independent peers, and still triggers keep_failed for the failed line.
+    let _ = std::fs::remove_file(root.join("srun.calls"));
+    let _ = std::fs::remove_file(root.join("eb.calls"));
+    let _ = std::fs::remove_file(root.join("keeplogs.calls"));
+    write_slurm_site("waves", 1);
+    let res_fail = root.join("result-fail.json");
+    let out = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+        .args([
+            "run",
+            "--site",
+            env.site.to_str().unwrap(),
+            "--list",
+            list.to_str().unwrap(),
+            "--target",
+            "cpu",
+            "--build-type",
+            "production",
+            "--run-id",
+            "rfail",
+            "--log-stamp",
+            "20260101_000003",
+            "--shard-plan",
+            sp.to_str().unwrap(),
+            "--result",
+            res_fail.to_str().unwrap(),
+        ])
+        .env("STUB_DIR", root)
+        .env("STUB_EB_FAIL", "Beta-1.0-foss-2025a")
+        .env("PATH", &path_env)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let rf: Value = serde_json::from_slice(&std::fs::read(&res_fail).unwrap()).unwrap();
+    let by_ec = |ec: &str| {
+        rf["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["easyconfig"] == ec)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(by_ec("Alpha-1.0-foss-2025a.eb")["status"], "success");
+    assert_eq!(by_ec("Beta-1.0-foss-2025a.eb")["status"], "failed");
+    assert_eq!(by_ec("Beta-1.0-foss-2025a.eb")["exit_code"], 1);
+    assert_eq!(by_ec("Gamma-1.0-foss-2025a.eb")["status"], "success");
+    let kl = calls(&env, "keeplogs.calls");
+    assert!(
+        kl.iter()
+            .any(|c| c.contains("failed 1 Beta-1.0-foss-2025a")),
+        "keep_failed should run for the failed batched line: {kl:?}"
+    );
+
+    // 4) Legacy "line" mode keeps 1 srun allocation per line (5 total).
+    let _ = std::fs::remove_file(root.join("srun.calls"));
+    write_slurm_site("line", 1);
+    let res_line = root.join("result-line.json");
+    let out = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+        .args([
+            "run",
+            "--site",
+            env.site.to_str().unwrap(),
+            "--list",
+            list.to_str().unwrap(),
+            "--target",
+            "cpu",
+            "--build-type",
+            "production",
+            "--run-id",
+            "rline",
+            "--log-stamp",
+            "20260101_000004",
+            "--shard-plan",
+            sp.to_str().unwrap(),
+            "--result",
+            res_line.to_str().unwrap(),
+        ])
+        .env("STUB_DIR", root)
+        .env("PATH", &path_env)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let srun_calls = calls(&env, "srun.calls");
+    let build_sruns: Vec<&String> = srun_calls.iter().filter(|c| c.contains("-build")).collect();
+    assert_eq!(build_sruns.len(), 5, "{build_sruns:?}");
+}
+
+/// `build_wrappers` applies to a line built inside a grouped allocation, as
+/// to a line built alone: the wrapper runs the line's `eb` inside `run-batch`.
+#[test]
+fn a_build_wrapper_wraps_a_line_built_in_a_grouped_allocation() {
+    let env = setup("");
+    let root = env.dir.path();
+    let wrap = env.stubs.join("wrap");
+    write_exec(
+        &wrap,
+        "#!/bin/sh\necho \"$*\" >> \"${STUB_DIR:?}/wrap.calls\"\nshift\nexec \"$@\"\n",
+    );
+    let sp = root.join("shard-plan");
+    std::fs::create_dir(&sp).unwrap();
+    std::fs::write(
+        sp.join("cpu-prerequisites.list"),
+        "Alpha-1.0-foss-2025a.eb\nBeta-1.0-foss-2025a.eb\n",
+    )
+    .unwrap();
+    std::fs::write(sp.join("shard-01.list"), "App-1.0-foss-2025a.eb\n").unwrap();
+    std::fs::write(
+        sp.join("plan.json"),
+        r#"{
+            "cpu_prerequisites": {
+                "file": "cpu-prerequisites.list",
+                "waves": [{"index": 0, "line_indices": [0, 1]}]
+            },
+            "prelude": {"file": null},
+            "shards": [{"name": "shard-01", "file": "shard-01.list"}]
+        }"#,
+    )
+    .unwrap();
+    let mut toml = std::fs::read_to_string(&env.site).unwrap();
+    toml.push_str(&format!(
+        "\n[shards]\ncount = 2\neasyconfigs = [\"{}/ec\"]\nlift_cpu_prerequisites = true\n\n[build_wrappers]\n\"Beta-1.0-foss-2025a.eb\" = [\"{}\", \"--tag\"]\n",
+        root.display(),
+        wrap.display()
+    ));
+    std::fs::write(&env.site, toml).unwrap();
+    let list = root.join("list.txt");
+    std::fs::write(&list, "App-1.0-foss-2025a.eb\n").unwrap();
+    let res_path = root.join("result.json");
+    let out = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+        .args([
+            "run",
+            "--site",
+            env.site.to_str().unwrap(),
+            "--list",
+            list.to_str().unwrap(),
+            "--target",
+            "cpu",
+            "--build-type",
+            "production",
+            "--run-id",
+            "rwrap",
+            "--log-stamp",
+            "20260101_000005",
+            "--shard-plan",
+            sp.to_str().unwrap(),
+            "--result",
+            res_path.to_str().unwrap(),
+        ])
+        .env("STUB_DIR", root)
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                env.stubs.display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        )
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let wrapped = calls(&env, "wrap.calls");
+    assert_eq!(wrapped.len(), 1, "{wrapped:?}");
+    assert!(
+        wrapped[0].starts_with("--tag eb Beta-1.0-foss-2025a.eb"),
+        "{wrapped:?}"
+    );
+    let res: Value = serde_json::from_slice(&std::fs::read(&res_path).unwrap()).unwrap();
+    let log_dir = Path::new(res["log_dir"].as_str().unwrap());
+    assert!(
+        log_dir
+            .join("build-batch-cpu-prerequisites-0.stdout.log")
+            .is_file(),
+        "the two lifted lines did not share one allocation"
+    );
+    let lines = res["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert!(lines.iter().all(|l| l["status"] == "success"), "{lines:?}");
 }

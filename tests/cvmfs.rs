@@ -511,20 +511,17 @@ fn failed_verification_is_aborted_and_preserves_its_output_and_status() {
 }
 
 #[test]
-fn verification_uses_a_shell_when_the_command_contains_shell_syntax() {
+fn verification_with_shell_syntax_is_refused_before_a_transaction() {
     let fixture = Fixture::new();
     let verify = "printf 'verify shell\\n' >> \"$CALLS\" && true";
-    let path = std::env::var("PATH").unwrap();
-    let output = fixture
-        .command_with_verify(Some(verify))
-        .env("PATH", format!("{}:{path}", fixture.bin.display()))
-        .output()
-        .unwrap();
-    assert_eq!(code(&output), 0, "{}", stderr(&output));
-    assert_eq!(
-        fixture.calls(),
-        "list\ntransaction repo.example\nsync --delete\nverify shell\npublish repo.example\n"
+    let output = fixture.command_with_verify(Some(verify)).output().unwrap();
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("needs a shell, and eb-cvmfs runs none"),
+        "{}",
+        stderr(&output)
     );
+    assert_eq!(fixture.calls(), "");
 }
 
 #[test]

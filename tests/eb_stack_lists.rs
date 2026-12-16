@@ -147,8 +147,9 @@ fn a_rebuild_set_easystack_rebuilds_its_easyconfig_through_eb_staged_rebuild() {
         )]
     );
     let a = argv(&phase(&v, "build")["commands"][0]);
-    assert_eq!(a[..2], ["sh", "-c"], "{a:?}");
-    assert_eq!(a[7..9], ["eb-staged-rebuild", "run"], "{a:?}");
+    assert_eq!(a[1..3], ["exec", "rebuild"], "{a:?}");
+    assert_eq!(a[9], "--", "{a:?}");
+    assert_eq!(a[10..12], ["eb-staged-rebuild", "run"], "{a:?}");
 }
 
 #[test]
@@ -178,7 +179,7 @@ fn a_lock_easystack_keeps_its_entries_in_order_with_their_options() {
         .find(|c| c["name"] == "build:pigz-2.8-GCCcore-15.2.0")
         .unwrap();
     let a = argv(pigz);
-    assert_eq!(a[..2], ["sh", "-c"], "{a:?}");
+    assert_eq!(a[1..3], ["exec", "rebuild"], "{a:?}");
     assert!(a.contains(&"eb"), "{a:?}");
 }
 
@@ -214,7 +215,7 @@ fn a_plain_one_that_eb_stack_writes_gives_the_bare_option_as_in_easybuild() {
         .find(|c| c["name"] == "build:pigz-2.8-GCCcore-15.2.0")
         .unwrap();
     let a = argv(pigz);
-    assert_eq!(a[7..9], ["eb-staged-rebuild", "run"], "{a:?}");
+    assert_eq!(a[10..12], ["eb-staged-rebuild", "run"], "{a:?}");
     // eb refuses `--parallel` without a value, as with `eb --easystack`.
     assert_eq!(
         a[a.len() - 3..],
@@ -271,6 +272,53 @@ fn stack_shard_reads_the_lines_of_an_easystack() {
     let a = argv(&phase(&v, "shard")["commands"][0]);
     let list = a[a.iter().position(|w| *w == "--build-list").unwrap() + 1];
     assert!(list.ends_with("/selected-cpu.list"), "{list}");
+}
+
+#[test]
+fn the_shard_phase_reads_its_planning_paths_through_the_shard_paths_step() {
+    let d = tempfile::tempdir().unwrap();
+    let shards = "[shards]\ncount = 2\nplanning_robot_paths = true\nplanning_module_dirs = [\"${SW}/modules/all\"]\nplanning_modulepath_match = [\"*/2026.06/*\"]\n";
+    let s = site(d.path(), "");
+    std::fs::write(&s, std::fs::read_to_string(&s).unwrap() + shards).unwrap();
+    let v = plan_of(&s, &fixture("stack-easystack.yml"));
+    let a = argv(&phase(&v, "shard")["commands"][0]);
+    let at = a.iter().position(|w| *w == "shard-paths").unwrap();
+    assert_eq!(a[at - 1], "exec");
+    let end = a.iter().position(|w| *w == "--").unwrap();
+    assert_eq!(
+        a[at + 1..end],
+        [
+            "--modulepath-match=*/2026.06/*",
+            "--module-dir=${SW}/modules/all",
+            "--robot-paths",
+        ]
+    );
+    assert_eq!(a[end + 2..end + 4], ["stack", "shard"]);
+}
+
+#[test]
+fn the_shard_phase_prepares_the_commit_pins_first() {
+    let d = tempfile::tempdir().unwrap();
+    let shards = "[shards]\ncount = 2\neasyconfigs = [\"/opt/ec\"]\neasyconfigs_repo = \"/c/ec.git\"\neasyconfigs_url = \"https://mirror/ec.git\"\ngit = \"/usr/bin/git\"\neasyconfigs_fallback_urls = [\"https://up/ec.git\"]\nplanning_robot_paths = true\n";
+    let s = site(d.path(), "");
+    std::fs::write(&s, std::fs::read_to_string(&s).unwrap() + shards).unwrap();
+    let v = plan_of(&s, &fixture("stack-easystack.yml"));
+    let a = argv(&phase(&v, "shard")["commands"][0]);
+    let at = a.iter().position(|w| *w == "commit-pins").unwrap();
+    let end = at + a[at..].iter().position(|w| *w == "--").unwrap();
+    assert_eq!(
+        a[at + 1..end - 1],
+        [
+            "--git=/usr/bin/git",
+            "--repo=/c/ec.git",
+            "--url=https://mirror/ec.git",
+            "--fallback-url=https://up/ec.git",
+            "--branch=develop",
+        ]
+    );
+    assert!(a[end - 1].starts_with("--list=") && a[end - 1].ends_with("easystack-cpu.list"));
+    assert_eq!(a[end + 2..end + 4], ["exec", "shard-paths"]);
+    assert!(a.contains(&"--build-robot-paths"));
 }
 
 #[test]

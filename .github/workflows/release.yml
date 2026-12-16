@@ -1,7 +1,7 @@
 name: release
 # On a tag vX.Y.Z: refuse a tag whose commit is not on main, a tag that
 # differs from the Cargo.toml version or has no CHANGELOG.md section, build static musl archives with dist
-# on each architecture, attest every archive, and open a DRAFT release
+# on each architecture and a glibc 2.34 archive with cargo-zigbuild, attest every archive, and open a DRAFT release
 # with the archives, their checksums and the tag's changelog notes.
 # Publishing the draft stays manual.
 on:
@@ -113,6 +113,77 @@ jobs:
           name: artifacts-build-local-${{ matrix.target }}
           path: ${{ env.paths }}
 
+  # A static musl binary reads only /etc/passwd and /etc/group, so a site
+  # whose users and groups live in a directory service (SSSD, LDAP) cannot
+  # resolve them: this archive links glibc, at the RHEL 9 baseline, so NSS
+  # answers. dist cannot pin a glibc version, so cargo-zigbuild builds it.
+  build-glibc:
+    name: build x86_64-unknown-linux-gnu (glibc 2.34)
+    needs: [guard, build-local]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    env:
+      TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # The KVM guest initramfs has no dynamic loader, so the glibc archive
+      # carries the same commit's static musl binary as eb-pipeline-guest-init
+      # for `exec kvm --guest-init`.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: artifacts-build-local-x86_64-unknown-linux-musl
+          path: musl-artifacts
+      - name: extract static guest init
+        run: |
+          mkdir -p musl-bin
+          tar -C musl-bin --strip-components=1 -xJf musl-artifacts/eb-pipeline-x86_64-unknown-linux-musl.tar.xz --wildcards '*/eb-pipeline'
+          test -x musl-bin/eb-pipeline
+          if readelf -l musl-bin/eb-pipeline | grep -q 'INTERP'; then
+            echo "eb-pipeline-guest-init must be a static ELF (found PT_INTERP)"
+            exit 1
+          fi
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+      - name: install cargo-zigbuild
+        run: cargo install --locked cargo-zigbuild@0.23.0
+      - name: build
+        run: cargo zigbuild --locked --release --target "${TARGET}.2.34"
+      - name: no glibc symbol newer than 2.34
+        run: |
+          bins=$(grep -v '^#' .github/release-binaries.txt)
+          for b in $bins; do
+            f="target/${TARGET}/release/${b}"
+            newest=$(objdump -T "$f" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n1)
+            echo "${b}: ${newest}"
+            test "$(printf '%s\nGLIBC_2.34\n' "$newest" | sort -V | tail -n1)" = GLIBC_2.34
+          done
+      - name: archive
+        run: |
+          d="eb-pipeline-${TARGET}"
+          mkdir -p "target/distrib/${d}"
+          for b in $(grep -v '^#' .github/release-binaries.txt); do
+            install -m 0755 "target/${TARGET}/release/${b}" "target/distrib/${d}/${b}"
+          done
+          install -m 0755 musl-bin/eb-pipeline "target/distrib/${d}/eb-pipeline-guest-init"
+          cp CHANGELOG.md LICENSE README.md "target/distrib/${d}/"
+          tar -C target/distrib --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 \
+            -cJf "target/distrib/${d}.tar.xz" "${d}"
+          (cd target/distrib && sha256sum --binary "${d}.tar.xz" > "${d}.tar.xz.sha256")
+      - name: archive has every declared workspace binary
+        run: |
+          python3 .github/scripts/check-release-archive.py \
+            --declared .github/release-binaries.txt \
+            --archive "target/distrib/eb-pipeline-${TARGET}.tar.xz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: artifacts-build-local-x86_64-unknown-linux-gnu
+          path: |
+            target/distrib/eb-pipeline-x86_64-unknown-linux-gnu.tar.xz
+            target/distrib/eb-pipeline-x86_64-unknown-linux-gnu.tar.xz.sha256
+
   build-global:
     name: unified checksums
     needs: build-local
@@ -145,7 +216,7 @@ jobs:
 
   publish:
     name: attest and draft release
-    needs: [guard, build-local, build-global]
+    needs: [guard, build-local, build-glibc, build-global]
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     # The only job with write permissions runs in the `release` environment:
@@ -184,14 +255,14 @@ jobs:
         working-directory: artifacts
         run: |
           ls -l
-          for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
+          for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-unknown-linux-gnu; do
             test -f "eb-pipeline-${t}.tar.xz" || { echo "missing archive for ${t}"; exit 1; }
           done
           for f in *.sha256; do sha256sum --check "$f"; done
           rm -f sha256.sum
           sha256sum --binary eb-pipeline-*.tar.xz eb-pipeline-cli-assets.tar.gz source.tar.gz > sha256.sum
           cat sha256.sum
-          test "$(wc -l < sha256.sum)" -eq 4
+          test "$(wc -l < sha256.sum)" -eq 5
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |

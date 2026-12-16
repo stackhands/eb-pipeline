@@ -40,7 +40,8 @@ An error that ends a command is written to stderr as =ERROR [main] -: MESSAGE=.
 - =run=: the source prefetch of a line failed; the line is =failed= and is not built.
 - =run=: =eb-stack stack shard= exited with a status other than 0, 2 and =shards.planner_exit_unsharded=, or its plan could not be read; the run ends.
 - =run=: =eb-stack stack order= exited with a status other than 0 and 2, printed no single =incomplete== count, or the hash file could not be read; the run ends before a build.
-- =run=: =eb-stack stack admit= exited with a status other than 0, 2 and 78; the run ends.
+- =run=: =eb-stack stack admit= exited with a status other than 0, 2 and 78 after printing its JSON line; the run ends.
+- =run=: the admission step exited with a status other than 0, 2 and 78 without the JSON line of =stack admit=, as when its allocation ended before the step started, on every one of =admission.attempts= attempts; the run ends.
 - =run=: =[caches].command= exited with a status other than 0.
 - =run=: =eb-stack stack sbom= could not be started, exited with a status other than 0, or wrote no =sbom.cdx.json=, after a clean build.
 - =run=: =eb-keep-logs rotate= exited with a status other than 0 and 75.
@@ -86,8 +87,8 @@ So does a summary that cannot be sent to the webhook of =[notify]=, as [[file:ru
 *** 78
 
 - =run=: every problem the site file has is in =[licences]=.
-- =run=: =admission.required= is =true= but =admission.quota_cmd= or =admission.reservations= is missing.
-- =run=: =admission.quota_cmd= and =admission.reservations= are set, and the variable that =admission.job_id_env= names is unset or not a positive integer without a leading zero.
+- =run=: =admission.required= is =true= but the quota source (=admission.quota_gpfs= or =admission.quota_json=) or =admission.reservations= is missing.
+- =run=: a quota source and =admission.reservations= are set, and the variable that =admission.job_id_env= names is unset or not a positive integer without a leading zero.
 - =run=: a variable that =shards.installed_modules_dirs_from_env=, =shards.easyconfigs_from_env= or =shards.build_robot_paths_from_env= names is unset.
 - =run=: a unit has CPU-role commands that the target's route wraps, and the variable =targets.route.receipt_digest_env= names is unset or empty.
 - =plan= or =run=: a line carries an option that =list.allowed_options= does not list, or an easyconfig outside =list.easyconfig_trees=.
@@ -142,7 +143,7 @@ A run in which one line failed and another was refused exits 1.
 | =eb-stack stack admit=        |                                             0 | The unit is admitted and builds.                                                                                                                                    |
 | =eb-stack stack admit=        |                                            78 | Refused: the run waits and asks again, as =[admission]= sets, and after the last attempt the admission phase is =refused=.                                          |
 | =eb-stack stack admit=        |                                             2 | The admission phase is =failed=, and the run ends with 2.                                                                                                           |
-| =eb-stack stack admit=        |                                     any other | The admission phase is =failed=, and the run ends with 1.                                                                                                           |
+| =eb-stack stack admit=        |                                     any other | Printed a JSON line: the admission phase is =failed=, and the run ends with 1. Printed none: the step never started, and the run asks again as for 78.              |
 | =eb-staged-rebuild run=       |                                             0 | The line is =success=.                                                                                                                                              |
 | =eb-staged-rebuild run=       |                                             2 | A refusal: the line is =refused=, with =translated_from= 2 and =exit_code= 78.                                                                                      |
 | =eb-staged-rebuild run=       |                                            75 | The line is =pending=.                                                                                                                                              |

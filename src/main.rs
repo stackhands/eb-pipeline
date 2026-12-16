@@ -134,6 +134,28 @@ enum Cmd {
         easybuild_version: Option<String>,
         #[command(flatten)]
         gap: eb_pipeline::gap::GapArgs,
+        /// Check every easyconfig of a licensed package in
+        /// filesystems.configs_repo against [licences]: below its threshold
+        /// it needs a group, at or above it the recipe or a patch it applies
+        /// carries the licence key check. Exits 1 on a problem. Needs `--site`.
+        #[arg(long, requires = "site")]
+        licences: bool,
+        /// Check what is installed under these software trees, or under
+        /// licences.audit_roots when none is named, against [licences]: the
+        /// group and others' permissions of each version directory, the
+        /// licence check in the binaries of an exempt version, and closed
+        /// build logs. Exits 1 on a problem. Needs `--site`.
+        #[arg(long, requires = "site", num_args = 0.., value_name = "ROOT")]
+        installed: Option<Vec<PathBuf>>,
+        /// Rebuild each [[built_sources]] tarball from HEAD of
+        /// filesystems.configs_repo and compare it with the committed tarball
+        /// and the SHA-256 its recipes declare. Exits 1 on drift. Needs `--site`.
+        #[arg(long, requires = "site")]
+        built_sources: bool,
+        /// Write each [[built_sources]] tarball as HEAD's content archives,
+        /// and name the recipes whose declared SHA-256 is to change.
+        #[arg(long, requires = "site", conflicts_with = "built_sources")]
+        write_built_sources: bool,
     },
     /// Print the site file reference: every key, type, default and meaning.
     Schema,
@@ -242,10 +264,25 @@ enum Cmd {
         /// Node size for `--oom-preflight`, as `CORES:MEMORY_MIB[:TARGET]`.
         #[arg(long, requires = "oom_preflight")]
         node: Option<String>,
+        /// Append one row per line of the result to this file, as
+        /// `EASYCONFIG STATUS[: note]`, whatever the run's status; nothing
+        /// when the run wrote no result.
+        #[arg(long, requires = "result")]
+        summary: Option<PathBuf>,
         /// Continue from this result when its input digest still matches.
         /// Needs `[resume] enabled`.
         #[arg(long, value_name = "FILE")]
         resume_result: Option<PathBuf>,
+        /// Before anything starts, check what `install --verify` checks:
+        /// every installed program has its pinned SHA-256.
+        #[arg(long)]
+        verify_install: bool,
+        /// Before anything starts, run the checks of `check --licences`.
+        #[arg(long)]
+        check_licences: bool,
+        /// Before anything starts, run the checks of `check --built-sources`.
+        #[arg(long)]
+        check_built_sources: bool,
     },
     /// Recompute the input record and check its inclusion proof.
     Verify {
@@ -265,8 +302,8 @@ enum Cmd {
         /// Target name.
         #[arg(long, env = "EB_PIPELINE_TARGET")]
         target: String,
-        /// Build type name. Required for symmetry with `plan`; `verify` does
-        /// not use it.
+        /// Build type name: the site file is read as `plan` read it, with
+        /// `[build_types.NAME]` applied.
         #[arg(long, env = "EB_PIPELINE_BUILD_TYPE")]
         build_type: String,
         /// Plan or result JSON that holds `input_attestation`.
@@ -332,6 +369,20 @@ enum Cmd {
         #[command(subcommand)]
         command: ClosureCmd,
     },
+    /// Install the release binaries the site file pins, or verify them
+    Install {
+        /// Site file.
+        #[arg(long, env = "EB_PIPELINE_SITE")]
+        site: PathBuf,
+        /// Download and write nothing: exit 0 when every installed program
+        /// has its pinned SHA-256, 1 otherwise.
+        #[arg(long)]
+        verify: bool,
+        /// Only this tool of `[[install.tools]]`; repeat for more. Default:
+        /// every tool.
+        #[arg(long = "tool", value_name = "NAME")]
+        tools: Vec<String>,
+    },
     /// Generate shell completion scripts from the clap command definition.
     #[command(hide = true)]
     Completions {
@@ -349,6 +400,508 @@ enum Cmd {
         #[arg(long)]
         out_dir: PathBuf,
     },
+    /// The admission anchor's batch program: waits until the job is
+    /// cancelled. `run` writes it as the `#!` line of the anchor's script.
+    #[command(hide = true)]
+    AnchorHold {
+        /// The batch script the kernel names; not read.
+        script: Option<PathBuf>,
+    },
+    /// The steps a planned command runs on its node before the command
+    /// itself; eb-pipeline writes these into the commands it plans.
+    #[command(hide = true)]
+    Exec {
+        #[command(subcommand)]
+        step: ExecCmd,
+    },
+    /// Execute a grouped prelude batch spec inside a single scheduler allocation.
+    #[command(hide = true)]
+    RunBatch {
+        /// JSON batch specification written by `eb-pipeline run`.
+        #[arg(long)]
+        spec: PathBuf,
+        /// Destination path for the atomic JSON batch report.
+        #[arg(long)]
+        report: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum ExecCmd {
+    /// A staged rebuild when this node has the line's module file, else plain eb.
+    Rebuild {
+        /// The module file without `.lua`.
+        #[arg(long)]
+        module: PathBuf,
+        /// File that gets `staged` or `plain`.
+        #[arg(long)]
+        mode_file: PathBuf,
+        /// `--module` is `Name/version`, and the software and module trees
+        /// are the ones EasyBuild installs into once the modules are loaded:
+        /// EASYBUILD_INSTALLPATH_SOFTWARE and _MODULES, else `software` and
+        /// `modules` under EASYBUILD_INSTALLPATH.
+        #[arg(long)]
+        roots_from_env: bool,
+        /// How many words after `--` are the eb-staged-rebuild command; the rest is plain eb.
+        #[arg(long)]
+        staged: usize,
+        /// The eb-staged-rebuild command, then the plain command.
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
+    },
+    /// Resolve and check the job's directory, then run the command.
+    JobDir {
+        /// Use a workspace of its own for a requeued job.
+        #[arg(long)]
+        resume: bool,
+        /// The command.
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
+    },
+    /// Give a bare easybuild-easyconfigs repository the commits a list's
+    /// `--from-commit` lines pin, then run the command.
+    CommitPins {
+        /// The git program, by absolute path.
+        #[arg(long)]
+        git: PathBuf,
+        /// The bare repository.
+        #[arg(long)]
+        repo: PathBuf,
+        /// Where to clone it from, and fetch a commit from first.
+        #[arg(long)]
+        url: String,
+        /// Where to fetch a commit from that `--url` does not have.
+        #[arg(long = "fallback-url")]
+        fallbacks: Vec<String>,
+        /// The branch a new clone takes.
+        #[arg(long)]
+        branch: String,
+        /// The build list.
+        #[arg(long)]
+        list: PathBuf,
+        /// The command.
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
+    },
+    /// Add the installed module trees and robot paths of this environment
+    /// to a `stack shard` command, then run it.
+    ShardPaths {
+        /// Pattern for the MODULEPATH entries that are installed trees.
+        #[arg(long = "modulepath-match")]
+        matches: Vec<String>,
+        /// Installed module tree, with `${NAME}` taken from the environment.
+        #[arg(long = "module-dir")]
+        templates: Vec<String>,
+        /// Add the robot paths `eb --show-config` gives as `--easyconfigs`.
+        #[arg(long)]
+        robot_paths: bool,
+        /// Add them as `--build-robot-path` too.
+        #[arg(long, requires = "robot_paths")]
+        build_robot_paths: bool,
+        /// The command.
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
+    },
+    /// Apply the site's licence permissions to what one line installed.
+    LicenceApply {
+        /// The easyconfig as the line names it.
+        #[arg(long)]
+        easyconfig: String,
+        /// The easyconfig `eb` ran, when it is a file.
+        #[arg(long)]
+        recipe: Option<PathBuf>,
+        /// The line's build status.
+        #[arg(long)]
+        status: String,
+        /// An option of the line `eb` ran.
+        #[arg(long = "line-option", allow_hyphen_values = true)]
+        options: Vec<String>,
+        /// The line's log directory.
+        #[arg(long)]
+        log_dir: PathBuf,
+        /// The line's log stem.
+        #[arg(long)]
+        stem: String,
+        /// A licensed package.
+        #[arg(long)]
+        licensed: Vec<String>,
+        /// NAME=GROUP:GID of a package with a group.
+        #[arg(long)]
+        group: Vec<String>,
+        /// NAME=VERSION, the version from which NAME enforces its own licence.
+        #[arg(long)]
+        below: Vec<String>,
+        /// Look the recipe up on the robot paths `eb --show-config` gives.
+        #[arg(long)]
+        robot_paths_from_eb: bool,
+    },
+    /// Run a target's `[caches] command` as `run` runs it after a clean
+    /// build: in the target's cache allocation, with its module wrapper and
+    /// environment. A site with caches off, or a target with no cache
+    /// entry, exits 0.
+    Cache {
+        /// Site file.
+        #[arg(long, env = "EB_PIPELINE_SITE")]
+        site: PathBuf,
+        /// Target name.
+        #[arg(long, env = "EB_PIPELINE_TARGET")]
+        target: String,
+        /// Apply this build type's overrides.
+        #[arg(long)]
+        build_type: Option<String>,
+        /// Run id the command sees as EB_PIPELINE_RUN_ID.
+        #[arg(long)]
+        run_id: String,
+        /// File the command's output goes to.
+        #[arg(long)]
+        log: PathBuf,
+    },
+    /// Load the site's modules through Lmod, then run the command.
+    Modules {
+        /// The command.
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
+    },
+    /// Create DIR and print its physical path as this node resolves it.
+    LogDir {
+        /// The directory, an absolute path.
+        dir: PathBuf,
+    },
+    /// Remove $EASYBUILD_INSTALLPATH_SOFTWARE/.locks, the EasyBuild
+    /// installation locks an earlier run left.
+    ClearLocks {
+        /// The target's site prefix: also remove the `*.lock` entries of the
+        /// software trees under PREFIX/versions/*/software/linux.
+        #[arg(long)]
+        site_prefix: Option<PathBuf>,
+    },
+    /// Empty $EASYBUILD_INSTALLPATH_MODULES and $EASYBUILD_INSTALLPATH_SOFTWARE
+    /// before a regression build; dot-entries stay.
+    CleanTrees,
+    /// Run one job script in a disposable KVM guest as this user.
+    Kvm {
+        /// Pinned QEMU helper directory (KB_RUNTIME_ROOT when absent).
+        #[arg(long)]
+        runtime_root: Option<PathBuf>,
+        /// SHA-256 of the admitted context receipt, lowercase hex.
+        #[arg(long, default_value = "")]
+        receipt_digest: String,
+        /// Guest root filesystem, exported read-only.
+        #[arg(long, default_value = "/")]
+        root: PathBuf,
+        /// Extra read-only share at the same absolute path.
+        #[arg(long)]
+        ro: Vec<PathBuf>,
+        /// Writable share at the same absolute path.
+        #[arg(long)]
+        rw: Vec<PathBuf>,
+        /// vCPUs.
+        #[arg(long, default_value_t = 4)]
+        cpus: u32,
+        /// Guest RAM, MiB.
+        #[arg(long, default_value_t = 8192)]
+        mem: u64,
+        /// QEMU -cpu string; must contain ,enforce (KB_CPU, else the Ice Lake candidate).
+        #[arg(long)]
+        cpu: Option<String>,
+        /// HOME inside the guest; the first --rw share when absent.
+        #[arg(long)]
+        home: Option<PathBuf>,
+        /// Working directory inside the guest; HOME when absent.
+        #[arg(long)]
+        cwd: Option<PathBuf>,
+        /// Host directory for console.log, status and the virtiofsd logs.
+        #[arg(long)]
+        logdir: Option<PathBuf>,
+        /// Stop the guest after SEC seconds.
+        #[arg(long)]
+        timeout: Option<u64>,
+        /// The site architecture root, kb.arch; a physical directory.
+        #[arg(long)]
+        site_arch: Option<PathBuf>,
+        /// The guest's identity files, kb.identity.
+        #[arg(long)]
+        identity: Option<PathBuf>,
+        /// The KVM device.
+        #[arg(long, default_value = "/dev/kvm")]
+        kvm_device: PathBuf,
+        /// Debug: an interactive guest shell instead of the job.
+        #[arg(long)]
+        shell: bool,
+        /// A static eb-pipeline that becomes the guest's PID 1; the job is
+        /// then a guest job spec (JSON) and no shell runs in the guest.
+        #[arg(long)]
+        guest_init: Option<PathBuf>,
+        /// A link in the guest's view directory, LINK=TARGET (with --guest-init).
+        #[arg(long, value_name = "LINK=TARGET")]
+        guest_link: Vec<String>,
+        /// The job script, or the guest job spec with --guest-init.
+        job: Option<PathBuf>,
+    },
+    /// Run a guest job spec (JSON): its checks, directories and working
+    /// directory, then its program in place of this process.
+    GuestJob {
+        /// The job spec.
+        spec: PathBuf,
+    },
+    /// eb-staged-rebuild's preparation program: with `--gid`, the staged
+    /// trees and prepared module files of CONTEXT get the group and lose
+    /// every permission of others before the swap.
+    StagedPrepare {
+        /// The numeric group of the line's licence; none changes nothing.
+        #[arg(long)]
+        gid: Option<u32>,
+        /// The run's prepare-context.json.
+        context: PathBuf,
+    },
+    /// Move a checkout to its remote branch with `git fetch origin` and
+    /// `git reset --keep @{upstream}`, then set the permissions MODES names
+    /// on its top-level entries, without following a link.
+    UpdateCheckout {
+        /// git, by absolute path.
+        #[arg(long)]
+        git: PathBuf,
+        /// The checkout, by absolute path.
+        #[arg(long)]
+        repo: PathBuf,
+        /// The branch to check out first.
+        #[arg(long)]
+        branch: Option<String>,
+        /// The permission pass that follows the update.
+        #[arg(long, value_enum)]
+        modes: eb_pipeline::checkout::Modes,
+    },
+    /// Name the lines of LIST that force a reinstall (`-f`, `--force`) with
+    /// the commit and author `git blame` records for each; with `--sendmail`,
+    /// remind each author to remove the flag once the install is done.
+    ForceFlags {
+        /// git, by absolute path.
+        #[arg(long)]
+        git: PathBuf,
+        /// sendmail, by absolute path; without it nothing is sent.
+        #[arg(long)]
+        sendmail: Option<PathBuf>,
+        /// The checkout that holds LIST.
+        #[arg(long)]
+        repo: PathBuf,
+        /// The build list.
+        list: PathBuf,
+    },
+    /// Check the private home the host selected for a guest job and record
+    /// the check in VERIFIED (status 120 when it does not hold).
+    GuestHome {
+        /// The host's selection (JSON).
+        selected: PathBuf,
+        /// Where the verified record goes.
+        verified: PathBuf,
+    },
+    /// The admission receipt of a guest phase: `freeze RECEIPT CONTEXT`,
+    /// `check|verify RECEIPT CMDLINE CONTEXT`, or `check-running RECEIPT
+    /// CMDLINE CONTEXT LIST FOOTPRINT ARGV...` (status 2 on a refusal).
+    Receipt {
+        /// The operation and its arguments.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        args: Vec<String>,
+    },
+    /// Run a site's cache finaliser as `[caches] finalize` describes it:
+    /// modules through Lmod, then the pinned configuration's private copy.
+    CacheFinalize {
+        /// The finaliser and its arguments.
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
+    },
+    /// Write the environment to FILE, NUL-separated.
+    EnvDump {
+        /// Output file.
+        file: PathBuf,
+    },
+    /// Run the command with its standard output in FILE.
+    Capture {
+        /// Output file.
+        file: PathBuf,
+        /// The command.
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
+    },
+}
+
+fn cmd_exec(step: &ExecCmd) -> i32 {
+    use eb_pipeline::exec;
+    match step {
+        ExecCmd::Rebuild {
+            module,
+            mode_file,
+            roots_from_env,
+            staged,
+            argv,
+        } => {
+            if *staged > argv.len() {
+                eprintln!(
+                    "eb-pipeline: exec rebuild: --staged {staged} is more than the {} words given",
+                    argv.len()
+                );
+                return exec::SOFTWARE;
+            }
+            let (s, plain) = argv.split_at(*staged);
+            exec::rebuild(module, *roots_from_env, mode_file, s, plain)
+        }
+        ExecCmd::JobDir { resume, argv } => exec::job_dir(*resume, argv),
+        ExecCmd::CommitPins {
+            git,
+            repo,
+            url,
+            fallbacks,
+            branch,
+            list,
+            argv,
+        } => exec::commit_pins_step(git, repo, url, fallbacks, branch, list, argv),
+        ExecCmd::ShardPaths {
+            matches,
+            templates,
+            robot_paths,
+            build_robot_paths,
+            argv,
+        } => exec::shard_paths(matches, templates, *robot_paths, *build_robot_paths, argv),
+        ExecCmd::LicenceApply {
+            easyconfig,
+            recipe,
+            status,
+            options,
+            log_dir,
+            stem,
+            licensed,
+            group,
+            below,
+            robot_paths_from_eb,
+        } => eb_pipeline::licence::step(&eb_pipeline::licence::StepArgs {
+            easyconfig: easyconfig.clone(),
+            recipe: recipe.clone(),
+            status: status.clone(),
+            options: options.clone(),
+            log_dir: log_dir.clone(),
+            stem: stem.clone(),
+            licensed: licensed.clone(),
+            groups: group.clone(),
+            below: below.clone(),
+            robot_paths_from_eb: *robot_paths_from_eb,
+        }),
+        ExecCmd::Cache {
+            site,
+            target,
+            build_type,
+            run_id,
+            log: out,
+        } => exec_cache(site, target, build_type.as_deref(), run_id, out).unwrap_or_else(|f| {
+            log("ERROR", "caches", target, &f.msg);
+            f.code
+        }),
+        ExecCmd::Modules { argv } => exec::modules(argv),
+        ExecCmd::LogDir { dir } => exec::log_dir(dir),
+        ExecCmd::ClearLocks { site_prefix } => exec::clear_locks(site_prefix.as_deref()),
+        ExecCmd::CleanTrees => exec::clean_trees(),
+        ExecCmd::Kvm {
+            runtime_root,
+            receipt_digest,
+            root,
+            ro,
+            rw,
+            cpus,
+            mem,
+            cpu,
+            home,
+            cwd,
+            logdir,
+            timeout,
+            site_arch,
+            identity,
+            kvm_device,
+            shell,
+            guest_init,
+            guest_link,
+            job,
+        } => eb_pipeline::kvm::run(&eb_pipeline::kvm::KvmJob {
+            runtime_root: runtime_root.clone(),
+            receipt_digest: receipt_digest.clone(),
+            root: root.clone(),
+            ro: ro.clone(),
+            rw: rw.clone(),
+            cpus: *cpus,
+            mem: *mem,
+            cpu: cpu.clone(),
+            home: home.clone(),
+            cwd: cwd.clone(),
+            logdir: logdir.clone(),
+            timeout: *timeout,
+            shell: *shell,
+            site_arch: site_arch.clone(),
+            identity: identity.clone(),
+            kvm_device: kvm_device.clone(),
+            guest_init: guest_init.clone(),
+            guest_links: guest_link.clone(),
+            job: job.clone(),
+        }),
+        ExecCmd::GuestJob { spec } => eb_pipeline::guest::guest_job(spec),
+        ExecCmd::GuestHome { selected, verified } => {
+            eb_pipeline::guest::guest_home(selected, verified)
+        }
+        ExecCmd::Receipt { args } => eb_pipeline::receipt::main(args),
+        ExecCmd::StagedPrepare { gid, context } => eb_pipeline::staged_prepare::main(*gid, context),
+        ExecCmd::UpdateCheckout {
+            git,
+            repo,
+            branch,
+            modes,
+        } => eb_pipeline::checkout::main(git, repo, branch.as_deref(), *modes),
+        ExecCmd::ForceFlags {
+            git,
+            sendmail,
+            repo,
+            list,
+        } => eb_pipeline::force_flags::main(git, sendmail.as_deref(), repo, list),
+        ExecCmd::CacheFinalize { argv } => exec::cache_finalize(argv),
+        ExecCmd::EnvDump { file } => exec::env_dump(file),
+        ExecCmd::Capture { file, argv } => exec::capture(file, argv),
+    }
+}
+
+/// `exec cache`: the target's cache command, as `run` starts it.
+fn exec_cache(
+    site_path: &Path,
+    target: &str,
+    build_type: Option<&str>,
+    run_id: &str,
+    out: &Path,
+) -> Result<i32, Fail> {
+    validate_option_values(&[("--build-type", build_type), ("--run-id", Some(run_id))])?;
+    let s = load_valid(site_path, None, build_type)?;
+    let t = s.target(target)?;
+    let scope = Scope {
+        site: &s,
+        site_file: site_file(site_path),
+        target: t,
+        build_type,
+        run_id: run_id.to_string(),
+        log_stamp: timestamp_id(),
+    };
+    let p = Planner::new(scope, String::new());
+    let Some(cmd) = p.cache_cmd()? else {
+        log("INFO", "caches", target, "no cache command for this target");
+        return Ok(exit::OK);
+    };
+    log("INFO", "caches", target, "start");
+    let code =
+        eb_pipeline::run::exec_logged(&cmd, &p.scope.env(), &p.scope.eessi_unset_env(), out)?;
+    if code == 0 {
+        log("INFO", "caches", target, "ok");
+    } else {
+        log(
+            "ERROR",
+            "caches",
+            target,
+            &format!("cache command exited {code}"),
+        );
+    }
+    Ok(code)
 }
 
 #[derive(Subcommand)]
@@ -467,6 +1020,10 @@ struct Common {
     /// Run phases after source prefetch through sources.offline_wrapper.
     #[arg(long, requires = "offline_bundle")]
     require_offline: bool,
+    /// Add `-f` to each line that starts with this easyconfig file name;
+    /// `run` builds a copy of the list. Repeat for more names.
+    #[arg(long = "force", value_name = "EASYCONFIG")]
+    force: Vec<String>,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -520,8 +1077,12 @@ fn write_json(v: &serde_json::Value, path: Option<&Path>) -> Result<(), Fail> {
     }
 }
 
-fn load_valid(path: &Path, lists_dir: Option<&Path>) -> Result<schema::Site, Fail> {
-    let s = site::load(path)?;
+fn load_valid(
+    path: &Path,
+    lists_dir: Option<&Path>,
+    build_type: Option<&str>,
+) -> Result<schema::Site, Fail> {
+    let s = site::load_for(path, build_type)?;
     let errs = site::validate(&s, lists_dir);
     if errs.is_empty() {
         Ok(s)
@@ -575,6 +1136,184 @@ fn physical_log_root(s: &mut schema::Site) {
 struct OptInChecks<'a> {
     from_commit: Option<(&'a Path, from_commit::Options<'a>)>,
     gap: &'a eb_pipeline::gap::GapArgs,
+    licences: bool,
+    installed: Option<&'a [PathBuf]>,
+    /// `Some(write)` with `--built-sources` or `--write-built-sources`.
+    built_sources: Option<bool>,
+}
+
+/// `check --built-sources`: each built source tarball against `HEAD`.
+fn check_built_sources(s: &schema::Site, write: bool) -> Result<i32, Fail> {
+    let name = &s.site.name;
+    let Some(repo) = s.filesystems.configs_repo.as_deref() else {
+        return Err(Fail::usage(
+            "--built-sources: filesystems.configs_repo names no recipe repository",
+        ));
+    };
+    if s.built_sources.is_empty() {
+        return Err(Fail::usage(
+            "--built-sources: the site file has no [[built_sources]]",
+        ));
+    }
+    let mut code = exit::OK;
+    for b in &s.built_sources {
+        let o = eb_pipeline::built_source::run(b, Path::new(repo), write)
+            .map_err(|e| Fail::new(exit::FAILED, format!("built source {}: {e}", b.tarball)))?;
+        for n in &o.notes {
+            log("INFO", "built-sources", name, n);
+        }
+        for p in &o.problems {
+            log("ERROR", "built-sources", name, p);
+        }
+        if o.problems.is_empty() {
+            log(
+                "INFO",
+                "built-sources",
+                name,
+                &format!("{}: HEAD's {} archives to {}", b.tarball, b.tree, o.digest),
+            );
+        } else {
+            code = exit::FAILED;
+        }
+    }
+    Ok(code)
+}
+
+/// `check --licences`: the easyconfigs of the site's recipe repository
+/// against its `[licences]`, as the licence step decides for each.
+/// The site's `[licences]` as the licence step reads it.
+fn licence_config(l: &schema::Licences) -> eb_pipeline::licence::Config {
+    use eb_pipeline::licence;
+    let mut licensed: Vec<String> = l.groups.keys().cloned().collect();
+    if let Some(r) = &l.required {
+        licensed.extend(r.software.iter().cloned());
+    }
+    licence::Config {
+        licensed,
+        groups: l
+            .groups
+            .iter()
+            .map(|(n, g)| {
+                (
+                    n.clone(),
+                    licence::Group {
+                        name: g.clone(),
+                        gid: l.gids.get(g).copied().unwrap_or(0),
+                    },
+                )
+            })
+            .collect(),
+        below: l.below_version.clone(),
+    }
+}
+
+fn check_licence_recipes(s: &schema::Site) -> Result<i32, Fail> {
+    use eb_pipeline::licence;
+    let name = &s.site.name;
+    let Some(l) = s.licences.as_ref().filter(|l| l.enabled) else {
+        return Err(Fail::usage(
+            "--licences: the site file has no enabled [licences] table",
+        ));
+    };
+    let Some(repo) = s.filesystems.configs_repo.as_deref() else {
+        return Err(Fail::usage(
+            "--licences: filesystems.configs_repo names no recipe repository",
+        ));
+    };
+    let cfg = licence_config(l);
+    let r = licence::check_recipes(&cfg, &l.exempt, Path::new(repo))
+        .map_err(|e| Fail::new(exit::FAILED, format!("--licences: cannot read {repo}: {e}")))?;
+    for n in &r.notes {
+        log("INFO", "licences", name, n);
+    }
+    for p in &r.problems {
+        log("ERROR", "licences", name, p);
+    }
+    if !r.problems.is_empty() {
+        log(
+            "ERROR",
+            "licences",
+            name,
+            &format!(
+                "{} licence-enforcement problem(s): below its threshold a licensed installation needs a group, at or above it the key check, and nothing may have neither",
+                r.problems.len()
+            ),
+        );
+        return Ok(exit::FAILED);
+    }
+    log(
+        "INFO",
+        "licences",
+        name,
+        &format!(
+            "{} group-managed and {} self-enforcing easyconfigs, all covered",
+            r.restricted, r.exempt
+        ),
+    );
+    Ok(exit::OK)
+}
+
+/// `check --installed`: the software trees against the site's `[licences]`.
+fn check_licence_installed(s: &schema::Site, roots: &[PathBuf]) -> Result<i32, Fail> {
+    use eb_pipeline::licence;
+    let name = &s.site.name;
+    let Some(l) = s.licences.as_ref().filter(|l| l.enabled) else {
+        return Err(Fail::usage(
+            "--installed: the site file has no enabled [licences] table",
+        ));
+    };
+    let roots: Vec<PathBuf> = if roots.is_empty() {
+        l.audit_roots
+            .iter()
+            .flat_map(|p| licence::expand_root(p))
+            .collect()
+    } else {
+        roots.to_vec()
+    };
+    if roots.is_empty() {
+        return Err(Fail::usage(
+            "--installed: no software tree named, and licences.audit_roots matches none",
+        ));
+    }
+    if let Some((p, g)) = l.groups.iter().find(|(_, g)| !l.gids.contains_key(*g)) {
+        return Err(Fail::usage(format!(
+            "--installed: licences.gids has no id for group `{g}` of `{p}`; the check compares numeric group ids and reads no group database"
+        )));
+    }
+    let names = l.gids.iter().map(|(g, id)| (*id, g.clone())).collect();
+    let r = licence::check_installed(&licence_config(l), &l.evidence, &names, &roots);
+    for o in &r.ok {
+        log("INFO", "licences", name, &format!("ok {o}"));
+    }
+    for n in &r.notes {
+        log("INFO", "licences", name, n);
+    }
+    for p in &r.problems {
+        log("ERROR", "licences", name, p);
+    }
+    if !r.problems.is_empty() {
+        log(
+            "ERROR",
+            "licences",
+            name,
+            &format!(
+                "{} problem(s) across {} installation(s) of licensed software: fix a group problem with chgrp -R and chmod -R o-rwx as the tree's owner, a logs problem with chmod -R o-rwx; never restrict an exempt installation reported as enforcing its own licence",
+                r.problems.len(),
+                r.checked
+            ),
+        );
+        return Ok(exit::FAILED);
+    }
+    log(
+        "INFO",
+        "licences",
+        name,
+        &format!(
+            "{} installation(s) of licensed software, all as configured",
+            r.checked
+        ),
+    );
+    Ok(exit::OK)
 }
 
 fn cmd_check(
@@ -591,7 +1330,14 @@ fn cmd_check(
         validate_option_values(&[("--easybuild-version", opts.easybuild_version)])?;
     }
     let site = match site_path {
-        Some(path) => Some(load_valid(path, lists_dir)?),
+        Some(path) => {
+            let s = load_valid(path, lists_dir, None)?;
+            // Each build type is the file as its runs read it.
+            for name in s.build_types.keys() {
+                load_valid(path, lists_dir, Some(name))?;
+            }
+            Some(s)
+        }
         None if opt_in.from_commit.is_none() || !stack_checks.is_empty() => {
             return Err(Fail::usage(
                 "pass --site or --check-from-commit with --list",
@@ -612,25 +1358,25 @@ fn cmd_check(
                 "check",
                 &s.site.name,
                 &format!(
-                    "modules.unuse_path clears MODULEPATH after shell_init, so `{first}` has no path to load from; load it by absolute path or drop unuse_path"
+                    "modules.unuse_path clears MODULEPATH before the purge, so `{first}` has no path to load from; load it by absolute path or drop unuse_path"
                 ),
             );
         }
         if let Some(a) = s.admission_on() {
-            if a.required && (a.quota_cmd.is_none() || a.reservations.is_none()) {
+            if a.required && (!a.observes_quota() || a.reservations.is_none()) {
                 log(
                     "WARN",
                     "check",
                     &s.site.name,
-                    "admission.required is set without quota_cmd and reservations; `run` will refuse with exit 78",
+                    "admission.required is set without a quota source (quota_gpfs or quota_json) and reservations; `run` will refuse with exit 78",
                 );
             }
-            if a.live_jobs_cmd.is_none() && a.quota_cmd.is_some() && a.reservations.is_some() {
+            if a.live_jobs_user.is_none() && a.observes_quota() && a.reservations.is_some() {
                 log(
                     "WARN",
                     "check",
                     &s.site.name,
-                    "admission.live_jobs_cmd is unset; stack admit then counts every other job's reservation, including those of jobs that ended without removing theirs",
+                    "admission.live_jobs_user is unset; stack admit then counts every other job's reservation, including those of jobs that ended without removing theirs",
                 );
             }
         }
@@ -657,6 +1403,21 @@ fn cmd_check(
         }
         eb_pipeline::gap::run(s, opt_in.gap)?;
         log("INFO", "check", &s.site.name, "site file is valid");
+        if opt_in.licences {
+            code = check_licence_recipes(s)?;
+        }
+        if let Some(write) = opt_in.built_sources {
+            let c = check_built_sources(s, write)?;
+            if c != exit::OK {
+                code = c;
+            }
+        }
+        if let Some(roots) = opt_in.installed {
+            let c = check_licence_installed(s, roots)?;
+            if c != exit::OK {
+                code = c;
+            }
+        }
     }
     if let Some((list, opts)) = opt_in.from_commit {
         let fc = from_commit::run(site.as_ref(), list, &opts)?;
@@ -674,7 +1435,7 @@ fn cmd_explain(
     format: Format,
 ) -> Result<i32, Fail> {
     validate_option_values(&[("--build-type", build_type)])?;
-    let s = load_valid(site_path, None)?;
+    let s = load_valid(site_path, None, build_type)?;
     let v = explain(&s, site_file(site_path).as_deref(), target, build_type)?;
     match format {
         Format::Json => write_json(&v, None)?,
@@ -687,8 +1448,79 @@ fn cmd_explain(
     Ok(exit::OK)
 }
 
+/// `run --verify-install --check-licences --check-built-sources`: the checks
+/// a run needs to pass before it starts anything. `None` when they pass, else
+/// the refusal status, 78, whatever the check reported.
+fn run_gates(
+    site: &Path,
+    verify_install: bool,
+    licences: bool,
+    built_sources: bool,
+) -> Option<i32> {
+    let refuse = |name: &str, r: Result<i32, Fail>| -> Option<i32> {
+        let why = match r {
+            Ok(c) if c == exit::OK => return None,
+            Ok(c) => format!("{name} exited {c}"),
+            Err(f) => {
+                log("ERROR", "main", "-", &f.msg);
+                format!("{name} failed")
+            }
+        };
+        log("ERROR", "run", "-", &format!("{why}; the run is refused"));
+        Some(exit::REFUSED)
+    };
+    if verify_install {
+        if let Some(c) = refuse("install --verify", cmd_install(site, true, &[])) {
+            return Some(c);
+        }
+    }
+    if !(licences || built_sources) {
+        return None;
+    }
+    let gap = eb_pipeline::gap::GapArgs::default();
+    let checked = cmd_check(
+        Some(site),
+        None,
+        false,
+        None,
+        None,
+        &[],
+        OptInChecks {
+            from_commit: None,
+            gap: &gap,
+            licences,
+            installed: None,
+            built_sources: built_sources.then_some(false),
+        },
+    );
+    refuse("check", checked)
+}
+
+fn cmd_install(site_path: &Path, verify: bool, only: &[String]) -> Result<i32, Fail> {
+    use eb_pipeline::install;
+    let s = load_valid(site_path, None, None)?;
+    let Some(inst) = &s.install else {
+        return Err(Fail::usage("the site file has no [install] table"));
+    };
+    let tools = install::selected(inst, only).map_err(Fail::usage)?;
+    if verify {
+        let bad = install::verify(inst, &tools);
+        for b in &bad {
+            log("ERROR", "install", "-", b);
+        }
+        return Ok(if bad.is_empty() {
+            exit::OK
+        } else {
+            exit::FAILED
+        });
+    }
+    install::install(inst, &tools, &|m| log("INFO", "install", "-", m))
+        .map_err(|e| Fail::new(exit::FAILED, e))?;
+    Ok(exit::OK)
+}
+
 fn cmd_targets(site_path: &Path, format: TextOrJson) -> Result<i32, Fail> {
-    let s = load_valid(site_path, None)?;
+    let s = load_valid(site_path, None, None)?;
     let names: Vec<&str> = s.targets.iter().map(|t| t.name.as_str()).collect();
     match format {
         TextOrJson::Text => {
@@ -715,7 +1547,7 @@ fn cmd_status(
     problems_only: bool,
     format: TextOrJson,
 ) -> Result<i32, Fail> {
-    let s = load_valid(site_path, None)?;
+    let s = load_valid(site_path, None, None)?;
     if let Some(t) = target {
         s.target(t)?;
     }
@@ -767,7 +1599,7 @@ fn cmd_audit(
     for cve in cves {
         validate_option_values(&[("--cve", Some(cve))])?;
     }
-    let s = load_valid(site_path, None)?;
+    let s = load_valid(site_path, None, None)?;
     let target = s.target(target_name)?;
     audit::run(audit::Args {
         site: &s,
@@ -886,7 +1718,7 @@ fn cmd_closure(command: &ClosureCmd) -> Result<i32, Fail> {
             json,
             modules,
         } => {
-            let s = load_valid(site, None)?;
+            let s = load_valid(site, None, None)?;
             let report = closure::publish(&closure::PublishArgs {
                 site: &s,
                 target: target.as_deref(),
@@ -928,7 +1760,7 @@ fn cmd_closure(command: &ClosureCmd) -> Result<i32, Fail> {
             json,
             archive,
         } => {
-            let s = load_valid(site, None)?;
+            let s = load_valid(site, None, None)?;
             let out = closure::verify(&closure::VerifyArgs {
                 site: &s,
                 archive,
@@ -1034,6 +1866,144 @@ fn validate_option_values(values: &[(&str, Option<&str>)]) -> Result<(), Fail> {
     Ok(())
 }
 
+/// Which file `path` names, when it names one: device, inode and
+/// modification time. The result is written to a new file renamed into
+/// place, so a different identity after a run is a result that run wrote.
+fn file_identity(path: &Path) -> Option<(u64, u64, i64, i64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path)
+        .ok()
+        .map(|m| (m.dev(), m.ino(), m.mtime(), m.mtime_nsec()))
+}
+
+/// Append one `EASYCONFIG STATUS[: note]` row per line of the result at
+/// `result` to `summary`; a WARN when either cannot be read or written.
+fn append_summary(result: &Path, summary: &Path) {
+    use std::io::Write;
+    let Ok(text) = std::fs::read_to_string(result) else {
+        return;
+    };
+    let rows = match serde_json::from_str::<serde_json::Value>(&text) {
+        Ok(v) => v["lines"]
+            .as_array()
+            .map(|lines| {
+                lines
+                    .iter()
+                    .map(|l| {
+                        let word = l["status"].as_str().unwrap_or("unknown").to_uppercase();
+                        let note = l["note"]
+                            .as_str()
+                            .map(|n| format!(": {n}"))
+                            .unwrap_or_default();
+                        format!(
+                            "{:<60} {word}{note}\n",
+                            l["easyconfig"].as_str().unwrap_or("?")
+                        )
+                    })
+                    .collect::<String>()
+            })
+            .unwrap_or_default(),
+        Err(e) => {
+            log(
+                "WARN",
+                "run",
+                "-",
+                &format!("cannot read {}: {e}", result.display()),
+            );
+            return;
+        }
+    };
+    let written = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(summary)
+        .and_then(|mut f| f.write_all(rows.as_bytes()));
+    if let Err(e) = written {
+        log(
+            "WARN",
+            "run",
+            "-",
+            &format!("cannot write {}: {e}", summary.display()),
+        );
+    }
+}
+
+/// Refuse the lines `[build_types.NAME]` keeps out of a build of that type:
+/// one that carries a refused option, or names a refused easyconfig.
+fn refuse_strays(s: &schema::Site, build_type: &str, lines: &[util::ListLine]) -> Result<(), Fail> {
+    let Some(bt) = s.build_types.get(build_type) else {
+        return Ok(());
+    };
+    let fnmatch = eb_pipeline::exec::fnmatch;
+    let mut bad = 0;
+    for l in lines {
+        let file = l.easyconfig.rsplit('/').next().unwrap_or(&l.easyconfig);
+        let option = l.args.iter().find_map(|a| {
+            let name = a.split('=').next().unwrap_or(a);
+            (name.starts_with("--") && bt.refuse_options.iter().any(|p| fnmatch(p, name)))
+                .then_some(name)
+        });
+        let why = match option {
+            Some(o) => format!("carries {o}"),
+            None if bt.refuse_easyconfigs.iter().any(|p| fnmatch(p, file)) => {
+                format!("builds {file}")
+            }
+            None => continue,
+        };
+        log(
+            "ERROR",
+            "run",
+            "-",
+            &format!(
+                "a {build_type} build refuses this line, which {why}: {}",
+                l.raw
+            ),
+        );
+        bad += 1;
+    }
+    if bad == 0 {
+        return Ok(());
+    }
+    Err(Fail::new(
+        exit::REFUSED,
+        format!("{bad} line(s) of the list are not built in a {build_type} build: build_types.{build_type} refuses them"),
+    ))
+}
+
+/// `lines` with `-f` added to each that starts with a name of `force`,
+/// and whether any did; a name that is not an easyconfig file name is
+/// refused with 78.
+fn force_lines(
+    mut lines: Vec<util::ListLine>,
+    force: &[String],
+) -> Result<(Vec<util::ListLine>, bool), Fail> {
+    for f in force {
+        let ok = f.len() > 3
+            && f.ends_with(".eb")
+            && f.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.+-".contains(&b));
+        if !ok {
+            return Err(Fail::new(
+                exit::REFUSED,
+                format!(
+                    "--force `{}` is not an easyconfig file name",
+                    f.chars().take(80).collect::<String>()
+                ),
+            ));
+        }
+    }
+    let mut any = false;
+    for l in &mut lines {
+        if force.iter().any(|f| l.raw.starts_with(f.as_str())) {
+            l.args.push("-f".into());
+            l.raw.push_str(" -f");
+            log("INFO", "run", "-", &format!("forced: {}", l.raw));
+            any = true;
+        }
+    }
+    Ok((lines, any))
+}
+
 fn cmd_plan_or_run(c: &Common, m: Mode) -> Result<i32, Fail> {
     let Mode {
         out,
@@ -1094,7 +2064,7 @@ fn cmd_plan_or_run(c: &Common, m: Mode) -> Result<i32, Fail> {
         )));
     }
     let (mut s, errs) = {
-        let s = site::load(&c.site)?;
+        let s = site::load_for(&c.site, Some(&c.build_type))?;
         let e = site::validate(&s, None);
         (s, e)
     };
@@ -1113,6 +2083,36 @@ fn cmd_plan_or_run(c: &Common, m: Mode) -> Result<i32, Fail> {
             code,
             format!("{} problem(s) in the site file", errs.len()),
         ));
+    }
+    // Before anything starts: a variable that loads code the site did not
+    // choose refuses the run, and one the site drops goes, with a WARN.
+    if is_run {
+        if let Some(env) = &s.environment {
+            if let Some(n) = env
+                .refuse
+                .iter()
+                .find(|n| std::env::var_os(n).is_some_and(|v| !v.is_empty()))
+            {
+                return Err(Fail::new(
+                    exit::REFUSED,
+                    format!("{n} is set, which environment.refuse names: a run does not start with code loaded through the environment"),
+                ));
+            }
+            for n in &env.drop {
+                if let Some(v) = std::env::var_os(n) {
+                    log(
+                        "WARN",
+                        "run",
+                        &s.site.name,
+                        &format!("dropping the inherited {n} ({})", v.to_string_lossy()),
+                    );
+                    std::env::remove_var(n);
+                }
+            }
+            if !env.keep.is_empty() || !env.set.is_empty() {
+                name_the_environment(&s.site.name, &env.keep, &env.set);
+            }
+        }
     }
     physical_log_root(&mut s);
     let target = s.target(&c.target)?;
@@ -1176,6 +2176,21 @@ fn cmd_plan_or_run(c: &Common, m: Mode) -> Result<i32, Fail> {
         })?;
         (name.to_string(), lines)
     };
+    if let Some(policy) = &s.list {
+        for l in &lines {
+            if let Some(why) = eb_pipeline::plan::written_refusal(policy, l) {
+                return Err(Fail::new(exit::REFUSED, why));
+            }
+        }
+    }
+    let (lines, forced) = force_lines(lines, &c.force)?;
+    refuse_strays(&s, &c.build_type, &lines)?;
+    // Only a run fetches: plan shows a pinned line as it stands.
+    let (lines, pinned) = match (&s.easyblocks_pins, is_run) {
+        (Some(conf), true) => eb_pipeline::easyblocks_pins::apply(conf, lines)
+            .map_err(|e| Fail::new(exit::REFUSED, format!("easyblocks pins: {e}")))?,
+        _ => (lines, false),
+    };
     if lines.is_empty() {
         return Err(Fail::usage(format!("input {input_name} holds no lines")));
     }
@@ -1202,6 +2217,8 @@ fn cmd_plan_or_run(c: &Common, m: Mode) -> Result<i32, Fail> {
         log_stamp,
     };
     let mut planner = Planner::new(scope, input_name);
+    planner.forced = forced;
+    planner.pinned = pinned;
     planner.offline_bundle = c.offline_bundle.clone();
     if c.require_offline {
         planner.offline_wrapper = sources
@@ -1242,6 +2259,40 @@ fn cmd_plan_or_run(c: &Common, m: Mode) -> Result<i32, Fail> {
         }
     }
     install_handlers();
+    // The admission anchor lives as long as this function: dropping it,
+    // however the run ends, cancels the job.
+    let _anchor = match s.admission_on().filter(|a| !a.anchor.is_empty()) {
+        Some(a) if !dry => {
+            let name = format!("{}-{}-admission", planner.scope.run_id, c.target);
+            let sch = &s.scheduler;
+            let slurm = eb_pipeline::anchor::Slurm {
+                sbatch: sch.sbatch.clone().unwrap_or_default(),
+                squeue: sch.squeue.clone().unwrap_or_default(),
+                scancel: sch.scancel.clone().unwrap_or_default(),
+            };
+            let held = eb_pipeline::anchor::hold(
+                &slurm,
+                &util::self_exe(),
+                &a.anchor,
+                &name,
+                a.anchor_wait_seconds,
+                15,
+                &eb_pipeline::run::signal_exit,
+            )?;
+            std::env::set_var(&a.job_id_env, held.id());
+            log(
+                "INFO",
+                "admission",
+                &c.target,
+                &format!(
+                    "anchor job {} holds the inode reservations of this run",
+                    held.id()
+                ),
+            );
+            Some(held)
+        }
+        _ => None,
+    };
     let before = (!dry && s.watch_on().is_some()).then(|| watch::listings(&planner, &lines));
     let saved_units = match shard_plan {
         Some(d) => Some(read_units(d)?),
@@ -1472,7 +2523,7 @@ fn cmd_watch(w: &WatchArgs) -> Result<i32, Fail> {
     .map_err(Fail::usage)?;
     util::refuse_output_alias("--result", w.result, &[("--site", Some(w.site))])
         .map_err(Fail::usage)?;
-    let s = load_valid(w.site, None)?;
+    let s = load_valid(w.site, None, Some(w.build_type))?;
     let target = s.target(w.target)?;
     let Some(conf) = s.watch_on() else {
         return Err(Fail::new(
@@ -1868,10 +2919,11 @@ fn cmd_verify(
     list_path: Option<&Path>,
     recorded_list: bool,
     target: &str,
+    build_type: &str,
     from: &Path,
 ) -> Result<i32, Fail> {
     let (s, errs) = {
-        let s = site::load(site_path)?;
+        let s = site::load_for(site_path, Some(build_type))?;
         let e = site::validate(&s, None);
         (s, e)
     };
@@ -2002,6 +3054,9 @@ fn refuse_list_with_recorded_list(cli: &Cli, matches: &ArgMatches) {
 }
 
 fn main() {
+    if std::process::id() == 1 {
+        eb_pipeline::guest::pid1();
+    }
     let matches = match Cli::command().try_get_matches() {
         Ok(matches) => matches,
         Err(error) => match error.kind() {
@@ -2032,6 +3087,10 @@ fn main() {
             easyblocks_repo,
             easybuild_version,
             gap,
+            licences,
+            installed,
+            built_sources,
+            write_built_sources,
         } => {
             let fc = check_from_commit.then(|| {
                 (
@@ -2053,6 +3112,10 @@ fn main() {
                 OptInChecks {
                     from_commit: fc,
                     gap,
+                    licences: *licences,
+                    installed: installed.as_deref(),
+                    built_sources: (*built_sources || *write_built_sources)
+                        .then_some(*write_built_sources),
                 },
             )
         }
@@ -2105,29 +3168,60 @@ fn main() {
             dry_run,
             oom_preflight: _,
             node,
+            summary,
             resume_result,
-        } => cmd_plan_or_run(
-            common,
-            Mode {
-                out: None,
-                result: result.as_deref(),
-                plan_out: plan_out.as_deref(),
-                metrics_file: metrics_file.as_deref(),
-                shard_plan: shard_plan.as_deref(),
-                dry: *dry_run,
-                is_run: true,
-                oom_node: node.as_deref(),
-                resume_result: resume_result.as_deref(),
-            },
-        ),
+            verify_install,
+            check_licences,
+            check_built_sources,
+        } => 'run: {
+            if let Some(refused) = run_gates(
+                &common.site,
+                *verify_install,
+                *check_licences,
+                *check_built_sources,
+            ) {
+                break 'run Ok(refused);
+            }
+            let before = result.as_deref().map(file_identity);
+            let code = cmd_plan_or_run(
+                common,
+                Mode {
+                    out: None,
+                    result: result.as_deref(),
+                    plan_out: plan_out.as_deref(),
+                    metrics_file: metrics_file.as_deref(),
+                    shard_plan: shard_plan.as_deref(),
+                    dry: *dry_run,
+                    is_run: true,
+                    oom_node: node.as_deref(),
+                    resume_result: resume_result.as_deref(),
+                },
+            );
+            // Only a result this run wrote has rows: one a run refused
+            // before it wrote anything left in place is an earlier run's.
+            if let (Some(summary), Some(result)) = (summary, result) {
+                let now = file_identity(result);
+                if now.is_some() && Some(now) != before {
+                    append_summary(result, summary);
+                }
+            }
+            code
+        }
         Cmd::Verify {
             site,
             list,
             recorded_list,
             target,
-            build_type: _,
+            build_type,
             from,
-        } => cmd_verify(site, list.as_deref(), *recorded_list, target, from),
+        } => cmd_verify(
+            site,
+            list.as_deref(),
+            *recorded_list,
+            target,
+            build_type,
+            from,
+        ),
         Cmd::Watch {
             site,
             target,
@@ -2158,8 +3252,16 @@ fn main() {
             out_dir,
         } => cmd_audit(site, target, findings.as_deref(), cve, *strict, out_dir),
         Cmd::Closure { command } => cmd_closure(command),
+        Cmd::Install {
+            site,
+            verify,
+            tools,
+        } => cmd_install(site, *verify, tools),
         Cmd::Completions { shell, out_dir } => cmd_completions(*shell, out_dir),
+        Cmd::AnchorHold { script: _ } => eb_pipeline::anchor::wait_forever(),
         Cmd::Man { out_dir } => cmd_man(out_dir),
+        Cmd::Exec { step } => Ok(cmd_exec(step)),
+        Cmd::RunBatch { spec, report } => eb_pipeline::batch::execute(spec, report),
     };
     let code = match r {
         Ok(c) => c,
@@ -2169,4 +3271,38 @@ fn main() {
         }
     };
     std::process::exit(code);
+}
+
+/// Leave `run` the environment the site file names: the variables of `keep`
+/// that the job set, and the values of `set`. Everything else goes, so no
+/// command the run starts depends on what the job happened to inherit.
+/// Runs before any thread starts, as `std::env::remove_var` requires.
+fn name_the_environment(
+    site: &str,
+    keep: &[String],
+    set: &std::collections::BTreeMap<String, String>,
+) {
+    let removed: Vec<std::ffi::OsString> = std::env::vars_os()
+        .map(|(k, _)| k)
+        .filter(|k| !k.to_str().is_some_and(|k| keep.iter().any(|n| n == k)))
+        .collect();
+    for k in &removed {
+        std::env::remove_var(k);
+    }
+    for (k, v) in set {
+        std::env::set_var(k, v);
+    }
+    log(
+        "INFO",
+        "run",
+        site,
+        &format!(
+            "environment named by the site file: {} kept, {} set, {} removed",
+            keep.iter()
+                .filter(|n| std::env::var_os(n).is_some())
+                .count(),
+            set.len(),
+            removed.len()
+        ),
+    );
 }

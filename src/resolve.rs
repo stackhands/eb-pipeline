@@ -48,9 +48,16 @@ fn pick(a: &Option<PhaseArgs>, role: Role) -> Option<String> {
     }
 }
 
-/// Launch arguments of a role: the target override, else the default.
+/// Launch arguments of a role: the target override, else the default. CPU
+/// prerequisites with neither build where the target's other lines build:
+/// a target that names no CPU role has its builds on CPU nodes already.
 pub fn role_args(site: &Site, target: &Target, role: Role) -> Option<String> {
-    pick(&target.phases, role).or_else(|| pick(&site.phase_defaults, role))
+    pick(&target.phases, role)
+        .or_else(|| pick(&site.phase_defaults, role))
+        .or_else(|| match role {
+            Role::Cpu => role_args(site, target, Role::Build),
+            _ => None,
+        })
 }
 
 /// Everything a phase needs to know about where it runs.
@@ -263,17 +270,12 @@ impl<'a> Scope<'a> {
         if self.site.filesystems.job_dir.is_none() {
             return Vec::new();
         }
-        let script = if self.site.resume_on().is_some() {
-            JOB_DIR_RESUME_SCRIPT
-        } else {
-            JOB_DIR_SCRIPT
-        };
-        vec![
-            self.site.modules.shell.clone(),
-            "-c".into(),
-            script.into(),
-            "eb-pipeline".into(),
-        ]
+        let mut v = vec![crate::util::self_exe(), "exec".into(), "job-dir".into()];
+        if self.site.resume_on().is_some() {
+            v.push("--resume".into());
+        }
+        v.push("--".into());
+        v
     }
 
     /// The target's route when it applies to `phase`.
@@ -483,8 +485,8 @@ impl<'a> Scope<'a> {
         if s.modules.unuse_path {
             put("EB_PIPELINE_UNUSE_PATH", "1".into());
         }
-        if let Some(f) = &s.modules.shell_init {
-            put("EB_PIPELINE_SHELL_INIT", f.clone());
+        if let Some(c) = &s.modules.lmod_cmd {
+            put("EB_PIPELINE_LMOD_CMD", c.clone());
         }
         if let Some(es) = s.eessi_on() {
             if es.site_install {
@@ -574,129 +576,35 @@ impl<'a> Scope<'a> {
         e
     }
 
-    /// Wrapper that loads modules before the wrapped command runs.
+    /// Wrapper that loads modules before the wrapped command runs:
+    /// `eb-pipeline exec modules --`, which loads them through Lmod's JSON
+    /// interface on the node and runs the command in what that leaves.
     pub fn module_wrap(&self) -> Vec<String> {
         let m = &self.site.modules;
-        if m.init.is_empty() && !m.unuse_path && m.shell_init.is_none() {
+        if m.init.is_empty() && !m.unuse_path {
             return Vec::new();
         }
-        vec![
-            m.shell.clone(),
-            "-c".into(),
-            MODULE_SCRIPT.into(),
-            "eb-pipeline".into(),
-        ]
+        module_wrapper()
     }
 }
 
-/// Fixed script of the module wrapper; module names arrive through the
-/// environment, never through interpolation. The site's init is sourced
-/// without `-e` or `-u`, as a login shell sources it: EESSI's Lmod init
-/// reads variables it never sets. `module` and the command run under `-e`.
-/// The names are split with pathname expansion off, so that `module load`
-/// gets each one as written, and back on for `module load` itself.
-/// `modules.eessi.bootstrap_modulepath` goes on MODULEPATH after the purge,
-/// so that a module the init names from there, such as a site EasyBuild, loads.
-pub const MODULE_SCRIPT: &str =
-    "if [ -n \"${EB_PIPELINE_SHELL_INIT:-}\" ]; then . \"$EB_PIPELINE_SHELL_INIT\"; fi
-set -e
-if [ -n \"${EB_PIPELINE_UNUSE_PATH:-}\" ]; then MODULEPATH=; export MODULEPATH; fi
-module purge
-if [ -n \"${EESSI_SITE_BOOTSTRAP_MODULEPATH:-}\" ]; then module use \"$EESSI_SITE_BOOTSTRAP_MODULEPATH\"; fi
-set -f
-for m in ${EB_PIPELINE_MODULES:-}; do set +f; module load \"$m\"; done
-set +f
-exec \"$@\"";
-
-/// Fixed script of the job directory wrapper. The job id and the user are
-/// known only inside the job, so `{job}` and `{user}` of
-/// EB_PIPELINE_JOB_DIR, then `{job_dir}` of EASYBUILD_BUILDPATH and
-/// EASYBUILD_TMPDIR, are replaced there, as text, by a function that a
-/// POSIX shell runs. The directory must be a real directory that the job's
-/// user owns and can write to: a symbolic link, or a directory of another
-/// user, is refused, since whoever made it decides where the build goes.
-/// `test -O` is outside POSIX; every shell of [`MODULE_SHELLS`] has it.
-macro_rules! job_dir_head {
-    () => {
-        "sub() {
-  r= t=$1
-  while :; do
-    case $t in
-      *\"$2\"*) r=$r${t%%\"$2\"*}$3; t=${t#*\"$2\"} ;;
-      *) break ;;
-    esac
-  done
-  printf '%s\\n' \"$r$t\"
-}
-if [ -z \"${SLURM_JOB_ID:-}\" ]; then
-  echo \"eb-pipeline: SLURM_JOB_ID is not set, so filesystems.job_dir names no directory\" >&2
-  exit 1
-fi
-d=$(sub \"$EB_PIPELINE_JOB_DIR\" '{job}' \"$SLURM_JOB_ID\")
-d=$(sub \"$d\" '{user}' \"${SLURM_JOB_USER:-$(id -un)}\")
-if [ -L \"$d\" ] || [ ! -d \"$d\" ] || [ ! -O \"$d\" ] || [ ! -w \"$d\" ]; then
-  w=
-  if [ -L \"$d\" ]; then w=': it is a symbolic link'; elif [ -d \"$d\" ] && [ ! -O \"$d\" ]; then w=': another user owns it'; fi
-  echo \"eb-pipeline: job $SLURM_JOB_ID has no directory $d that it can write to, which filesystems.job_dir names$w\" >&2
-  exit 1
-fi\n"
-    };
+/// `eb-pipeline exec modules --`; see [`crate::exec::modules`].
+pub fn module_wrapper() -> Vec<String> {
+    vec![
+        crate::util::self_exe(),
+        "exec".into(),
+        "modules".into(),
+        "--".into(),
+    ]
 }
 
-macro_rules! job_dir_tail {
-    () => {
-        "EB_PIPELINE_JOB_DIR=$d
-EASYBUILD_BUILDPATH=$(sub \"$EASYBUILD_BUILDPATH\" '{job_dir}' \"$d\")
-EASYBUILD_TMPDIR=$(sub \"$EASYBUILD_TMPDIR\" '{job_dir}' \"$d\")
-export EB_PIPELINE_JOB_DIR EASYBUILD_BUILDPATH EASYBUILD_TMPDIR
-exec \"$@\""
-    };
-}
-
-/// Shell wrapper that expands `filesystems.job_dir` placeholders (`{job}`,
-/// `{user}`) inside a Slurm job, verifies the directory is owned and writable
-/// without being a symlink, rewrites `EASYBUILD_BUILDPATH` and
-/// `EASYBUILD_TMPDIR`, and `exec`s the command.
-pub const JOB_DIR_SCRIPT: &str = concat!(job_dir_head!(), job_dir_tail!());
-
-/// [`JOB_DIR_SCRIPT`] plus a workspace for a requeued Slurm job.
-///
-/// When `SLURM_RESTART_COUNT` is not 0 and `EB_PIPELINE_WORKSPACE_REPO` is
-/// set, the job's directory becomes `<job_dir>/<repo>.r<count>`. A count of
-/// 0, or an empty one, keeps the directory [`JOB_DIR_SCRIPT`] would use.
-pub const JOB_DIR_RESUME_SCRIPT: &str = concat!(
-    job_dir_head!(),
-    "case ${SLURM_RESTART_COUNT:-0} in
-  \"\"|0) ;;
-  *)
-    if [ -n \"${EB_PIPELINE_WORKSPACE_REPO:-}\" ]; then
-      d=$d/$EB_PIPELINE_WORKSPACE_REPO.r$SLURM_RESTART_COUNT
-      if ! mkdir -p \"$d\"; then
-        echo \"eb-pipeline: job $SLURM_JOB_ID cannot create $d, which filesystems.job_dir names for a requeued job\" >&2
-        exit 1
-      fi
-      if [ -L \"$d\" ] || [ ! -O \"$d\" ] || [ ! -w \"$d\" ]; then
-        echo \"eb-pipeline: job $SLURM_JOB_ID has no directory $d that it can write to, which filesystems.job_dir names\" >&2
-        exit 1
-      fi
-    fi
-    ;;
-esac\n",
-    job_dir_tail!()
-);
-
-/// The first line of `log` in which [`JOB_DIR_SCRIPT`] says why it started no
-/// command, trimmed.
+/// The first line of `log` in which `eb-pipeline exec job-dir` says why it
+/// started no command, trimmed.
 pub fn job_dir_refusal(log: &str) -> Option<&str> {
     log.lines()
         .map(str::trim)
         .find(|l| l.contains("eb-pipeline: ") && l.contains("filesystems.job_dir names"))
 }
-
-/// Shells that `modules.shell` may name, by name or by path. The wrapper
-/// needs a POSIX shell, which splits an unquoted expansion at white space and
-/// takes `set -f`: zsh does neither, and csh, tcsh and fish cannot parse it.
-pub const MODULE_SHELLS: &[&str] = &["sh", "bash", "dash", "ash", "ksh", "ksh93", "mksh", "yash"];
 
 /// Group that applies to a package, if any. A version that does not parse
 /// gets the group (fail closed).
@@ -899,136 +807,5 @@ Foo = "2"
         assert!(!scope("cpu-a")
             .line_env("NCCL-2.30.4-GCCcore-15.2.0-CUDA-13.3.0.eb")
             .contains_key("EESSI_ACCELERATOR_INSTALL"));
-    }
-
-    #[test]
-    fn the_first_refusal_of_the_job_directory_wrapper_is_found_trimmed() {
-        let refusals: Vec<&str> = JOB_DIR_SCRIPT
-            .lines()
-            .filter(|l| l.contains(">&2"))
-            .collect();
-        assert_eq!(refusals.len(), 2, "{refusals:?}");
-        for l in refusals {
-            assert!(job_dir_refusal(l).is_some(), "{l}");
-        }
-        let log = "srun: error: node01: task 0: Exited with exit code 1\n  eb-pipeline: job 6 has no directory /local/alice.6 that it can write to, which filesystems.job_dir names \r\neb-pipeline: SLURM_JOB_ID is not set, so filesystems.job_dir names no directory\n";
-        assert_eq!(
-            job_dir_refusal(log),
-            Some("eb-pipeline: job 6 has no directory /local/alice.6 that it can write to, which filesystems.job_dir names")
-        );
-        assert_eq!(
-            job_dir_refusal("srun: error: node01: task 0: Exited with exit code 1\n"),
-            None
-        );
-    }
-
-    #[test]
-    fn a_requeued_job_uses_a_repository_qualified_workspace() {
-        let root = tempfile::tempdir().unwrap();
-        let parent = root.path().join("alice.9");
-        std::fs::create_dir(&parent).unwrap();
-        let run = |restart: &str| {
-            std::process::Command::new("sh")
-                .arg("-c")
-                .arg(JOB_DIR_RESUME_SCRIPT)
-                .arg("eb-pipeline")
-                .arg("sh")
-                .arg("-c")
-                .arg("printf %s \"$EASYBUILD_BUILDPATH\"")
-                .env("SLURM_JOB_ID", "9")
-                .env("SLURM_JOB_USER", "alice")
-                .env("SLURM_RESTART_COUNT", restart)
-                .env(
-                    "EB_PIPELINE_JOB_DIR",
-                    format!("{}/{{user}}.{{job}}", root.path().display()),
-                )
-                .env("EB_PIPELINE_WORKSPACE_REPO", "opt_easyconfigs")
-                .env("EASYBUILD_BUILDPATH", "{job_dir}/build")
-                .env("EASYBUILD_TMPDIR", "{job_dir}/tmp")
-                .output()
-                .unwrap()
-        };
-        let first = run("0");
-        assert_eq!(
-            first.status.code(),
-            Some(0),
-            "{}",
-            String::from_utf8_lossy(&first.stderr)
-        );
-        assert_eq!(
-            String::from_utf8_lossy(&first.stdout),
-            format!("{}/build", parent.display())
-        );
-        assert!(!parent.join("opt_easyconfigs.r0").exists());
-        let second = run("2");
-        assert_eq!(
-            second.status.code(),
-            Some(0),
-            "{}",
-            String::from_utf8_lossy(&second.stderr)
-        );
-        let qualified = parent.join("opt_easyconfigs.r2");
-        assert!(qualified.is_dir(), "{}", qualified.display());
-        assert_eq!(
-            String::from_utf8_lossy(&second.stdout),
-            format!("{}/build", qualified.display())
-        );
-    }
-
-    #[test]
-    fn the_job_directory_wrapper_refuses_a_symbolic_link_and_a_directory_of_another_user() {
-        let root = tempfile::tempdir().unwrap();
-        let real = root.path().join("real");
-        std::fs::create_dir(&real).unwrap();
-        std::os::unix::fs::symlink(&real, root.path().join("alice.9")).unwrap();
-        let run = |script: &str, job_dir: String| {
-            std::process::Command::new("sh")
-                .arg("-c")
-                .arg(script)
-                .arg("eb-pipeline")
-                .arg("sh")
-                .arg("-c")
-                .arg("printf started")
-                .env("SLURM_JOB_ID", "9")
-                .env("SLURM_JOB_USER", "alice")
-                .env_remove("SLURM_RESTART_COUNT")
-                .env("EB_PIPELINE_JOB_DIR", job_dir)
-                .env("EASYBUILD_BUILDPATH", "{job_dir}/build")
-                .env("EASYBUILD_TMPDIR", "{job_dir}/tmp")
-                .output()
-                .unwrap()
-        };
-        for script in [JOB_DIR_SCRIPT, JOB_DIR_RESUME_SCRIPT] {
-            let out = run(
-                script,
-                format!("{}/{{user}}.{{job}}", root.path().display()),
-            );
-            let err = String::from_utf8_lossy(&out.stderr);
-            assert_eq!(out.status.code(), Some(1), "{err}");
-            assert_eq!(String::from_utf8_lossy(&out.stdout), "");
-            assert_eq!(
-                job_dir_refusal(&err),
-                Some(
-                    format!(
-                        "eb-pipeline: job 9 has no directory {}/alice.9 that it can write to, which filesystems.job_dir names: it is a symbolic link",
-                        root.path().display()
-                    )
-                    .as_str()
-                )
-            );
-            let out = run(script, format!("{}/real", root.path().display()));
-            assert_eq!(String::from_utf8_lossy(&out.stdout), "started");
-            // SAFETY: `geteuid` reads the process credentials and cannot fail.
-            if unsafe { libc::geteuid() } != 0 {
-                // The root directory belongs to root.
-                let out = run(script, "/".to_string());
-                let err = String::from_utf8_lossy(&out.stderr);
-                assert_eq!(out.status.code(), Some(1), "{err}");
-                assert_eq!(
-                    job_dir_refusal(&err),
-                    Some("eb-pipeline: job 9 has no directory / that it can write to, which filesystems.job_dir names: another user owns it")
-                );
-            }
-        }
     }
 }

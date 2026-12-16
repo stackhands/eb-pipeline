@@ -39,7 +39,7 @@ A command logs each such value by its key and its variable, never by the value.
 =run= starts each command as a list of arguments, and writes its output to a log file of its own.
 A string of the site file that holds arguments, such as the launch arguments of a role or =[caches]= =command=, is split on spaces, with quoted text kept together, and no shell takes part, so =$= and backquotes in it stay as they are.
 The one shell that eb-pipeline starts is the module wrapper, which a =[modules]= init list puts before a command: a fixed script that loads the modules named in a variable, then runs the command from its own arguments.
-=[admission]= =quota_cmd= and =live_jobs_cmd= are shell commands, which eb-stack runs.
+=[admission]= names a GPFS file system and an account, and eb-stack runs =mmlsquota= and =squeue= itself, as programs with their arguments; no shell runs between them.
 
 *** The other tools stay programs of their own
 

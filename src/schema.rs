@@ -65,9 +65,6 @@ fn d_env_overrides() -> EnvOverrides {
 fn yes() -> bool {
     true
 }
-fn d_launch() -> String {
-    "srun".into()
-}
 fn d_template() -> String {
     "{project}-{build}-{phase}".into()
 }
@@ -86,11 +83,21 @@ fn d_max_wait() -> u64 {
 fn d_one() -> u32 {
     1
 }
+/// How `cpu-prerequisites` and `prelude` lines share scheduler allocations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PreludeBatching {
+    /// Group each independent dependency wave from `plan.json` into one allocation.
+    #[default]
+    Waves,
+    /// Run all waves of a prelude unit inside one allocation with wave barriers.
+    Unit,
+    /// Keep one scheduler allocation per line.
+    Line,
+}
+
 fn d_unsharded() -> i32 {
     3
-}
-fn d_shell() -> String {
-    "bash".into()
 }
 fn d_backend() -> String {
     "auto".into()
@@ -153,6 +160,8 @@ doc_struct! {
             "eb-staged-rebuild, called for lines that rebuild a live install."),
         eb_local: Option<ToolSpec> => ("table", "bin eb-local", false,
             "eb-local, called by `closure publish` and `closure verify`."),
+        eb_where: Option<ToolSpec> => ("table", "bin eb-where", false,
+            "eb-where, called when `[inventory]` is enabled to emit signed per-shard module inventories for `eb-stack where`."),
     }
 }
 
@@ -181,8 +190,9 @@ doc_struct! {
     Scheduler {
         kind: String => ("string", "", true,
             "`slurm` (phases launch through `launch`) or `local` (phases run directly, phase arguments ignored)."),
-        #[serde(default = "d_launch")]
-        launch: String => ("string", "srun", false, "Launch command for `slurm`."),
+        #[serde(default)]
+        launch: String => ("string", "none", false,
+            "Launch command for `slurm`, its program by absolute path; required with `slurm`. No program is looked up on PATH."),
         #[serde(default)]
         common_args: Vec<String> => ("array of string", "[]", false,
             "Arguments added to every launch line, before the per-phase arguments."),
@@ -192,6 +202,12 @@ doc_struct! {
         #[serde(default = "d_template")]
         job_name_template: String => ("string", "{project}-{build}-{phase}", false,
             "Job name. Placeholders: {project}, {build}, {phase}, {target}."),
+        sbatch: Option<String> => ("string", "none", false,
+            "Absolute path of Slurm's sbatch, which submits the admission anchor; required with `admission.anchor`."),
+        squeue: Option<String> => ("string", "none", false,
+            "Absolute path of Slurm's squeue, which tells whether the anchor runs and, with `admission.live_jobs_user`, which jobs run; required with either."),
+        scancel: Option<String> => ("string", "none", false,
+            "Absolute path of Slurm's scancel, which cancels the anchor when the run ends; required with `admission.anchor`."),
     }
 }
 
@@ -205,7 +221,7 @@ doc_struct! {
         short: Option<String> => ("string", "none", false,
             "Launch arguments of short phases: admission, source prefetch, log handling."),
         cpu: Option<String> => ("string", "none", false,
-            "Launch arguments of CPU-only prerequisite builds; the target's `route` wraps these."),
+            "Launch arguments of CPU-only prerequisite builds; the target's `route` wraps these. Without them, the build role's."),
         cache: Option<String> => ("string", "none", false,
             "Launch arguments of the module cache phase when a cache entry sets none."),
     }
@@ -299,9 +315,9 @@ doc_struct! {
         site_prefix: Option<String> => ("string", "none", false,
             "Install prefix of the target; EASYBUILD_INSTALLPATH and EESSI_SITE_SOFTWARE_PREFIX. Falls back to `filesystems.install_root`. With `modules.eessi.site_install`, EESSI-extend replaces EASYBUILD_INSTALLPATH when it loads; `explain` shows its path as `install_note`."),
         software_root: Option<String> => ("string", "<install prefix>/software", false,
-            "Live software root of the target; passed to eb-staged-rebuild `--software`. Required for staged rebuilds with `modules.eessi.site_install`: the `software` directory under the EESSI-extend install path."),
+            "Live software root of the target; passed to eb-staged-rebuild `--software`. With `modules.eessi.site_install` a staged rebuild takes the software tree EasyBuild installs into on the build node instead, under the path EESSI-extend sets."),
         modules_root: Option<String> => ("string", "<install prefix>/modules", false,
-            "Live modules root of the target; passed to eb-staged-rebuild `--modules` and searched for installed modules at `<modules_root>/all/<Name>/<version>[.lua]`. Required for staged rebuilds with `modules.eessi.site_install`: the `modules` directory under the EESSI-extend install path."),
+            "Live modules root of the target; passed to eb-staged-rebuild `--modules` and searched for installed modules at `<modules_root>/all/<Name>/<version>[.lua]`. With `modules.eessi.site_install` a staged rebuild takes the module tree EasyBuild installs into on the build node instead, under the path EESSI-extend sets."),
         staged: Option<bool> => ("boolean", "rebuild.staged", false,
             "Overrides `rebuild.staged` for this target."),
         ledger_config: Option<String> => ("string", "rebuild.ledger_config", false,
@@ -337,7 +353,7 @@ doc_struct! {
         build_path: String => ("string", "", true,
             "EASYBUILD_BUILDPATH. `{target}` expands to the target name, which gives each target a build directory of its own, and `{job_dir}` stands for `job_dir`, which gives each job one; no other placeholder is allowed."),
         job_dir: Option<String> => ("string", "none", false,
-            "A directory that each Slurm job has to itself on its node, such as the node-local mount a prolog makes: `{job}` is the job id, which it must hold, and `{user}` the job's user. Each command resolves `{job_dir}` in `build_path` and `tmp` inside its job, from SLURM_JOB_ID and SLURM_JOB_USER, else `id -un`, and exits 1 before it starts when the job has no such directory that its user owns and can write to, or when the name is a symbolic link. Needs `scheduler.kind = \"slurm\"`."),
+            "A directory that each Slurm job has to itself on its node, such as the node-local mount a prolog makes: `{job}` is the job id, which it must hold, and `{user}` the job's user. Each command resolves `{job_dir}` in `build_path` and `tmp` inside its job, from SLURM_JOB_ID and SLURM_JOB_USER (no user database is read), and exits 1 before it starts when the job has no such directory that its user owns and can write to, or when the name is a symbolic link. Needs `scheduler.kind = \"slurm\"`."),
         #[serde(default)]
         source_paths: Vec<String> => ("array of string", "[]", false,
             "EASYBUILD_SOURCEPATH and EASYBUILD_SOURCEPATH_DATA entries, joined with `:`. EasyBuild looks for a source in every entry and downloads a missing one into the first; `{target}` expands to the target name, so `{target}` in the first entry gives each target a download directory of its own. A data file uses that same directory. No other placeholder is allowed."),
@@ -363,6 +379,9 @@ doc_struct! {
     ListPolicy {
         allowed_options: Option<Vec<String>> => ("array of string", "none", false,
             "The options a build list line, or the `options` of an easystack entry, may carry, each with its leading dashes: `[\"--rebuild\", \"-f\", \"--force\"]`. A word matches as `NAME` or `NAME=VALUE` with exactly a listed `NAME`; an abbreviation that EasyBuild would complete is a different name. A line with any other option, with `--`, or with a second word that is not an option, is refused with exit 78 before any command starts, so a value is written `NAME=VALUE`. An empty array allows no option. The options that the pipeline adds, a `targets.select` option that `strip` removes, and `sources.extra_args` are not checked. Absent, every word of a line reaches `eb`."),
+        #[serde(default)]
+        refuse_written: Vec<String> => ("array of string", "[]", false,
+            "Options a line may not carry as it is written in the build list, though `allowed_options` lists them for what the pipeline adds: with `[\"-f\", \"--force\"]` a forced build comes only from `run --force`, which adds `-f` to the lines it names for one run, never from a flag left in the list. `plan` and `run` refuse a line written with one with exit 78 before any command starts. Names match as in `allowed_options`."),
         easyconfig_trees: Option<Vec<String>> => ("array of string", "none", false,
             "When set, the easyconfig of a line is a file name without a directory, which EasyBuild finds on its robot path, or an absolute path without `..` under one of these absolute directories, compared as text. Any other is refused with exit 78 before any command starts. An empty array allows file names only. Absent, any path is accepted."),
         #[serde(default)]
@@ -378,11 +397,24 @@ doc_struct! {
         enabled: bool => ("boolean", "true", false, "Set false to skip the phase."),
         #[serde(default)]
         required: bool => ("boolean", "false", false,
-            "When true, a missing `quota_cmd` or `reservations` refuses the run with exit 78. When false, the phase is skipped as not configured."),
+            "When true, a missing quota source (`quota_gpfs` or `quota_json`) or `reservations` refuses the run with exit 78. When false, the phase is skipped as not configured."),
+        quota_gpfs: Option<String> => ("string", "none", false,
+            "GPFS file system whose user inode quota `stack admit` reads with `mmlsquota -u USER -Y FS`, without a shell: `stack admit --quota-gpfs`. Needs `quota_user`, and eb-stack 0.16.0 or later."),
+        quota_user: Option<String> => ("string", "none", false,
+            "The account whose quota is read: `stack admit --quota-user`."),
+        mmlsquota: Option<String> => ("string", "none", false,
+            "Absolute path of GPFS's mmlsquota: `stack admit --mmlsquota`. Required with `quota_gpfs`."),
+        quota_json: Option<String> => ("string", "none", false,
+            "A file that holds the quota as JSON, which something else keeps current: `stack admit --quota-json`. Not with `quota_gpfs`."),
+        live_jobs_user: Option<String> => ("string", "none", false,
+            "The account whose running jobs count: inside its lock `stack admit` runs `scheduler.squeue --all -h -t RUNNING -u USER -o %i:%j`, without a shell: `stack admit --live-jobs-user`. Without it every other job's reservation counts, including those of jobs that ended without removing theirs; `check` warns. Needs eb-stack 0.16.0 or later."),
+        #[serde(default)]
+        live_jobs_skip: Vec<String> => ("array of string", "[]", false,
+            "Job name prefixes whose jobs do not count as live, such as the phase jobs of a run whose anchor job holds their reservation: `stack admit --live-jobs-skip`, once each."),
         quota_cmd: Option<String> => ("string", "none", false,
-            "Shell command printing the quota JSON, passed to `stack admit --quota-cmd`."),
+            "Removed in 0.11.0: a shell command line, which eb-pipeline no longer has run. `check` refuses it; set `quota_gpfs` and `quota_user`, or `quota_json`."),
         live_jobs_cmd: Option<String> => ("string", "none", false,
-            "Shell command printing live job ids, passed to `stack admit --live-jobs-cmd`. Without it every other job's reservation counts, including those of jobs that ended without removing theirs; `check` warns."),
+            "Removed in 0.11.0: a shell command line, which eb-pipeline no longer has run. `check` refuses it; set `live_jobs_user` and `live_jobs_skip`."),
         lock: Option<String> => ("string", "none", false, "Lock file shared by all admission controllers; `run` also takes it to remove the job's reservation."),
         #[serde(default = "d_lock_kind")]
         lock_kind: String => ("string", "flock", false, "`flock` or `posix`; must match the other lock holders."),
@@ -408,6 +440,12 @@ doc_struct! {
             "Seconds before the second attempt; doubles on each further attempt."),
         #[serde(default = "d_max_wait")]
         max_wait_seconds: u64 => ("integer", "600", false, "Upper bound of the wait between attempts."),
+        #[serde(default)]
+        anchor: Vec<String> => ("array of string", "[]", false,
+            "`sbatch` arguments of a job that `run` holds for the whole run, so that the run's reservations carry a job id that lives as long as the run: before any phase, `run` submits it (its batch script is `#!EB-PIPELINE anchor-hold`, no shell), waits until it runs, puts its id in `job_id_env`, and cancels it when the run ends. A dry run submits none."),
+        #[serde(default = "d_anchor_wait")]
+        anchor_wait_seconds: u64 => ("integer", "3600", false,
+            "How long `run` waits for the anchor job to start before it refuses with 78."),
     }
 }
 
@@ -443,6 +481,34 @@ doc_struct! {
         #[serde(default)]
         build_robot_paths_from_env: Vec<String> => ("array of string", "[]", false,
             "Unique environment variables whose colon-separated values are EasyBuild's robot paths on the build host, in EasyBuild's order: `stack shard --build-robot-path`, once each, with `easyconfigs_repo`."),
+        easyconfigs_url: Option<String> => ("string", "none", false,
+            "Where `easyconfigs_repo` comes from: before `stack shard` runs, the shard phase clones it from here when it is missing (blobless, `easyconfigs_branch` only) and fetches each commit a `--from-commit` line pins that it lacks, under a lock on `<easyconfigs_repo>.lock`. A pin that is not a full 40-digit commit stops the phase with 78. Needs `easyconfigs_repo`."),
+        #[serde(default)]
+        easyconfigs_fallback_urls: Vec<String> => ("array of string", "[]", false,
+            "Where to fetch a pinned commit that `easyconfigs_url` does not have, in order."),
+        #[serde(default = "d_easyconfigs_branch")]
+        easyconfigs_branch: String => ("string", "develop", false,
+            "The branch a new clone of `easyconfigs_url` takes."),
+        git: Option<String> => ("string", "none", false,
+            "Absolute path of the git program the shard phase clones and fetches `easyconfigs_repo` with; required with `easyconfigs_url`. It runs without the host's system and global git configuration."),
+        #[serde(default)]
+        planning_module_dirs: Vec<String> => ("array of string", "[]", false,
+            "Installed module trees read in the shard phase's own environment, with its modules loaded: `${NAME}` is the variable's value there. A tree whose variable is unset or empty, or that is not a directory, is left out; an entry that ends in `/modules` stands for its `all` tree."),
+        #[serde(default)]
+        planning_modulepath_match: Vec<String> => ("array of string", "[]", false,
+            "Patterns, as fnmatch(3) reads them (`*` matches `/` too), for the `MODULEPATH` entries of the shard phase's environment that are installed module trees, as `planning_module_dirs` are."),
+        #[serde(default)]
+        planning_robot_paths: bool => ("boolean", "false", false,
+            "Read EasyBuild's robot paths with `eb --show-config` in the shard phase's environment: appended to `easyconfigs` last first (the last tree wins in `stack shard`, the first in EasyBuild), and with `easyconfigs_repo` given to `--build-robot-path` in EasyBuild's order."),
+        #[serde(default)]
+        prelude_batching: PreludeBatching => ("string", "waves", false,
+            "How `cpu-prerequisites` and `prelude` lines share scheduler allocations: `waves` (default) groups each independent dependency wave from `plan.json` into one allocation (or all lines of the unit into one allocation when `plan.json` omits `waves`); `unit` runs all waves of a prelude unit inside one allocation with wave barriers between waves; `line` keeps one allocation per line."),
+        #[serde(default)]
+        prelude_max_batch: u32 => ("integer", "0", false,
+            "Maximum lines per grouped `cpu-prerequisites` or `prelude` allocation; `0` places no cap beyond the wave or unit boundary."),
+        #[serde(default = "d_one")]
+        prelude_concurrency: u32 => ("integer", "1", false,
+            "Independent lines from the same dependency wave to build concurrently inside one grouped `cpu-prerequisites` or `prelude` allocation. Values above `1` divide `EASYBUILD_PARALLEL` across concurrent builds and isolate `EASYBUILD_BUILDPATH` per line; clamped to `1` when `plan.json` omits `waves`."),
     }
 }
 
@@ -525,22 +591,42 @@ doc_struct! {
 }
 
 doc_struct! {
+    /// Settings a site adds to a module it does not build, one
+    /// `[[modules.env]]` entry. The module cache projection writes them into
+    /// the projected modulefile as `setenv` lines.
+    ModuleEnv {
+        module: String => ("string", "", true,
+            "Module name glob, `Name/version` with `*` and `?`, matched against each module of the cache projection, such as `OpenMPI/*`."),
+        provider: Option<String> => ("string", "none", false,
+            "Projection provider key (`providers[].key` in the cache configuration) whose modules may match; without it, every provider."),
+        reason: String => ("string", "", true,
+            "Why the site adds the settings, one line, such as a ticket; written into the module as a comment."),
+        set: BTreeMap<String, String> => ("table", "", true,
+            "Variables the module sets, appended to its projected modulefile as `setenv` lines, so Lmod sets them on load and unsets them on unload, as for any line of the module."),
+    }
+}
+
+doc_struct! {
     /// Environment modules.
     Modules {
         #[serde(default)]
         init: Vec<String> => ("array of string", "[]", false,
             "Modules loaded, in order, after `module purge` in every EasyBuild phase and around `stack shard`, one name per entry, without white space. May be empty."),
         #[serde(default)]
-        unuse_path: bool => ("boolean", "false", false, "Clears MODULEPATH after `shell_init` and before loading `init`, so the first `init` module needs an absolute path."),
-        #[serde(default = "d_shell")]
-        shell: String => ("string", "bash", false,
-            "POSIX shell that runs the module wrapper, by name or by path: `sh`, `bash`, `dash`, `ash`, `ksh`, `ksh93`, `mksh` or `yash`."),
+        unuse_path: bool => ("boolean", "false", false, "Clears MODULEPATH before the purge and before loading `init`, so the first `init` module needs an absolute path."),
+        lmod_cmd: Option<String> => ("string", "none", false,
+            "Lmod command, its `libexec/lmod`, that loads `init` on the node that runs a step, through Lmod's JSON interface (`lmod json load ...`); without it, the step's LMOD_CMD. Lmod 8.4 or later."),
+        shell: Option<String> => ("string", "none", false,
+            "Removed in 0.11.0 and refused: eb-pipeline runs no shell around a step; modules load through `lmod_cmd`."),
         shell_init: Option<String> => ("string", "none", false,
-            "File sourced before `module` is called, for shells that do not define it. It is sourced without `set -e` or `set -u`; a `module` call that fails still stops the step."),
+            "Removed in 0.11.0 and refused: nothing sources a file before a step. Set `lmod_cmd` for a job without LMOD_CMD, and `build_wrappers` for a command that wraps one line's build."),
         eessi: Option<Eessi> => ("table", "none", false, "EESSI site layer."),
         #[serde(default)]
         package_env: BTreeMap<String, BTreeMap<String, String>> => ("table of tables", "{}", false,
             "Environment per package name, `[modules.package_env.<Name>]`, exported for lines of that package."),
+        #[serde(default)]
+        env: Vec<ModuleEnv> => ("array of tables", "[]", false,
+            "Settings for modules the site does not build, `[[modules.env]]`: passed to the cache finaliser as `projection.module_env` of its bound configuration (EB_PIPELINE_CACHE_MODULE_ENV), for the projection to write into the modules each entry matches."),
     }
 }
 
@@ -550,10 +636,12 @@ impl Default for Modules {
         Modules {
             init: Vec::new(),
             unuse_path: false,
-            shell: d_shell(),
+            lmod_cmd: None,
+            shell: None,
             shell_init: None,
             eessi: None,
             package_env: BTreeMap::new(),
+            env: Vec::new(),
         }
     }
 }
@@ -563,8 +651,13 @@ doc_struct! {
     CacheTarget {
         target: String => ("string", "", true, "Name of a `[[targets]]` entry."),
         config: String => ("string", "", true, "Cache configuration file; EB_PIPELINE_CACHE_CONFIG."),
+        config_sha256: Option<String> => ("string", "none", false,
+            "SHA-256 of `config`, 64 lowercase hex digits; required with `[caches] finalize`, which hands the finaliser a private copy with this digest."),
         alloc: Option<String> => ("string", "phase_defaults.cache", false, "Launch arguments of the cache phase."),
         init_module: Option<String> => ("string", "none", false, "EB_PIPELINE_CACHE_INIT_MODULE."),
+        #[serde(default)]
+        keep_env: Vec<String> => ("array of string", "[]", false,
+            "Variables that loading the init module must leave as they were, with `[caches] finalize`; a change refuses the phase."),
     }
 }
 
@@ -587,10 +680,18 @@ doc_struct! {
         #[serde(default = "yes")]
         enabled: bool => ("boolean", "true", false, "Set false to skip the phase."),
         command: Option<String> => ("string", "none", false,
-            "Cache writer, run once per run for the selected target with EB_PIPELINE_CACHE_* in the environment. Without it the phase is not configured."),
+            "Cache writer, run once per run for the selected target with EB_PIPELINE_CACHE_* in the environment. Without it or `finalize` the phase is not configured."),
+        #[serde(default)]
+        finalize: Vec<String> => ("array of string", "[]", false,
+            "Cache finaliser argv, in place of `command`, run through `exec cache-finalize`: module purge, the init module, `modules`, then the pinned configuration's private copy. `${NAME}` in a word expands from the environment after the loads; the program is an absolute path or starts with `${`."),
         bindings: Option<String> => ("string", "none", false, "EB_PIPELINE_CACHE_BINDINGS."),
+        bindings_sha256: Option<String> => ("string", "none", false,
+            "SHA-256 of `bindings`; required with `finalize` when `bindings` is set."),
         init_module: Option<String> => ("string", "none", false,
             "Default EB_PIPELINE_CACHE_INIT_MODULE for entries that set none."),
+        #[serde(default)]
+        modules: Vec<String> => ("array of string", "[]", false,
+            "Modules `finalize` loads after the init module, in order."),
         #[serde(default)]
         targets: Vec<CacheTarget> => ("array of table", "[]", false, "`[[caches.targets]]` entries."),
     }
@@ -634,7 +735,7 @@ doc_struct! {
         #[serde(default = "d_backend")]
         backend: String => ("string", "auto", false, "`auto`, `bwrap`, `userns` or `installpath`."),
         grace_hours: Option<u32> => ("integer", "tool default", false, "`--grace-hours`."),
-        prepare: Option<String> => ("string", "none", false, "Executable passed as `--prepare`."),
+        prepare: Option<String> => ("string", "none", false, "Executable passed as `--prepare`. Without it and with `[licences.gids]`, eb-pipeline is the preparation program (`exec staged-prepare`): a licensed line's staged tree and module file get its group and lose others' access before the swap."),
         ledger_config: Option<String> => ("string", "none", false,
             "JSON file passed as `--ledger-config`. A target can override this with `ledger_config`."),
     }
@@ -669,10 +770,56 @@ doc_struct! {
         exempt: Vec<String> => ("array of string", "[]", false,
             "Required names that deliberately have no group."),
         #[serde(default)]
+        evidence: BTreeMap<String, String> => ("table of string", "{}", false,
+            "Package name to a string its own licence check compiles into its binaries, such as the revoked-keys path. `check --installed` calls a version at or above `below_version` exempt only when a file under its `bin/` holds it."),
+        #[serde(default)]
+        audit_roots: Vec<String> => ("array of string", "[]", false,
+            "Absolute software trees `check --installed` reads when it names none; `*` in a component matches any name that does not start with `.`. Each tree's sibling `logs` directory is read too."),
+        #[serde(default)]
         env: BTreeMap<String, BTreeMap<String, String>> => ("table of tables", "{}", false,
             "Environment per package name, `[licences.env.<Name>]`."),
+        #[serde(default)]
+        gids: BTreeMap<String, u32> => ("table of integer", "{}", false,
+            "Unix group name to its numeric id, for every group of `groups`. With it and no `apply`, eb-pipeline applies the licence permissions itself after the build of every licensed line (`exec licence-apply`); no group database of the node is read."),
         apply: Option<String> => ("string", "none", false,
             "Command run after the build of every line whose package is in `groups` or `[licences.required]`, whatever the line's result, with EB_PIPELINE_LICENCE_GROUP (absent when the package has no group at that version), EB_PIPELINE_LINE_STATUS, EB_PIPELINE_LINE_EXIT, EB_PIPELINE_EASYCONFIG and EB_PIPELINE_LINE_OPTIONS. It applies the site's permissions to what the line installed. A non-zero status fails the line."),
+    }
+}
+
+fn d_pin_timeout() -> u64 {
+    120
+}
+
+doc_struct! {
+    /// Where `run` keeps the easyblocks that `--include-easyblocks-from-commit` lines pin.
+    EasyblocksPins {
+        cache: String => ("string", "", true,
+            "Absolute directory that holds one blobless bare repository per `url` and the files each pinned commit adds or changes, under `files/<commit>/`."),
+        url: String => ("string", "", true,
+            "The easybuild-easyblocks repository the commits are fetched from: `https://`, `ssh://` or `file://`."),
+        git: String => ("string", "", true,
+            "Absolute path of the git program; it runs without the host's system and global git configuration."),
+        #[serde(default = "d_pin_timeout")]
+        timeout_seconds: u64 => ("integer", "120", false,
+            "The longest one git command may take."),
+    }
+}
+
+doc_struct! {
+    /// A source tarball built from the recipe repository's own tracked files.
+    BuiltSource {
+        tree: String => ("string", "", true,
+            "Directory of `filesystems.configs_repo`, relative to it, whose files at `HEAD` the tarball holds."),
+        tarball: String => ("string", "", true,
+            "The committed tarball, relative to `filesystems.configs_repo`."),
+        top: String => ("string", "", true,
+            "Name of the one directory the tarball holds the files under."),
+        mtime: u64 => ("integer", "", true,
+            "Modification time of every member, in seconds since 1970."),
+        recipes: String => ("string", "", true,
+            "Directory, relative to `filesystems.configs_repo`, whose `.eb` files that name the tarball declare its SHA-256; one of them has to name it."),
+        git: String => ("string", "", true,
+            "Absolute path of the git program `git archive` runs from; it runs without the host's system and global git configuration."),
     }
 }
 
@@ -714,14 +861,132 @@ fn d_when() -> String {
 }
 
 doc_struct! {
+    /// What `run` does with variables of its own environment before it
+    /// starts anything.
+    EnvironmentPolicy {
+        #[serde(default)]
+        refuse: Vec<String> => ("array of string", "[]", false,
+            "Variables that stop `run` with 78 when they are set and not empty: each loads code into the programs a run starts, such as `LD_PRELOAD` or `PYTHONSTARTUP`, which the build account's environment does not set."),
+        #[serde(default)]
+        drop: Vec<String> => ("array of string", "[]", false,
+            "Variables `run` removes from its own environment, and so from every command it starts, with a WARN for each that was set, such as `PYTHONPATH` or `EASYBUILD_HOOKS`."),
+        #[serde(default)]
+        keep: Vec<String> => ("array of string", "[]", false,
+            "Variables `run` takes from the environment of the job, such as `HOME` or `USER`. With `keep` or `set` given, `run` removes every other variable of its own environment before it starts anything, so the commands it starts see what the site file names and nothing the job happened to inherit."),
+        #[serde(default)]
+        set: BTreeMap<String, String> => ("table", "{}", false,
+            "Variables `run` sets in its own environment, by name and value, such as `MODULEPATH` or `PATH`: the environment a login shell would have given, written down. A name here is not also in `keep`, `refuse` or `drop`."),
+    }
+}
+
+doc_struct! {
+    /// What `--build-type NAME` changes over the whole site file, from
+    /// `[build_types.NAME]`.
+    SiteBuildType {
+        #[serde(default)]
+        install_root: Option<String> => ("string", "none", false,
+            "Sets `filesystems.install_root`, and in every target the `site_prefix`, `software_root`, `modules_root` and `fetch_profile.software_prefix` it sets, to this path: one root for every install of the build type."),
+        #[serde(default)]
+        set: BTreeMap<String, toml::Value> => ("table", "{}", false,
+            "Values set over the file by dotted key, after `install_root`: `\"caches.enabled\" = false`. A key reaches tables only, never into `targets`; `site.env_overrides` and `build_types` are not set here."),
+        #[serde(default)]
+        refuse_text: Vec<String> => ("array of string", "[]", false,
+            "Text no value of the result may hold, such as the name of the production tree: a value left behind is a usage error that names its key."),
+        #[serde(default)]
+        refuse_options: Vec<String> => ("array of string", "[]", false,
+            "Patterns, `fnmatch(3)`, of option names a list line may not carry in this build type, such as `--installp*`: matched against each `--word` of a line, before any `=`."),
+        #[serde(default)]
+        refuse_easyconfigs: Vec<String> => ("array of string", "[]", false,
+            "Patterns, `fnmatch(3)`, of easyconfig file names this build type does not build, matched against the file name of each line."),
+    }
+}
+
+impl Admission {
+    /// Whether the table names where `stack admit` reads the quota.
+    pub fn observes_quota(&self) -> bool {
+        self.quota_gpfs.is_some() || self.quota_json.is_some()
+    }
+}
+
+doc_struct! {
+    /// The release binaries `install` puts in place and `install --verify`
+    /// checks.
+    Install {
+        root: String => ("string", "", true,
+            "Absolute directory each tool goes under, as `<root>/<name>/<version>/<name>`."),
+        proxy: Option<String> => ("string", "none", false,
+            "HTTP proxy URL each download goes through, such as `http://proxy:3128`; without it none is used, whatever the environment says."),
+        asset_dir: Option<String> => ("string", "none", false,
+            "Directory that holds the assets, each under the last part of its URL, read in place of downloading them: for a host without network access."),
+        #[serde(default = "d_install_timeout")]
+        timeout_seconds: u64 => ("integer", "600", false,
+            "Longest one download may take."),
+        #[serde(default)]
+        tools: Vec<InstallTool> => ("array of table", "[]", false,
+            "The pinned tools, `[[install.tools]]`."),
+    }
+}
+
+doc_struct! {
+    /// One pinned release binary.
+    InstallTool {
+        name: String => ("string", "", true,
+            "The tool's name: its directory, and the file name of the program."),
+        version: String => ("string", "", true,
+            "Its version: a directory under the name, and text `<program> --version` must print."),
+        url: String => ("string", "", true,
+            "The `https://` URL of the release asset."),
+        sha256: String => ("string", "", true,
+            "SHA-256 of the asset, in lowercase hex, pinned here and never fetched beside it."),
+        member: Option<String> => ("string", "none", false,
+            "Path of the program inside a `.tar.xz` asset, read without extracting anything else; absent when the asset is the program."),
+        program_sha256: Option<String> => ("string", "none", false,
+            "SHA-256 of the program taken out of the archive; required with `member`, and only then."),
+    }
+}
+
+fn d_install_timeout() -> u64 {
+    600
+}
+
+fn d_anchor_wait() -> u64 {
+    3600
+}
+
+fn d_easyconfigs_branch() -> String {
+    "develop".into()
+}
+
+/// A `watch.abi_drift.probe` value: a program and its arguments. A string,
+/// a shell command line before 0.11.0, is read only to be refused.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ProbeCommand {
+    /// The program and its arguments, run with no shell.
+    Argv(Vec<String>),
+    /// A shell command line; refused.
+    Text(String),
+}
+
+impl ProbeCommand {
+    /// The program and its arguments; empty for a refused string.
+    pub fn argv(&self) -> &[String] {
+        match self {
+            ProbeCommand::Argv(v) => v,
+            ProbeCommand::Text(_) => &[],
+        }
+    }
+}
+
+doc_struct! {
     /// Host ABI fingerprint checks that trigger selective watch rebuilds.
     AbiDrift {
         #[serde(default)]
         enabled: bool => ("boolean", "false", false,
             "Set true to compare a host ABI fingerprint during `watch`; false leaves `watch` byte-identical to earlier behavior."),
         #[serde(default)]
-        probe: BTreeMap<String, String> => ("table of string", "{}", false,
-            "One shell command per fingerprint field; `watch` runs each in the target environment and stores the field's trimmed standard output."),
+        probe: BTreeMap<String, ProbeCommand> => ("table of array of string", "{}", false,
+            "One command per fingerprint field, as a program and its arguments: `glibc = [\"ldd\", \"--version\"]`; `watch` runs each in the target environment, with no shell, and stores the field's trimmed standard output."),
         #[serde(default)]
         providers: BTreeMap<String, Vec<String>> => ("table of array of string", "{}", false,
             "One list of provider easyconfig file names per field; when a field changes, `watch` gives these names to `eb-stack rebuild-set --changed`."),
@@ -838,6 +1103,25 @@ doc_struct! {
 }
 
 doc_struct! {
+    /// Emit a signed per-shard module inventory after a clean build for `eb-stack where`.
+    Inventory {
+        #[serde(default)]
+        enabled: bool => ("boolean", "false", false,
+            "Set true to run `eb-where emit` after a clean build so login nodes can answer `eb-stack where`."),
+        out_dir: Option<String> => ("string", "none", false,
+            "Shared world-readable `noarch` directory where `<out_dir>/shards/<target>/<shard>.json` is written. Required when enabled."),
+        modules_dir: Option<String> => ("string", "none", false,
+            "Lmod `modules/all` directory to scan; defaults to `<filesystems.install_root>/modules/all`."),
+        key: Option<String> => ("string", "none", false,
+            "Optional Ed25519 private signing key (PKCS#8 PEM or 64-hex seed). Must not reside inside `out_dir`."),
+        scope: Option<String> => ("string", "none", false,
+            "Optional scope override (`arch` or `noarch`; defaults to `noarch` when target is `noarch` else `arch`)."),
+        shard: Option<String> => ("string", "none", false,
+            "Shard identifier written under `<out_dir>/shards/<target>/<shard>.json`; defaults to the run's build id or `full`."),
+    }
+}
+
+doc_struct! {
     /// A site file.
     Site {
         schema_version: u32 => ("integer", "", true, "Schema version; 1."),
@@ -865,11 +1149,28 @@ doc_struct! {
         logs: Option<Logs> => ("table", "none", false, "Log handling."),
         rebuild: Option<Rebuild> => ("table", "none", false, "Staged rebuild."),
         licences: Option<Licences> => ("table", "none", false, "Licence enforcement."),
+        easyblocks_pins: Option<EasyblocksPins> => ("table", "none", false,
+            "Where `run` materializes `--include-easyblocks-from-commit` pins; without it such a line goes to EasyBuild as it stands."),
+        environment: Option<EnvironmentPolicy> => ("table", "none", false,
+            "Variables of eb-pipeline's own environment that `run` refuses or drops before it starts anything; none without the table."),
         notify: Option<Notify> => ("table", "none", false, "Webhook POST of each run's summary; none without the table."),
         sbom: Option<Sbom> => ("table", "none", false,
             "After a clean build, `eb-stack stack sbom --lock` writes `sbom.cdx.json` beside `summary.json`."),
         watch: Option<Watch> => ("table", "none", false, "Records what each install was built against in EESSI, for `watch`; none without the table."),
         closure: Option<Closure> => ("table", "none", false, "Signed relocatable closure publication and verification, for `closure publish` and `closure verify`; none without the table."),
+        #[serde(default)]
+        build_wrappers: BTreeMap<String, Vec<String>> => ("table of arrays", "{}", false,
+            "A command that runs one line's build in place of `eb`, by easyconfig file name: `\"X.eb\" = [\"bash\", \"wrap.sh\"]` builds X.eb as `bash wrap.sh eb X.eb ...`. Only the build: source fetches and probes run `eb` itself. Refused for a staged rebuild, which runs `eb` through eb-staged-rebuild."),
+        #[serde(default)]
+        install: Option<Install> => ("table", "none", false,
+            "The release binaries `install` puts in place, each pinned by its SHA-256; none without the table."),
+        #[serde(default)]
+        built_sources: Vec<BuiltSource> => ("array of table", "[]", false,
+            "Source tarballs the recipe repository builds from its own tracked files, which `check --built-sources` rebuilds from `HEAD` and compares."),
+        #[serde(default)]
+        build_types: BTreeMap<String, SiteBuildType> => ("table of tables", "{}", false,
+            "Values a build type changes over the whole file, `[build_types.NAME]`, applied when a command reads the file with `--build-type NAME`."),
+        inventory: Option<Inventory> => ("table", "none", false, "Signed per-shard module inventory emission after a clean build, for `eb-stack where`; none without the table."),
     }
 }
 
@@ -899,6 +1200,7 @@ pub const SECTIONS: &[(&str, &[FieldDoc])] = &[
     ("sources.foreign[]", ForeignInput::FIELDS),
     ("modules", Modules::FIELDS),
     ("modules.eessi", Eessi::FIELDS),
+    ("modules.env[]", ModuleEnv::FIELDS),
     ("caches", Caches::FIELDS),
     ("caches.targets[]", CacheTarget::FIELDS),
     ("checks", Checks::FIELDS),
@@ -906,12 +1208,19 @@ pub const SECTIONS: &[(&str, &[FieldDoc])] = &[
     ("logs.rotate", Rotate::FIELDS),
     ("rebuild", Rebuild::FIELDS),
     ("licences", Licences::FIELDS),
+    ("easyblocks_pins", EasyblocksPins::FIELDS),
     ("licences.required", LicenceRequired::FIELDS),
+    ("environment", EnvironmentPolicy::FIELDS),
     ("notify", Notify::FIELDS),
     ("sbom", Sbom::FIELDS),
     ("watch", Watch::FIELDS),
     ("watch.abi_drift", AbiDrift::FIELDS),
     ("closure", Closure::FIELDS),
+    ("install", Install::FIELDS),
+    ("install.tools[]", InstallTool::FIELDS),
+    ("build_types.<name>", SiteBuildType::FIELDS),
+    ("built_sources[]", BuiltSource::FIELDS),
+    ("inventory", Inventory::FIELDS),
 ];
 
 /// Render the key reference as plain text.
@@ -1022,12 +1331,20 @@ mod tests {
             Rotate,
             Rebuild,
             Licences,
+            EasyblocksPins,
             LicenceRequired,
+            EnvironmentPolicy,
+            SiteBuildType,
+            Install,
+            InstallTool,
             Notify,
             Sbom,
             AbiDrift,
             Watch,
             Closure,
+            BuiltSource,
+            ModuleEnv,
+            Inventory,
         );
         // Every documented table appears in the printed reference.
         for (_, fields) in SECTIONS {
@@ -1089,8 +1406,9 @@ mod tests {
         let s: Site = toml::from_str(text).expect("a site without [modules] parses");
         assert_eq!(s.modules, Modules::default());
         assert!(s.modules.init.is_empty());
-        assert_eq!(s.modules.shell, "bash");
-        let m: Modules = toml::from_str("shell = \"sh\"").expect("[modules] without init parses");
+        assert!(s.modules.lmod_cmd.is_none());
+        let m: Modules =
+            toml::from_str("lmod_cmd = \"/usr/bin/lmod\"").expect("[modules] without init parses");
         assert!(m.init.is_empty());
     }
 }

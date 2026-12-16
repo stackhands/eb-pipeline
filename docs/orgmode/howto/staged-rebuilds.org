@@ -68,7 +68,7 @@ It checks the site file of [[file:build-from-ci.org][Build a list on every targe
    [build] eb-staged-rebuild run --software $WORK/site/zen4/software --modules $WORK/site/zen4/modules --backend auto --run-id 1234-Example-1.0-GCCcore-15.2.0 --state-root $WORK/site/zen4/.eb-staged-rebuild --lock-timeout 600 -- Example-1.0-GCCcore-15.2.0.eb --rebuild
    #+end_example
 
-   The line passes =--run-id RUN_ID-STEM=, where =STEM= is its easyconfig without =.eb=.
+   The line passes =--run-id ebp-HASH=, where =HASH= is the first 16 hexadecimal digits of the SHA-256 of =RUN_ID-STEM=, and =STEM= is its easyconfig without =.eb=.
    eb-staged-rebuild refuses a run id it already holds, so give each run a run id of its own, or leave the default, the log stamp.
 7. Run:
 

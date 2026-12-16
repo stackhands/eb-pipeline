@@ -210,7 +210,8 @@ pub fn private_temp_dir(prefix: &str) -> std::io::Result<PathBuf> {
     private_dir_in(&std::env::temp_dir(), prefix)
 }
 
-fn private_dir_in(parent: &Path, prefix: &str) -> std::io::Result<PathBuf> {
+/// [`private_temp_dir`] under `parent`.
+pub fn private_dir_in(parent: &Path, prefix: &str) -> std::io::Result<PathBuf> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1162,7 +1163,7 @@ pub(crate) mod atomic_test_support {
     }
 
     pub(crate) fn spawned_and_reaped_pid() -> libc::pid_t {
-        let mut child = Command::new("sh").arg("-c").arg("exit 0").spawn().unwrap();
+        let mut child = Command::new("true").spawn().unwrap();
         let pid = child.id() as libc::pid_t;
         let _ = child.wait();
         pid
@@ -2506,4 +2507,14 @@ mod tests {
             assert!(!is_log_stamp(bad), "{bad:?}");
         }
     }
+}
+
+/// The path of this eb-pipeline program, which a planned command runs as
+/// `eb-pipeline exec ...` on the node that runs it: the same path must name
+/// the same program there, as a site's tool paths must.
+pub fn self_exe() -> String {
+    std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "eb-pipeline".into())
 }

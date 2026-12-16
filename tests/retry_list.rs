@@ -1758,7 +1758,7 @@ src/fft.c:12:5: error: 'plan' undeclared (first use in this function)
         "--class",
         "timeout",
         "--node",
-        "8:32768:x86_64/amd/zen4",
+        "16:32768:x86_64/amd/zen4",
         "--arch",
         "x86_64/amd/zen4",
         "--drop-oom",

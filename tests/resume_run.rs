@@ -753,6 +753,7 @@ kind = "site"
 name = "example"
 [scheduler]
 kind = "slurm"
+launch = "/opt/slurm/bin/srun"
 [[targets]]
 name = "cpu"
 [filesystems]
@@ -791,7 +792,10 @@ easyconfigs = ["{root}/easyconfigs"]
     );
     assert_eq!(plan.code, 0, "{}", plan.stderr);
     let text = serde_json::to_string(&plan.result.unwrap()).unwrap();
-    assert!(text.contains("SLURM_RESTART_COUNT"), "{text}");
+    assert!(
+        text.contains(r#""exec","job-dir","--resume","--""#),
+        "{text}"
+    );
     let key = eb_pipeline::resume::workspace_key(&format!("{root}/easyconfigs"));
     assert!(text.contains(&key), "{text}");
 }

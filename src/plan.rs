@@ -100,7 +100,7 @@ pub struct Deselected {
 }
 
 /// Every phase, in the order a run goes through them.
-pub const PHASES: [&str; 10] = [
+pub const PHASES: [&str; 11] = [
     "preflight",
     "licences",
     "shard",
@@ -110,20 +110,97 @@ pub const PHASES: [&str; 10] = [
     "checks",
     "verification",
     "caches",
+    "inventory",
     "logs",
 ];
+
+/// The software tree of a staged rebuild whose trees come from the build
+/// node, as the plan shows it; `exec rebuild --roots-from-env` puts the
+/// node's tree in its place.
+pub const NODE_SOFTWARE: &str = "<EASYBUILD_INSTALLPATH>/software";
+
+/// The module tree counterpart of [`NODE_SOFTWARE`].
+pub const NODE_MODULES: &str = "<EASYBUILD_INSTALLPATH>/modules";
+
+/// Kind of a build unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnitKind {
+    /// Whole build list (unsharded).
+    All,
+    /// Lifted CPU-only prerequisites and CPU-only roots (`cpu-prerequisites.list`).
+    CpuPrerequisites,
+    /// Shared accelerator/build prelude (`prelude.list`).
+    Prelude,
+    /// One parallel shard (`shard-NN.list`).
+    Shard,
+}
+
+impl UnitKind {
+    /// Whether this unit is a prelude or `cpu-prerequisites` unit eligible for
+    /// grouped wave allocations.
+    pub fn is_prelude(self) -> bool {
+        matches!(self, Self::CpuPrerequisites | Self::Prelude)
+    }
+}
 
 /// A build unit: the whole list, or one shard list.
 #[derive(Debug, Clone)]
 pub struct Unit {
     /// `all`, `cpu-prerequisites`, `prelude`, or the shard's name.
     pub name: String,
+    /// Typed unit classification.
+    pub kind: UnitKind,
     /// [`Role::Cpu`] for the CPU prerequisites, else [`Role::Build`].
     pub role: Role,
     /// Its build list lines, in order.
     pub lines: Vec<ListLine>,
     /// Inode footprint from the shard plan.
     pub footprint: Option<u64>,
+    /// The lines `eb` runs, one for each of `lines`, when `stack shard
+    /// --materialize` wrote the unit's `.local.list`: a `--from-commit` line
+    /// there names the commit's easyconfig in the shard directory and spells
+    /// out `--robot-paths`, so the build needs no download. `lines` stays the
+    /// line's identity, for logs, selection and resume.
+    pub exec_lines: Option<Vec<ListLine>>,
+    /// Verified dependency waves of zero-based indices into `lines`, from
+    /// `stack shard`'s `plan.json`. Empty when `plan.json` omitted `waves` or
+    /// the unit is not a prelude/CPU-prerequisites unit.
+    pub waves: Vec<Vec<usize>>,
+}
+
+impl Unit {
+    /// The line `eb` runs for `lines[i]`.
+    pub fn exec_line(&self, i: usize) -> &ListLine {
+        self.exec_lines.as_ref().map_or(&self.lines[i], |e| &e[i])
+    }
+}
+
+/// One scheduler allocation inside a build unit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildBatch {
+    /// Zero-based index of this batch within its unit.
+    pub index: usize,
+    /// Groups of zero-based indices into `unit.lines` separated by wave
+    /// barriers. Lines inside one inner `Vec` are mutually independent when
+    /// `verified_waves` is true.
+    pub waves: Vec<Vec<usize>>,
+    /// Whether `waves` came from verified dependency waves in `plan.json`
+    /// (required before allowing intra-wave concurrency above 1).
+    pub verified_waves: bool,
+}
+
+impl BuildBatch {
+    /// All line indices in this batch, in wave order.
+    pub fn line_indices(&self) -> Vec<usize> {
+        self.waves.iter().flat_map(|w| w.iter().copied()).collect()
+    }
+}
+
+/// A line's build command before scheduler and module wrapping.
+struct LineInner {
+    argv: Vec<String>,
+    env: BTreeMap<String, String>,
+    note: Option<String>,
 }
 
 /// Builds the commands of one target's run of a build list.
@@ -141,6 +218,11 @@ pub struct Planner<'a> {
     /// time; `None` plans the `${NAME}` placeholders and keeps every
     /// installed-modules directory.
     pub runtime_env: Option<BTreeMap<String, String>>,
+    /// Whether `--force` gave a line `-f`: the run then builds a copy of
+    /// the list, which `stack shard` reads.
+    pub forced: bool,
+    /// Whether `run` replaced easyblocks pins of the list with their files.
+    pub pinned: bool,
     /// Bundle directory requested by `--offline-bundle`.
     pub offline_bundle: Option<PathBuf>,
     /// Network-isolating command requested by `--require-offline`.
@@ -216,6 +298,28 @@ pub fn line_refusal(policy: &ListPolicy, line: &ListLine) -> Option<String> {
         }
     }
     None
+}
+
+/// Why `line`, as the build list has it, is refused by
+/// `list.refuse_written`, or None. Run it on the list as read, before
+/// `run --force` adds its `-f`.
+pub fn written_refusal(policy: &ListPolicy, line: &ListLine) -> Option<String> {
+    let name = line.args.iter().find_map(|word| {
+        let name = if word.starts_with("--") {
+            word.split_once('=').map_or(word.as_str(), |(name, _)| name)
+        } else {
+            word.as_str()
+        };
+        policy
+            .refuse_written
+            .iter()
+            .any(|r| r == name)
+            .then_some(name)
+    })?;
+    Some(format!(
+        "build list line `{}`: `{name}` is written in the list, which list.refuse_written refuses; `run --force` forces a line for one run, so take the flag out of the list",
+        line.raw
+    ))
 }
 
 /// Whether `easyconfig` is a file name without a directory, or an absolute
@@ -335,55 +439,6 @@ pub fn line_forces(line: &ListLine) -> bool {
         .any(|a| a.starts_with("--rebuild") || a == "--force" || a == "-f")
 }
 
-/// The build command of a line that may be a staged rebuild, run as
-/// `sh -c REBUILD_DISPATCH eb-pipeline-rebuild MODULE MODE N STAGED... PLAIN...`
-/// on the node that builds the line: the first `N` words after `N`, the
-/// eb-staged-rebuild command, when `MODULE.lua` or `MODULE` is a file there,
-/// else the rest, plain `eb`. The staged command gets the physical paths, on
-/// that node, of its `--software`, `--modules` and `--state-root`:
-/// eb-staged-rebuild refuses a root under a symbolic link, and a link such as
-/// `/sw/arch` that resolves per node names the right tree only there. It
-/// writes `staged` or `plain` to the file `MODE` first, and exits 70 when it
-/// cannot, or cannot resolve a root.
-pub const REBUILD_DISPATCH: &str = r#"m=$1 mode=$2 n=$3
-shift 3
-c=$#
-# The physical path of $1: its longest existing prefix with every link
-# resolved, then the rest as written.
-phys() {
-  q=$1 rest=
-  while [ ! -d "$q" ]; do
-    rest=/$(basename -- "$q")$rest
-    q=$(dirname -- "$q")
-  done
-  q=$(cd -P -- "$q" && pwd -P) || return 1
-  printf '%s%s\n' "${q%/}" "$rest"
-}
-if [ -f "$m.lua" ] || [ -f "$m" ]; then
-  printf 'staged\n' > "$mode" || exit 70
-  i=0
-  prev=
-  ended=
-  for a do
-    i=$((i + 1))
-    if [ "$i" -le "$n" ]; then
-      if [ -z "$ended" ]; then
-        case $prev in
-          --software|--modules|--state-root) a=$(phys "$a") || exit 70 ;;
-        esac
-        [ "$a" = -- ] && ended=1
-      fi
-      set -- "$@" "$a"
-      prev=$a
-    fi
-  done
-  shift "$c"
-else
-  printf 'plain\n' > "$mode" || exit 70
-  shift "$n"
-fi
-exec "$@""#;
-
 /// A scheduler job id: digits only, positive, no leading zero.
 pub fn valid_job_id(s: &str) -> bool {
     !s.is_empty() && !s.starts_with('0') && s.chars().all(|c| c.is_ascii_digit())
@@ -428,6 +483,8 @@ impl<'a> Planner<'a> {
             job_id: None,
             route_digest: None,
             runtime_env: None,
+            forced: false,
+            pinned: false,
             offline_bundle: None,
             offline_wrapper: Vec::new(),
             package_plan: None,
@@ -485,7 +542,8 @@ impl<'a> Planner<'a> {
     }
 
     /// Where a run writes generated build-list lines, which `stack shard`
-    /// reads: package-plan recipes or lines read from an easystack. With a
+    /// reads: package-plan recipes, lines read from an easystack, or the
+    /// lines of a list that `--force` changed. With a
     /// selector, the selected list holds them instead.
     pub fn easystack_list_path(&self) -> Option<PathBuf> {
         if self.scope.target.select.is_some() {
@@ -495,6 +553,10 @@ impl<'a> Planner<'a> {
             "package-plan"
         } else if is_easystack(Path::new(&self.list_path)) {
             "easystack"
+        } else if self.forced {
+            "forced"
+        } else if self.pinned {
+            "pinned"
         } else {
             return None;
         };
@@ -639,7 +701,45 @@ impl<'a> Planner<'a> {
     /// `[shards]` active.
     pub fn shard_cmd(&self) -> Result<Cmd, Fail> {
         let s = self.site().shards_on().expect("shards active");
-        let mut a = vec![
+        // The trees and robot paths of the shard phase's own environment
+        // are read there, by `exec shard-paths`, which appends them.
+        let mut a = Vec::new();
+        if let (Some(url), Some(repo)) = (&s.easyconfigs_url, &s.easyconfigs_repo) {
+            a.extend([
+                crate::util::self_exe(),
+                "exec".into(),
+                "commit-pins".into(),
+                format!("--git={}", s.git.clone().unwrap_or_default()),
+                format!("--repo={repo}"),
+                format!("--url={url}"),
+            ]);
+            for f in &s.easyconfigs_fallback_urls {
+                a.push(format!("--fallback-url={f}"));
+            }
+            a.push(format!("--branch={}", s.easyconfigs_branch));
+            a.push(format!("--list={}", self.shard_list()));
+            a.push("--".into());
+        }
+        if !s.planning_module_dirs.is_empty()
+            || !s.planning_modulepath_match.is_empty()
+            || s.planning_robot_paths
+        {
+            a.extend([crate::util::self_exe(), "exec".into(), "shard-paths".into()]);
+            for g in &s.planning_modulepath_match {
+                a.push(format!("--modulepath-match={g}"));
+            }
+            for d in &s.planning_module_dirs {
+                a.push(format!("--module-dir={d}"));
+            }
+            if s.planning_robot_paths {
+                a.push("--robot-paths".into());
+                if s.easyconfigs_repo.is_some() {
+                    a.push("--build-robot-paths".into());
+                }
+            }
+            a.push("--".into());
+        }
+        a.extend([
             Tool::EbStack.bin(self.site()),
             "stack".into(),
             "shard".into(),
@@ -649,7 +749,7 @@ impl<'a> Planner<'a> {
             s.count.to_string(),
             "--out-dir".into(),
             self.shard_dir(),
-        ];
+        ]);
         for e in self.with_env_values(s.easyconfigs.clone(), &s.easyconfigs_from_env) {
             a.push("--easyconfigs".into());
             a.push(e);
@@ -1043,8 +1143,6 @@ impl<'a> Planner<'a> {
             Tool::EbStack.bin(self.site()),
             "stack".into(),
             "admit".into(),
-            "--quota-cmd".into(),
-            adm.quota_cmd.clone().unwrap_or_default(),
             "--reservations".into(),
             adm.reservations.clone().unwrap_or_default(),
             "--footprint".into(),
@@ -1066,9 +1164,30 @@ impl<'a> Planner<'a> {
             a.push("--unknown-reserve".into());
             a.push(u.to_string());
         }
-        if let Some(c) = &adm.live_jobs_cmd {
-            a.push("--live-jobs-cmd".into());
-            a.push(c.clone());
+        match (&adm.quota_gpfs, &adm.quota_json) {
+            (Some(fs), _) => {
+                a.push("--quota-gpfs".into());
+                a.push(fs.clone());
+                a.push("--quota-user".into());
+                a.push(adm.quota_user.clone().unwrap_or_default());
+                a.push("--mmlsquota".into());
+                a.push(adm.mmlsquota.clone().unwrap_or_default());
+            }
+            (None, Some(j)) => {
+                a.push("--quota-json".into());
+                a.push(j.clone());
+            }
+            (None, None) => {}
+        }
+        if let Some(u) = &adm.live_jobs_user {
+            a.push("--live-jobs-user".into());
+            a.push(u.clone());
+            for p in &adm.live_jobs_skip {
+                a.push("--live-jobs-skip".into());
+                a.push(p.clone());
+            }
+            a.push("--squeue".into());
+            a.push(self.site().scheduler.squeue.clone().unwrap_or_default());
         }
         Ok(Cmd {
             name: format!("admit:{unit}"),
@@ -1132,17 +1251,46 @@ impl<'a> Planner<'a> {
     /// Whether the build of `line` may be a staged rebuild: staged rebuild
     /// is enabled for the target, the line carries a whole rebuild option and
     /// its file name gives a `Name/version`. Whether the module is installed
-    /// is decided on the node that builds the line, by [`REBUILD_DISPATCH`]:
+    /// is decided on the node that builds the line, by `eb-pipeline exec rebuild` ([`crate::exec::rebuild`]):
     /// a modules root under a node-local link names another tree on the
     /// node that runs eb-pipeline.
     pub fn is_staged(&self, line: &ListLine) -> bool {
         self.staged_enabled() && wants_rebuild(line) && module_rel(&line.easyconfig).is_some()
     }
 
+    /// Whether a staged rebuild takes its trees from the node that builds
+    /// the line: with `modules.eessi.site_install`, EESSI-extend sets
+    /// EasyBuild's install path when it loads, for that line's CPU and
+    /// accelerator, so no path the site file names is the one EasyBuild
+    /// writes. `exec rebuild --roots-from-env` reads it there.
+    pub fn staged_roots_from_node(&self) -> bool {
+        self.site().eessi_on().is_some_and(|e| e.site_install)
+    }
+
+    /// The software tree of a staged rebuild: the target's software root, or
+    /// [`NODE_SOFTWARE`] when [`Planner::staged_roots_from_node`].
+    fn staged_software_root(&self) -> String {
+        if self.staged_roots_from_node() {
+            NODE_SOFTWARE.into()
+        } else {
+            self.scope.software_root()
+        }
+    }
+
+    /// The module tree of a staged rebuild: the target's modules root, or
+    /// [`NODE_MODULES`] when [`Planner::staged_roots_from_node`].
+    fn staged_modules_root(&self) -> String {
+        if self.staged_roots_from_node() {
+            NODE_MODULES.into()
+        } else {
+            self.scope.modules_root()
+        }
+    }
+
     /// `<modules root>/all/<Name>/<version>`, the module file, without its
     /// `.lua`, that decides between a staged rebuild and plain `eb`.
     pub fn module_base(&self, line: &ListLine) -> Option<String> {
-        module_rel(&line.easyconfig).map(|rel| format!("{}/all/{rel}", self.scope.modules_root()))
+        module_rel(&line.easyconfig).map(|rel| format!("{}/all/{rel}", self.staged_modules_root()))
     }
 
     /// `<log_dir>/<stem>.rebuild-mode`, where the build of a line that
@@ -1151,10 +1299,18 @@ impl<'a> Planner<'a> {
         PathBuf::from(format!("{}/{stem}.rebuild-mode", self.scope.log_dir()))
     }
 
-    /// eb-staged-rebuild run id of one line. That tool refuses a run id it
-    /// has seen before, so each line gets its own: `<run-id>-<stem>`.
+    /// eb-staged-rebuild run id of one line: `ebp-` and the first 16
+    /// hexadecimal digits of the SHA-256 of `<run-id>-<stem>`. That tool
+    /// refuses a run id it has seen before, so each line gets its own, and
+    /// names the line's generation directory after it. EasyBuild names an
+    /// install's lock after the whole install path, `/` turned into `_`, in
+    /// one file name, so `<run-id>-<stem>` itself, which repeats the package
+    /// name of the install path, ran past 255 bytes under a deep tree.
     pub fn staged_run_id(&self, stem: &str) -> String {
-        format!("{}-{stem}", self.scope.run_id)
+        use sha2::{Digest, Sha256};
+        let d = Sha256::digest(format!("{}-{stem}", self.scope.run_id).as_bytes());
+        let hex: String = d.iter().take(8).map(|b| format!("{b:02x}")).collect();
+        format!("ebp-{hex}")
     }
 
     /// `<state root>/.lock`, the lock a staged line waits
@@ -1169,7 +1325,7 @@ impl<'a> Planner<'a> {
             .or_else(|| env_root.filter(|r| !r.is_empty()).map(str::to_string))
             .map(PathBuf::from)
             .unwrap_or_else(|| {
-                let software = PathBuf::from(self.scope.software_root());
+                let software = PathBuf::from(self.staged_software_root());
                 let parent = software.parent().unwrap_or(Path::new("/"));
                 parent.join(".eb-staged-rebuild")
             });
@@ -1184,7 +1340,7 @@ impl<'a> Planner<'a> {
         }
         Some(format!(
             "no module file {}/all/<Name>/<version>[.lua] to look for; the rebuild runs as plain eb",
-            self.scope.modules_root()
+            self.staged_modules_root()
         ))
     }
 
@@ -1208,10 +1364,209 @@ impl<'a> Planner<'a> {
         format!("{}/easybuild-logs/{}", self.scope.log_dir(), stem)
     }
 
+    /// `<log_dir>/build-batch-<unit>-<batch>.stdout.log`, the outer output of
+    /// one grouped prelude or `cpu-prerequisites` allocation.
+    pub fn batch_log_stdout(&self, unit_name: &str, batch_index: usize) -> String {
+        format!(
+            "{}/build-batch-{}-{}.stdout.log",
+            self.scope.log_dir(),
+            unit_name,
+            batch_index
+        )
+    }
+
+    /// `<log_dir>/build/batch-<unit>-<batch>`, the directory holding the
+    /// typed `spec.json`, `report.json`, and per-line logs of one grouped
+    /// prelude allocation.
+    pub fn batch_dir(&self, unit_name: &str, batch_index: usize) -> PathBuf {
+        PathBuf::from(format!(
+            "{}/build/batch-{}-{}",
+            self.scope.log_dir(),
+            unit_name,
+            batch_index
+        ))
+    }
+
+    /// `<batch_dir>/spec.json`, the typed [`crate::batch::BatchSpec`] read by
+    /// `eb-pipeline run-batch`.
+    pub fn batch_spec_path(&self, unit_name: &str, batch_index: usize) -> PathBuf {
+        self.batch_dir(unit_name, batch_index).join("spec.json")
+    }
+
+    /// `<batch_dir>/report.json`, the typed [`crate::batch::BatchReport`]
+    /// written atomically by `eb-pipeline run-batch`.
+    pub fn batch_report_path(&self, unit_name: &str, batch_index: usize) -> PathBuf {
+        self.batch_dir(unit_name, batch_index).join("report.json")
+    }
+
+    /// Effective prelude batching mode from `[shards]` (defaults to `Waves`).
+    pub fn prelude_batching(&self) -> crate::schema::PreludeBatching {
+        self.site()
+            .shards
+            .as_ref()
+            .map(|s| s.prelude_batching)
+            .unwrap_or_default()
+    }
+
+    /// Effective intra-wave concurrency for a grouped batch. Clamped to `1`
+    /// unless `batch.verified_waves` is true.
+    pub fn batch_concurrency(&self, batch: &BuildBatch) -> u32 {
+        let configured = self
+            .site()
+            .shards
+            .as_ref()
+            .map(|s| s.prelude_concurrency.max(1))
+            .unwrap_or(1);
+        if batch.verified_waves {
+            configured
+        } else {
+            1
+        }
+    }
+
+    /// Plan how `active_indices` (zero-based indices into `unit.lines`) are
+    /// grouped into scheduler allocations.
+    ///
+    /// Non-prelude units (`All`, `Shard`), single-line units, and
+    /// `PreludeBatching::Line` always emit one single-line batch per line.
+    /// Multi-line `CpuPrerequisites` and `Prelude` units group independent
+    /// dependency waves into shared allocations according to
+    /// `shards.prelude_batching` and `shards.prelude_max_batch`.
+    pub fn unit_batches(&self, unit: &Unit, active_indices: &[usize]) -> Vec<BuildBatch> {
+        use crate::schema::PreludeBatching;
+        let mode = self.prelude_batching();
+        if !unit.kind.is_prelude() || mode == PreludeBatching::Line || active_indices.len() <= 1 {
+            return active_indices
+                .iter()
+                .enumerate()
+                .map(|(index, &li)| BuildBatch {
+                    index,
+                    waves: vec![vec![li]],
+                    verified_waves: false,
+                })
+                .collect();
+        }
+        let active_set: BTreeSet<usize> = active_indices.iter().copied().collect();
+        let (waves, verified_waves): (Vec<Vec<usize>>, bool) = if !unit.waves.is_empty() {
+            let filtered: Vec<Vec<usize>> = unit
+                .waves
+                .iter()
+                .map(|w| {
+                    w.iter()
+                        .copied()
+                        .filter(|i| active_set.contains(i))
+                        .collect::<Vec<_>>()
+                })
+                .filter(|w| !w.is_empty())
+                .collect();
+            if filtered.is_empty() {
+                (vec![active_indices.to_vec()], false)
+            } else {
+                (filtered, true)
+            }
+        } else {
+            (vec![active_indices.to_vec()], false)
+        };
+        let max_batch = self
+            .site()
+            .shards
+            .as_ref()
+            .map(|s| s.prelude_max_batch as usize)
+            .unwrap_or(0);
+
+        let mut out: Vec<BuildBatch> = Vec::new();
+        match mode {
+            PreludeBatching::Unit => {
+                if max_batch == 0 {
+                    out.push(BuildBatch {
+                        index: 0,
+                        waves,
+                        verified_waves,
+                    });
+                } else {
+                    let mut cur_waves: Vec<Vec<usize>> = Vec::new();
+                    let mut cur_count = 0usize;
+                    for wave in waves {
+                        let mut rest = wave.as_slice();
+                        while !rest.is_empty() {
+                            if cur_count == max_batch {
+                                out.push(BuildBatch {
+                                    index: out.len(),
+                                    waves: std::mem::take(&mut cur_waves),
+                                    verified_waves,
+                                });
+                                cur_count = 0;
+                            }
+                            let take = (max_batch - cur_count).min(rest.len());
+                            cur_waves.push(rest[..take].to_vec());
+                            cur_count += take;
+                            rest = &rest[take..];
+                        }
+                    }
+                    if !cur_waves.is_empty() {
+                        out.push(BuildBatch {
+                            index: out.len(),
+                            waves: cur_waves,
+                            verified_waves,
+                        });
+                    }
+                }
+            }
+            PreludeBatching::Waves => {
+                for wave in waves {
+                    if max_batch == 0 || wave.len() <= max_batch {
+                        out.push(BuildBatch {
+                            index: out.len(),
+                            waves: vec![wave],
+                            verified_waves,
+                        });
+                    } else {
+                        for chunk in wave.chunks(max_batch) {
+                            out.push(BuildBatch {
+                                index: out.len(),
+                                waves: vec![chunk.to_vec()],
+                                verified_waves,
+                            });
+                        }
+                    }
+                }
+            }
+            PreludeBatching::Line => unreachable!("handled above"),
+        }
+        out
+    }
+
     /// The command that builds `line`, logged as `stem`, with the launch
     /// arguments of `role`: `eb`, or `eb-staged-rebuild run` for a staged
-    /// rebuild.
-    pub fn build_cmd(&self, role: Role, line: &ListLine, stem: &str) -> Result<Cmd, Fail> {
+    /// rebuild. `eb` gets `run`, the unit's execution line for it
+    /// ([`Unit::exec_line`]).
+    pub fn build_cmd(
+        &self,
+        role: Role,
+        line: &ListLine,
+        run: &ListLine,
+        stem: &str,
+    ) -> Result<Cmd, Fail> {
+        let mut inner = self.build_line_inner(line, run, stem)?;
+        inner.env.extend(self.scope.hardware_env(role));
+        inner.env.extend(self.route_env(role, "build"));
+        Ok(Cmd {
+            name: format!("build:{stem}"),
+            argv: self.wrapped(role, "build", inner.argv, true)?,
+            env: inner.env,
+            note: inner.note,
+        })
+    }
+
+    /// Build command (`eb`, a `build_wrappers` wrapper around it, or the
+    /// staged-rebuild dispatch), per-line environment, and note for one line,
+    /// before scheduler and module wrapping.
+    fn build_line_inner(
+        &self,
+        line: &ListLine,
+        run: &ListLine,
+        stem: &str,
+    ) -> Result<LineInner, Fail> {
         self.check_line(line)?;
         let mut staged: Vec<String> = Vec::new();
         let mut note = self.in_place_reason(line);
@@ -1221,9 +1576,9 @@ impl<'a> Planner<'a> {
                 Tool::EbStagedRebuild.bin(self.site()),
                 "run".into(),
                 "--software".into(),
-                self.scope.software_root(),
+                self.staged_software_root(),
                 "--modules".into(),
-                self.scope.modules_root(),
+                self.staged_modules_root(),
                 "--backend".into(),
                 r.backend.clone(),
                 "--run-id".into(),
@@ -1242,47 +1597,151 @@ impl<'a> Planner<'a> {
             if let Some(p) = &r.prepare {
                 staged.push("--prepare".into());
                 staged.push(p.clone());
+            } else if let Some(l) = self.site().licences_on().filter(|l| !l.gids.is_empty()) {
+                // eb-pipeline prepares the stage itself: the line's licence
+                // group, by the id the site file gives it.
+                staged.push("--prepare".into());
+                staged.push(crate::util::self_exe());
+                staged.push("--prepare-arg=exec".into());
+                staged.push("--prepare-arg=staged-prepare".into());
+                let (name, version) = crate::util::package_of(&line.easyconfig);
+                if let Some(g) = crate::resolve::licence_group(l, &name, version.as_deref()) {
+                    staged.push(format!("--prepare-arg=--gid={}", l.gids[&g]));
+                }
             }
             if let Some(c) = self.scope.ledger_config() {
                 staged.push("--ledger-config".into());
                 staged.push(c);
             }
             staged.push("--".into());
-            note = Some(
+            note = Some(format!(
                 "a staged rebuild when the build node has the module file, else plain eb; \
-                 a staged rebuild's exit 2 is a refusal, 75 is pending"
-                    .to_string(),
-            );
+                 a staged rebuild's exit 2 is a refusal, 75 is pending; \
+                 eb-staged-rebuild run id {} is {}-{stem}",
+                self.staged_run_id(stem),
+                self.scope.run_id
+            ));
         }
-        let mut options = line.args.clone();
+        let mut options = run.args.clone();
         if self.site().logs_on().is_some_and(|l| l.keep_failed) {
             options.push(format!("--tmp-logdir={}", self.tmp_logdir(stem)));
         }
         let mut env = self.scope.line_env(&line.easyconfig);
         let options = self.with_hooks_chain(options, &mut env);
-        let mut inner: Vec<String> = vec!["eb".into()];
-        push_eb_line(&mut inner, &line.easyconfig, options.clone());
+        let wrapper = self.site().build_wrapper(&line.easyconfig);
+        let mut inner: Vec<String> = wrapper.map(<[String]>::to_vec).unwrap_or_default();
+        inner.push("eb".into());
+        push_eb_line(&mut inner, &run.easyconfig, options.clone());
         if !staged.is_empty() {
-            push_eb_line(&mut staged, &line.easyconfig, options);
+            if wrapper.is_some() {
+                return Err(Fail::new(
+                    exit::USAGE,
+                    format!(
+                        "{}: build_wrappers names a wrapper for a line that is a staged rebuild; eb-staged-rebuild runs eb itself, so drop the wrapper or the rebuild",
+                        line.easyconfig
+                    ),
+                ));
+            }
+            push_eb_line(&mut staged, &run.easyconfig, options);
             let plain = std::mem::take(&mut inner);
-            inner = vec![
-                "sh".into(),
-                "-c".into(),
-                REBUILD_DISPATCH.into(),
-                "eb-pipeline-rebuild".into(),
+            // On the node that builds the line: a staged rebuild when the
+            // module file is there, with the physical roots there, else plain
+            // eb; see `crate::exec::rebuild`.
+            let node = self.staged_roots_from_node();
+            let module = if node {
+                module_rel(&line.easyconfig)
+            } else {
                 self.module_base(line)
-                    .expect("a staged line has a module path"),
+            };
+            inner = vec![
+                crate::util::self_exe(),
+                "exec".into(),
+                "rebuild".into(),
+                "--module".into(),
+                module.expect("a staged line has a module path"),
+                "--mode-file".into(),
                 self.rebuild_mode_file(stem).display().to_string(),
-                staged.len().to_string(),
             ];
+            if node {
+                inner.push("--roots-from-env".into());
+            }
+            inner.extend(["--staged".into(), staged.len().to_string(), "--".into()]);
             inner.extend(staged);
             inner.extend(plain);
         }
-        env.extend(self.scope.hardware_env(role));
-        env.extend(self.route_env(role, "build"));
+        Ok(LineInner {
+            argv: inner,
+            env,
+            note,
+        })
+    }
+
+    /// Build the typed [`crate::batch::BatchSpec`] for one grouped allocation
+    /// of `unit`; `stems` are the unit's log stems, one per line.
+    pub fn build_batch_spec(
+        &self,
+        unit: &Unit,
+        batch: &BuildBatch,
+        stems: &[String],
+    ) -> Result<crate::batch::BatchSpec, Fail> {
+        let dir = self.batch_dir(&unit.name, batch.index);
+        let mut waves = Vec::with_capacity(batch.waves.len());
+        for wave in &batch.waves {
+            let mut items = Vec::with_capacity(wave.len());
+            for &li in wave {
+                let stem = &stems[li];
+                let inner = self.build_line_inner(&unit.lines[li], unit.exec_line(li), stem)?;
+                items.push(crate::batch::BatchItem {
+                    stem: stem.clone(),
+                    argv: inner.argv,
+                    env: inner.env,
+                    log_path: dir.join(format!("{stem}.stdout.log")),
+                });
+            }
+            waves.push(items);
+        }
+        Ok(crate::batch::BatchSpec {
+            concurrency: self.batch_concurrency(batch),
+            waves,
+        })
+    }
+
+    /// One grouped allocation command running `<runner_bin> run-batch --spec
+    /// <spec.json> --report <report.json>` under a single scheduler launch,
+    /// module initialization, and route invocation.
+    pub fn build_batch_cmd(
+        &self,
+        unit: &Unit,
+        batch: &BuildBatch,
+        stems: &[String],
+        runner_bin: &str,
+    ) -> Result<Cmd, Fail> {
+        let spec = self.build_batch_spec(unit, batch, stems)?;
+        let total_lines: usize = spec.waves.iter().map(Vec::len).sum();
+        let inner = vec![
+            runner_bin.to_string(),
+            "run-batch".into(),
+            "--spec".into(),
+            self.batch_spec_path(&unit.name, batch.index)
+                .display()
+                .to_string(),
+            "--report".into(),
+            self.batch_report_path(&unit.name, batch.index)
+                .display()
+                .to_string(),
+        ];
+        let mut env = self.scope.hardware_env(unit.role);
+        env.extend(self.route_env(unit.role, "build"));
+        let note = Some(format!(
+            "grouped allocation for {} batch {}: {total_lines} line(s) across {} wave(s) (concurrency {})",
+            unit.name,
+            batch.index,
+            spec.waves.len(),
+            spec.concurrency
+        ));
         Ok(Cmd {
-            name: format!("build:{stem}"),
-            argv: self.wrapped(role, "build", inner, true)?,
+            name: format!("build-batch:{}:{}", unit.name, batch.index),
+            argv: self.wrapped(unit.role, "build", inner, true)?,
             env,
             note,
         })
@@ -1345,24 +1804,33 @@ impl<'a> Planner<'a> {
                 .is_some_and(|r| r.software.contains(&name))
     }
 
-    /// The `licences.apply` command for `line`, logged as `stem`, after its
-    /// build ended as `status` with exit `code`; `None` without the command
-    /// or for a line whose package is not licensed. It runs in the line's
-    /// environment, so EB_PIPELINE_LICENCE_GROUP is there when the package
-    /// has a group at the line's version.
+    /// The licence step for `line`, which `eb` ran as `run`, logged as
+    /// `stem`, after its build ended as `status` with exit `code`: the
+    /// `licences.apply` command, or with `licences.gids` eb-pipeline's own
+    /// `exec licence-apply`; `None` without either or for a line whose
+    /// package is not licensed. It runs in the line's environment, with its
+    /// modules loaded, so EB_PIPELINE_LICENCE_GROUP is there when the
+    /// package has a group at the line's version and EasyBuild's install
+    /// path is the line's.
     pub fn licence_apply_cmd(
         &self,
         line: &ListLine,
+        run: &ListLine,
         stem: &str,
         status: &str,
         code: &str,
     ) -> Result<Option<Cmd>, Fail> {
-        let Some(cmd) = self.site().licences_on().and_then(|l| l.apply.as_ref()) else {
+        let Some(l) = self.site().licences_on() else {
             return Ok(None);
         };
         if !self.is_licensed(line) {
             return Ok(None);
         }
+        let inner = match (&l.apply, l.gids.is_empty()) {
+            (Some(cmd), _) => crate::util::split_args(cmd)?,
+            (None, false) => self.licence_step(l, line, run, stem, status),
+            (None, true) => return Ok(None),
+        };
         let mut env = self.scope.line_env(&line.easyconfig);
         env.insert("EB_PIPELINE_LINE_STATUS".into(), status.to_string());
         env.insert("EB_PIPELINE_LINE_EXIT".into(), code.to_string());
@@ -1370,10 +1838,54 @@ impl<'a> Planner<'a> {
         env.insert("EB_PIPELINE_LINE_OPTIONS".into(), line.args.join(" "));
         Ok(Some(Cmd {
             name: format!("licence-apply:{stem}"),
-            argv: self.wrapped(Role::Short, "licences", crate::util::split_args(cmd)?, true)?,
+            argv: self.wrapped(Role::Short, "licences", inner, true)?,
             env,
             note: Some("runs after every build of a licensed line".into()),
         }))
+    }
+
+    /// `eb-pipeline exec licence-apply` for `line`, which `eb` ran as `run`.
+    fn licence_step(
+        &self,
+        l: &crate::schema::Licences,
+        line: &ListLine,
+        run: &ListLine,
+        stem: &str,
+        status: &str,
+    ) -> Vec<String> {
+        let mut a = vec![
+            crate::util::self_exe(),
+            "exec".into(),
+            "licence-apply".into(),
+            format!("--easyconfig={}", line.easyconfig),
+        ];
+        if run.easyconfig.starts_with('/') {
+            a.push(format!("--recipe={}", run.easyconfig));
+        } else {
+            a.push("--robot-paths-from-eb".into());
+        }
+        a.push(format!("--status={status}"));
+        for o in &run.args {
+            a.push(format!("--line-option={o}"));
+        }
+        a.push(format!("--log-dir={}", self.scope.log_dir()));
+        a.push(format!("--stem={stem}"));
+        let mut licensed: Vec<&String> = l.groups.keys().collect();
+        if let Some(r) = &l.required {
+            licensed.extend(&r.software);
+        }
+        licensed.sort();
+        licensed.dedup();
+        for n in licensed {
+            a.push(format!("--licensed={n}"));
+        }
+        for (n, g) in &l.groups {
+            a.push(format!("--group={n}={g}:{}", l.gids[g]));
+        }
+        for (n, v) in &l.below_version {
+            a.push(format!("--below={n}={v}"));
+        }
+        a
     }
 
     /// `eb-keep-logs rotate` of the log root; with `lock_timeout`, it gives
@@ -1532,12 +2044,7 @@ impl<'a> Planner<'a> {
                     .join(" ");
                 env.insert("EB_PIPELINE_MODULES".into(), modules);
                 let mut argv = self.scope.launch_with(Role::Short, "verification", None)?;
-                argv.extend([
-                    self.site().modules.shell.clone(),
-                    "-c".into(),
-                    crate::resolve::MODULE_SCRIPT.into(),
-                    "eb-pipeline".into(),
-                ]);
+                argv.extend(crate::resolve::module_wrapper());
                 argv.extend(inner);
                 Ok(Cmd {
                     name: match check {
@@ -1558,9 +2065,9 @@ impl<'a> Planner<'a> {
         let Some(c) = self.site().caches_on() else {
             return Ok(None);
         };
-        let Some(command) = &c.command else {
+        if c.command.is_none() && c.finalize.is_empty() {
             return Ok(None);
-        };
+        }
         let Some(entry) = c
             .targets
             .iter()
@@ -1576,15 +2083,99 @@ impl<'a> Planner<'a> {
         if let Some(m) = entry.init_module.as_ref().or(c.init_module.as_ref()) {
             env.insert("EB_PIPELINE_CACHE_INIT_MODULE".into(), m.clone());
         }
+        if let Some(s) = &entry.config_sha256 {
+            env.insert("EB_PIPELINE_CACHE_CONFIG_SHA256".into(), s.clone());
+        }
+        if let Some(s) = &c.bindings_sha256 {
+            env.insert("EB_PIPELINE_CACHE_BINDINGS_SHA256".into(), s.clone());
+        }
+        if !c.modules.is_empty() {
+            env.insert("EB_PIPELINE_CACHE_MODULES".into(), c.modules.join(" "));
+        }
+        if !entry.keep_env.is_empty() {
+            env.insert(
+                "EB_PIPELINE_CACHE_KEEP_ENV".into(),
+                entry.keep_env.join(" "),
+            );
+        }
+        let module_env = &self.site().modules.env;
+        if !module_env.is_empty() {
+            env.insert(
+                "EB_PIPELINE_CACHE_MODULE_ENV".into(),
+                serde_json::to_string(module_env)
+                    .expect("a validated [[modules.env]] table serializes"),
+            );
+        }
+        let inner = match &c.command {
+            Some(command) => crate::util::split_args(command)?,
+            None => {
+                let mut v = vec![
+                    crate::util::self_exe(),
+                    "exec".into(),
+                    "cache-finalize".into(),
+                    "--".into(),
+                ];
+                v.extend(c.finalize.iter().cloned());
+                v
+            }
+        };
         let mut v = self
             .scope
             .launch_with(Role::Cache, "caches", entry.alloc.as_deref())?;
         v.extend(self.scope.module_wrap());
-        v.extend(self.offline_inner("caches", crate::util::split_args(command)?));
+        v.extend(self.offline_inner("caches", inner));
         Ok(Some(Cmd {
             name: "cache".into(),
             argv: v,
             env,
+            note: None,
+        }))
+    }
+
+    /// Emit a signed per-shard module inventory after a clean build when
+    /// `[inventory]` is enabled, so login nodes can answer `eb-stack where`.
+    pub fn inventory_cmd(&self) -> Result<Option<Cmd>, Fail> {
+        let Some(inv) = self.site().inventory_on() else {
+            return Ok(None);
+        };
+        let Some(out_dir) = inv.out_dir.as_deref().filter(|s| !s.trim().is_empty()) else {
+            return Ok(None);
+        };
+        let modules_dir = inv
+            .modules_dir
+            .clone()
+            .unwrap_or_else(|| format!("{}/all", self.scope.modules_root()));
+        let shard = inv
+            .shard
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| self.scope.run_id.clone());
+        let mut inner = vec![
+            Tool::EbWhere.bin(self.site()),
+            "emit".into(),
+            "--target".into(),
+            self.scope.target.name.clone(),
+            "--shard".into(),
+            shard,
+            "--modules-dir".into(),
+            modules_dir,
+            "--out-dir".into(),
+            out_dir.to_string(),
+        ];
+        if let Some(scope) = &inv.scope {
+            inner.push("--scope".into());
+            inner.push(scope.clone());
+        }
+        if let Some(key) = &inv.key {
+            inner.push("--key".into());
+            inner.push(key.clone());
+        }
+        let mut v = self.scope.launch_with(Role::Short, "inventory", None)?;
+        v.extend(inner);
+        Ok(Some(Cmd {
+            name: "inventory".into(),
+            argv: v,
+            env: BTreeMap::new(),
             note: None,
         }))
     }
@@ -1772,9 +2363,12 @@ pub fn build_plan(
         _ if p.scope.target.select.is_some() && kept.is_empty() => vec![],
         _ => vec![Unit {
             name: "all".into(),
+            kind: UnitKind::All,
             role: Role::Build,
             lines: kept.clone(),
             footprint: None,
+            exec_lines: None,
+            waves: Vec::new(),
         }],
     };
     let mut seq = StemSeq::default();
@@ -1800,13 +2394,13 @@ pub fn build_plan(
 
     phases.push(match site.admission_on() {
         None => skip("admission", "not configured"),
-        Some(a) if a.quota_cmd.is_none() || a.reservations.is_none() => {
+        Some(a) if !a.observes_quota() || a.reservations.is_none() => {
             if a.required {
                 PlanPhase {
                     name: "admission".into(),
                     status: "refused".into(),
                     reason: Some(
-                        "admission.required is set but quota_cmd or reservations is missing".into(),
+                        "admission.required is set but the quota source (quota_gpfs or quota_json) or reservations is missing".into(),
                     ),
                     role: None,
                     env: BTreeMap::new(),
@@ -1828,13 +2422,26 @@ pub fn build_plan(
 
     let mut cmds = Vec::new();
     for (u, ss) in units.iter().zip(&stems) {
-        for (l, s) in u.lines.iter().zip(ss) {
-            cmds.push(p.build_cmd(u.role, l, s)?);
-            if site.logs_on().is_some_and(|l| l.keep_failed) {
-                cmds.push(p.keep_failed_cmd(s, "<exit-status>")?);
+        let all_indices: Vec<usize> = (0..u.lines.len()).collect();
+        for batch in p.unit_batches(u, &all_indices) {
+            let indices = batch.line_indices();
+            let grouped = indices.len() > 1;
+            if grouped {
+                cmds.push(p.build_batch_cmd(u, &batch, ss, "eb-pipeline")?);
             }
-            if let Some(c) = p.licence_apply_cmd(l, s, "<line-status>", "<exit-status>")? {
-                cmds.push(c);
+            for i in indices {
+                let (l, s) = (&u.lines[i], &ss[i]);
+                if !grouped {
+                    cmds.push(p.build_cmd(u.role, l, u.exec_line(i), s)?);
+                }
+                if site.logs_on().is_some_and(|l| l.keep_failed) {
+                    cmds.push(p.keep_failed_cmd(s, "<exit-status>")?);
+                }
+                if let Some(c) =
+                    p.licence_apply_cmd(l, u.exec_line(i), s, "<line-status>", "<exit-status>")?
+                {
+                    cmds.push(c);
+                }
             }
         }
     }
@@ -1859,6 +2466,10 @@ pub fn build_plan(
         Some(c) => planned("caches", Some(Role::Cache), vec![c]),
         None => skip("caches", "not configured"),
     });
+
+    if let Some(c) = p.inventory_cmd()? {
+        phases.push(planned("inventory", Some(Role::Short), vec![c]));
+    }
 
     phases.push(match p.rotate_cmd(true)? {
         Some(c) => planned("logs", Some(Role::Short), vec![c]),
@@ -1931,6 +2542,102 @@ fn shard_list_path(dir: &Path, file: &str) -> Result<PathBuf, Fail> {
     Ok(dir.join(path))
 }
 
+/// Parse and validate an optional `waves` array from a `plan.json` unit entry.
+///
+/// Each wave must carry a non-empty `line_indices` array of zero-based indices
+/// into the unit's list file, and together the waves must partition
+/// `0..line_count` without duplicates or out-of-range indices. When `waves` is
+/// absent or null (for instance from an older `eb-stack` binary), returns an
+/// empty `Vec`.
+fn parse_unit_waves(
+    plan_path: &Path,
+    unit_name: &str,
+    value: &serde_json::Value,
+    line_count: usize,
+) -> Result<Vec<Vec<usize>>, Fail> {
+    if value.is_null() {
+        return Ok(Vec::new());
+    }
+    let Some(arr) = value.as_array() else {
+        return Err(Fail::new(
+            exit::FAILED,
+            format!(
+                "{}: {unit_name}.waves must be an array or null",
+                plan_path.display()
+            ),
+        ));
+    };
+    if arr.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut waves = Vec::with_capacity(arr.len());
+    let mut seen = BTreeSet::new();
+    for (wi, w) in arr.iter().enumerate() {
+        let Some(indices) = w["line_indices"].as_array() else {
+            return Err(Fail::new(
+                exit::FAILED,
+                format!(
+                    "{}: {unit_name}.waves[{wi}].line_indices must be an array",
+                    plan_path.display()
+                ),
+            ));
+        };
+        if indices.is_empty() {
+            return Err(Fail::new(
+                exit::FAILED,
+                format!(
+                    "{}: {unit_name}.waves[{wi}].line_indices must not be empty",
+                    plan_path.display()
+                ),
+            ));
+        }
+        let mut wave = Vec::with_capacity(indices.len());
+        for raw_idx in indices {
+            let Some(idx_u64) = raw_idx.as_u64() else {
+                return Err(Fail::new(
+                    exit::FAILED,
+                    format!(
+                        "{}: {unit_name}.waves[{wi}].line_indices entries must be integers",
+                        plan_path.display()
+                    ),
+                ));
+            };
+            let idx = idx_u64 as usize;
+            if idx >= line_count {
+                return Err(Fail::new(
+                    exit::FAILED,
+                    format!(
+                        "{}: {unit_name}.waves[{wi}] index {idx} out of range (len {line_count})",
+                        plan_path.display()
+                    ),
+                ));
+            }
+            if !seen.insert(idx) {
+                return Err(Fail::new(
+                    exit::FAILED,
+                    format!(
+                        "{}: {unit_name}.waves contains duplicate line index {idx}",
+                        plan_path.display()
+                    ),
+                ));
+            }
+            wave.push(idx);
+        }
+        waves.push(wave);
+    }
+    if seen.len() != line_count {
+        return Err(Fail::new(
+            exit::FAILED,
+            format!(
+                "{}: {unit_name}.waves covers {} of {line_count} line(s)",
+                plan_path.display(),
+                seen.len()
+            ),
+        ));
+    }
+    Ok(waves)
+}
+
 /// Read the units a `stack shard` run wrote into `dir`.
 pub fn read_units(dir: &Path) -> Result<Vec<Unit>, Fail> {
     let plan_path = dir.join("plan.json");
@@ -1952,32 +2659,99 @@ pub fn read_units(dir: &Path) -> Result<Vec<Unit>, Fail> {
             ));
         }
     }
-    let mut units = Vec::new();
-    let mut add = |name: String, role: Role, entry: &serde_json::Value| -> Result<(), Fail> {
-        let Some(file) = entry["file"].as_str() else {
-            return Ok(());
-        };
+    // `stack shard --materialize` names the `.local.list` it wrote for
+    // each unit; the build runs those.
+    let local: Option<BTreeSet<&str>> = match &v["materialized"] {
+        serde_json::Value::Null => None,
+        m => Some(
+            m["lists"]
+                .as_array()
+                .and_then(|a| a.iter().map(serde_json::Value::as_str).collect())
+                .ok_or_else(|| {
+                    Fail::new(
+                        exit::FAILED,
+                        format!(
+                            "{}: materialized.lists must be an array of file names",
+                            plan_path.display()
+                        ),
+                    )
+                })?,
+        ),
+    };
+    let read = |file: &str| -> Result<Vec<ListLine>, Fail> {
         let path = shard_list_path(dir, file)?;
         let list = crate::util::read_text_file(&path)
             .map_err(|e| Fail::new(exit::FAILED, format!("cannot read {}: {e}", path.display())))?;
-        let lines = parse_list(&list)?;
+        parse_list(&list)
+    };
+    let mut units = Vec::new();
+    let mut add = |name: String,
+                   kind: UnitKind,
+                   role: Role,
+                   entry: &serde_json::Value|
+     -> Result<(), Fail> {
+        let Some(file) = entry["file"].as_str() else {
+            return Ok(());
+        };
+        let lines = read(file)?;
         if lines.is_empty() {
             return Ok(());
         }
+        let waves = parse_unit_waves(&plan_path, &name, &entry["waves"], lines.len())?;
+        let exec_lines = match &local {
+            None => None,
+            Some(lists) => {
+                let name = format!("{}.local.list", file.strip_suffix(".list").unwrap_or(file));
+                if !lists.contains(name.as_str()) {
+                    return Err(Fail::new(
+                        exit::FAILED,
+                        format!(
+                            "{}: materialized.lists has no {name} for {file}",
+                            plan_path.display()
+                        ),
+                    ));
+                }
+                let exec = read(&name)?;
+                let same = exec.len() == lines.len()
+                    && exec
+                        .iter()
+                        .zip(&lines)
+                        .all(|(e, l)| stem(&e.easyconfig) == stem(&l.easyconfig));
+                if !same {
+                    return Err(Fail::new(
+                        exit::FAILED,
+                        format!(
+                            "{}: {name} does not have the lines of {file}, one easyconfig for each, in order",
+                            plan_path.display()
+                        ),
+                    ));
+                }
+                Some(exec)
+            }
+        };
         units.push(Unit {
             name,
+            kind,
             role,
             lines,
             footprint: entry["inode_footprint"].as_u64(),
+            exec_lines,
+            waves,
         });
         Ok(())
     };
     add(
         "cpu-prerequisites".into(),
+        UnitKind::CpuPrerequisites,
         Role::Cpu,
         &v["cpu_prerequisites"],
     )?;
-    add("prelude".into(), Role::Build, &v["prelude"])?;
+    add(
+        "prelude".into(),
+        UnitKind::Prelude,
+        Role::Build,
+        &v["prelude"],
+    )?;
     if let Some(shards) = v["shards"].as_array() {
         for (i, s) in shards.iter().enumerate() {
             if !s["file"].is_string() {
@@ -2000,7 +2774,7 @@ pub fn read_units(dir: &Path) -> Result<Vec<Unit>, Fail> {
                     ),
                 ));
             }
-            add(name, Role::Build, s)?;
+            add(name, UnitKind::Shard, Role::Build, s)?;
         }
     }
     if units.is_empty() {
@@ -2137,6 +2911,60 @@ mod read_tests {
     }
 
     #[test]
+    fn a_materialized_shard_plan_runs_the_local_lists() {
+        let root = tempfile::tempdir().unwrap();
+        let d = root.path();
+        std::fs::write(
+            d.join("one.list"),
+            "Foo-1.0.eb --from-commit=abc --rebuild\nBar-2.0.eb\n",
+        )
+        .unwrap();
+        std::fs::write(
+            d.join("one.local.list"),
+            "/s/sources/v1/abc/Foo-1.0.eb --rebuild --robot-paths=/r:/s/sources/v1/abc\nBar-2.0.eb\n",
+        )
+        .unwrap();
+        let plan = |lists: &str| {
+            std::fs::write(
+                d.join("plan.json"),
+                format!(
+                    r#"{{"shards":[{{"name":"one","file":"one.list"}}],"materialized":{{"lists":{lists}}}}}"#
+                ),
+            )
+            .unwrap();
+        };
+        plan(r#"["one.local.list"]"#);
+        let units = read_units(d).unwrap();
+        let u = &units[0];
+        assert_eq!(u.lines[0].easyconfig, "Foo-1.0.eb");
+        assert_eq!(u.lines[0].args, ["--from-commit=abc", "--rebuild"]);
+        assert_eq!(u.exec_line(0).easyconfig, "/s/sources/v1/abc/Foo-1.0.eb");
+        assert_eq!(
+            u.exec_line(0).args,
+            ["--rebuild", "--robot-paths=/r:/s/sources/v1/abc"]
+        );
+        assert_eq!(u.exec_line(1).easyconfig, "Bar-2.0.eb");
+
+        plan("[]");
+        let err = read_units(d).unwrap_err();
+        assert!(err.msg.contains("has no one.local.list"), "{}", err.msg);
+
+        plan(r#"["one.local.list"]"#);
+        std::fs::write(d.join("one.local.list"), "Bar-2.0.eb\nFoo-1.0.eb\n").unwrap();
+        let err = read_units(d).unwrap_err();
+        assert!(err.msg.contains("does not have the lines"), "{}", err.msg);
+
+        // Without `materialized` the verbatim list runs.
+        std::fs::write(
+            d.join("plan.json"),
+            r#"{"shards":[{"name":"one","file":"one.list"}]}"#,
+        )
+        .unwrap();
+        let units = read_units(d).unwrap();
+        assert_eq!(units[0].exec_line(0).easyconfig, "Foo-1.0.eb");
+    }
+
+    #[test]
     fn a_shard_plan_cannot_silently_drop_a_shard_without_a_file() {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("one.list"), "Foo-1.0.eb\n").unwrap();
@@ -2206,7 +3034,7 @@ mod read_tests {
 
 #[cfg(test)]
 mod list_policy_tests {
-    use super::{build_plan, line_refusal, Planner};
+    use super::{build_plan, line_refusal, written_refusal, Planner};
     use crate::resolve::{Role, Scope};
     use crate::schema::ListPolicy;
     use crate::site;
@@ -2216,8 +3044,38 @@ mod list_policy_tests {
         let owned = |v: &[&str]| v.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
         ListPolicy {
             allowed_options: options.map(owned),
+            refuse_written: Vec::new(),
             easyconfig_trees: trees.map(owned),
             require_module: false,
+        }
+    }
+
+    #[test]
+    fn a_force_written_in_the_list_is_refused() {
+        let mut p = policy(REBUILD, None);
+        assert_eq!(written_refusal(&p, &line("Foo-1.0.eb -f")), None);
+        p.refuse_written = vec!["-f".into(), "--force".into()];
+        for (text, name) in [
+            ("Foo-1.0.eb -f", "-f"),
+            ("Foo-1.0.eb --rebuild --force", "--force"),
+            ("Foo-1.0.eb --force=1", "--force"),
+        ] {
+            let why = written_refusal(&p, &line(text)).expect(text);
+            assert!(
+                why.contains(&format!("`{name}` is written in the list")),
+                "{why}"
+            );
+            assert!(
+                why.starts_with(&format!("build list line `{text}`")),
+                "{why}"
+            );
+        }
+        for text in [
+            "Foo-1.0.eb --rebuild",
+            "Foo-f-1.0.eb",
+            "Foo-1.0.eb --forced",
+        ] {
+            assert_eq!(written_refusal(&p, &line(text)), None, "{text}");
         }
     }
 
@@ -2589,7 +3447,9 @@ keep_failed = true
         let planner = Planner::new(scope, "zen4.list".into());
         let bad = line("Foo-1.0.eb --hooks=x");
         for err in [
-            planner.build_cmd(Role::Build, &bad, "Foo-1.0").unwrap_err(),
+            planner
+                .build_cmd(Role::Build, &bad, &bad, "Foo-1.0")
+                .unwrap_err(),
             planner
                 .prefetch_cmd(&bad, "Foo-1.0", Role::Build)
                 .unwrap_err(),
@@ -2598,7 +3458,12 @@ keep_failed = true
             assert!(err.msg.contains("option `--hooks`"), "{}", err.msg);
         }
         assert!(planner
-            .build_cmd(Role::Build, &line("Foo-1.0.eb"), "Foo-1.0")
+            .build_cmd(
+                Role::Build,
+                &line("Foo-1.0.eb"),
+                &line("Foo-1.0.eb"),
+                "Foo-1.0"
+            )
             .is_ok());
     }
 }
@@ -2737,5 +3602,65 @@ init = ["{init}"]
             );
             assert!(page.contains("watch --adopt"), "{name}");
         }
+    }
+
+    #[test]
+    fn inventory_cmd_plans_eb_where_emit_when_enabled() {
+        let toml = r#"
+schema_version = 1
+kind = "site"
+[site]
+name = "cluster"
+[site.tools.eb_where]
+bin = "/opt/bin/eb-where"
+[scheduler]
+kind = "local"
+[[targets]]
+name = "x86_64-zen4"
+build_lists = ["software.list"]
+default = true
+[filesystems]
+scratch = "/srv/scratch"
+tmp = "/srv/tmp"
+build_path = "/srv/build"
+install_root = "/srv/sw/zen4"
+log_root = "/srv/logs"
+[inventory]
+enabled = true
+out_dir = "/srv/sw/noarch/inventory"
+key = "/etc/eb-stack/inventory.pem"
+shard = "shard-01"
+"#;
+        let site = crate::site::parse(toml).expect("parse site with [inventory]");
+        assert!(site.inventory_on().is_some());
+        let target = site.target("x86_64-zen4").unwrap();
+        let scope = Scope {
+            site: &site,
+            site_file: None,
+            target,
+            build_type: Some("production"),
+            run_id: "run-42".into(),
+            log_stamp: "20261215_120000".into(),
+        };
+        let planner = Planner::new(scope, "software.list".into());
+        let cmd = planner.inventory_cmd().unwrap().expect("inventory cmd");
+        assert_eq!(cmd.name, "inventory");
+        assert_eq!(
+            cmd.argv,
+            vec![
+                "/opt/bin/eb-where",
+                "emit",
+                "--target",
+                "x86_64-zen4",
+                "--shard",
+                "shard-01",
+                "--modules-dir",
+                "/srv/sw/zen4/modules/all",
+                "--out-dir",
+                "/srv/sw/noarch/inventory",
+                "--key",
+                "/etc/eb-stack/inventory.pem",
+            ]
+        );
     }
 }

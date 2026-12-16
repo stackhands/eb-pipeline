@@ -27,7 +27,7 @@ Its target =zen4= installs hiredis, which builds with the CMake of EESSI and lin
 
    #+begin_example
    [modules]
-   shell_init = "$WORK/cvmfs/software.eessi.io/versions/2023.06/init/lmod/bash"
+   lmod_cmd = "$WORK/cvmfs/software.eessi.io/versions/2023.06/compat/linux/x86_64/usr/share/Lmod/libexec/lmod"
    init = ["EESSI/2023.06"]
 
    [watch]
@@ -47,13 +47,14 @@ Its target =zen4= installs hiredis, which builds with the CMake of EESSI and lin
    [watch.abi_drift]
    enabled = true
    [watch.abi_drift.probe]
-   os_release = ". /etc/os-release; printf '%s-%s' \"$ID\" \"$VERSION_ID\""
-   glibc = "ldd --version | sed -n '1p'"
+   os_release = ["cat", "/etc/os-release"]
+   glibc = ["ldd", "--version"]
    [watch.abi_drift.providers]
    os_release = ["glibc-2.39.eb"]
    glibc = ["glibc-2.39.eb", "OpenSSL-3.3.2.eb"]
    #+end_src
 
+   Each probe is a program and its arguments, run in the target environment with no shell, and its whole trimmed output is the field's value; a probe that needs a pipeline belongs in a program of its own.
    Each probe command is run in the target environment; when a field changes, =watch= gives the mapped provider easyconfig names to =eb-stack rebuild-set --changed=.
 
 2. Build as before.

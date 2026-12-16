@@ -1,6 +1,6 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH eb-pipeline 1  "eb-pipeline 0.10.1" 
+.TH eb-pipeline 1  "eb-pipeline 0.11.0" 
 .SH NAME
 eb\-pipeline \- Site\-neutral EasyBuild pipeline driver configured by a per\-site TOML file
 .SH SYNOPSIS
@@ -54,6 +54,9 @@ Run eb\-stack vulnerability checks and collect rebuild lists
 .TP
 eb\-pipeline\-closure(1)
 Publish or verify signed relocatable software closures via eb\-local and eb\-stack ledger
+.TP
+eb\-pipeline\-install(1)
+Install the release binaries the site file pins, or verify them
 .TP
 eb\-pipeline\-help(1)
 Print this message or the help of the given subcommand(s)
@@ -123,4 +126,4 @@ Sibling tool codes are mapped explicitly:
 A signal (130, 143) or a usage error (2) ends the run with that code. Otherwise,
 when several apply: 1, then 78, then 75, then 0. Codes are never summed.
 .SH VERSION
-v0.10.1
+v0.11.0

@@ -43,6 +43,14 @@ fn world(eb_stack: &Path) -> World {
     let stubs = root.join("stubs");
     std::fs::create_dir(&stubs).unwrap();
     exec_stub::write_exec(&stubs.join("eb"), EB);
+    // `stack admit --live-jobs-user` asks squeue for the account's running
+    // jobs as ID:NAME; a job whose name starts with a skipped prefix is left
+    // out.
+    exec_stub::write_exec(
+        &stubs.join("squeue"),
+        "#!/bin/sh\nprintf '%s\\n' 4411:eb-pipeline 4500:rfm_check\n",
+    );
+    std::fs::write(root.join("quota.json"), "{\"inodes_available\": 5000000}\n").unwrap();
     let mut list = String::new();
     for (name, version, extra) in RECIPES {
         let dir = root
@@ -77,6 +85,7 @@ name = "example"
 bin = "{bin}"
 [scheduler]
 kind = "local"
+squeue = "{root}/stubs/squeue"
 [[targets]]
 name = "cpu"
 [filesystems]
@@ -91,8 +100,9 @@ init = []
 count = 2
 easyconfigs = ["{root}/easyconfigs"]
 [admission]
-quota_cmd = "echo '{{\"inodes_available\": 5000000}}'"
-live_jobs_cmd = "echo 4411"
+quota_json = "{root}/quota.json"
+live_jobs_user = "builder"
+live_jobs_skip = ["rfm_"]
 lock = "{root}/admission.lock"
 reservations = "{root}/res"
 default_footprint = 60000

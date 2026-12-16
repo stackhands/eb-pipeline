@@ -59,7 +59,7 @@ init = []
             "20260101_000000",
             "--oom-preflight",
             "--node",
-            "8:32768:x86_64/amd/zen4",
+            "16:32768:x86_64/amd/zen4",
             "--result",
         ])
         .arg(&result)

@@ -116,6 +116,7 @@ _arguments "${_arguments_options[@]}" : \
 '--run-id=[Run label recorded in the result and passed to tools; a staged rebuild line passes \`<run-id>-<easyconfig stem>\`. Default\: the log stamp for \`run\`, \`<run-id>\` for \`plan\`]:RUN_ID:_default' \
 '--log-stamp=[Timestamp directory under the log root\: a UTC time as \`YYYYMMDD_HHMMSS\`, the name \`eb-keep-logs rotate\` ages. Default\: the current UTC time, taken once per run; \`<log-stamp>\` for \`plan\`]:LOG_STAMP:_default' \
 '--offline-bundle=[Build a checksum-indexed bundle of prefetched and configured assets]:OFFLINE_BUNDLE:_files' \
+'*--force=[Add \`-f\` to each line that starts with this easyconfig file name; \`run\` builds a copy of the list. Repeat for more names]:EASYCONFIG:_default' \
 '--out=[Write the plan JSON here; \`-\` or absent prints it on stdout]:OUT:_files' \
 '--shard-plan=[Directory written by \`stack shard\`; expands its units and build lines]:SHARD_PLAN:_files' \
 '--verify-package-plan[Run ecosystem-native checks after a package-plan build]' \
@@ -134,11 +135,13 @@ _arguments "${_arguments_options[@]}" : \
 '--run-id=[Run label recorded in the result and passed to tools; a staged rebuild line passes \`<run-id>-<easyconfig stem>\`. Default\: the log stamp for \`run\`, \`<run-id>\` for \`plan\`]:RUN_ID:_default' \
 '--log-stamp=[Timestamp directory under the log root\: a UTC time as \`YYYYMMDD_HHMMSS\`, the name \`eb-keep-logs rotate\` ages. Default\: the current UTC time, taken once per run; \`<log-stamp>\` for \`plan\`]:LOG_STAMP:_default' \
 '--offline-bundle=[Build a checksum-indexed bundle of prefetched and configured assets]:OFFLINE_BUNDLE:_files' \
+'*--force=[Add \`-f\` to each line that starts with this easyconfig file name; \`run\` builds a copy of the list. Repeat for more names]:EASYCONFIG:_default' \
 '--result=[Write the result JSON here]:RESULT:_files' \
 '--plan-out=[Write the plan computed by this run before starting any phase command]:PLAN_OUT:_files' \
 '--metrics-file=[Atomically write Prometheus metrics here when the run ends]:METRICS_FILE:_files' \
 '--shard-plan=[Directory written by \`stack shard\`; reuse its units without replanning]:SHARD_PLAN:_files' \
 '--node=[Node size for \`--oom-preflight\`, as \`CORES\:MEMORY_MIB\[\:TARGET\]\`]:NODE:_default' \
+'--summary=[Append one row per line of the result to this file, as \`EASYCONFIG STATUS\[\: note\]\`, whatever the run'\''s status]:SUMMARY:_files' \
 '--resume-result=[Continue from this result when its input digest still matches. Needs \`\[resume\] enabled\`]:FILE:_files' \
 '--verify-package-plan[Run ecosystem-native checks after a package-plan build]' \
 '--require-offline[Run phases after source prefetch through sources.offline_wrapper]' \
@@ -153,7 +156,7 @@ _arguments "${_arguments_options[@]}" : \
 '--site=[Site file]:SITE:_files' \
 '--list=[Build list file, or an EasyBuild easystack]:LIST:_files' \
 '--target=[Target name]:TARGET:_default' \
-'--build-type=[Build type name. Required for symmetry with \`plan\`; \`verify\` does not use it]:BUILD_TYPE:_default' \
+'--build-type=[Build type name\: the site file is read as \`plan\` read it, with \`\[build_types.NAME\]\` applied]:BUILD_TYPE:_default' \
 '--from=[Plan or result JSON that holds \`input_attestation\`]:FROM:_files' \
 '--recorded-list[Read the list path recorded in the plan or result]' \
 '-h[Print help]' \
@@ -266,6 +269,15 @@ esac
     ;;
 esac
 ;;
+(install)
+_arguments "${_arguments_options[@]}" : \
+'--site=[Site file]:SITE:_files' \
+'*--tool=[Only this tool of \`\[\[install.tools\]\]\`; repeat for more. Default\: every tool]:NAME:_default' \
+'--verify[Download and write nothing\: exit 0 when every installed program has its pinned SHA-256, 1 otherwise]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
 (completions)
 _arguments "${_arguments_options[@]}" : \
 '--shell=[Target shell]:SHELL:(bash zsh fish)' \
@@ -280,6 +292,164 @@ _arguments "${_arguments_options[@]}" : \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
+;;
+(anchor-hold)
+_arguments "${_arguments_options[@]}" : \
+'-h[Print help]' \
+'--help[Print help]' \
+'::script -- The batch script the kernel names; not read:_files' \
+&& ret=0
+;;
+(exec)
+_arguments "${_arguments_options[@]}" : \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_eb-pipeline__subcmd__exec_commands" \
+"*::: :->exec" \
+&& ret=0
+
+    case $state in
+    (exec)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:eb-pipeline-exec-command-$line[1]:"
+        case $line[1] in
+            (rebuild)
+_arguments "${_arguments_options[@]}" : \
+'--module=[The module file without \`.lua\`]:MODULE:_files' \
+'--mode-file=[File that gets \`staged\` or \`plain\`]:MODE_FILE:_files' \
+'--staged=[How many words after \`--\` are the eb-staged-rebuild command; the rest is plain eb]:STAGED:_default' \
+'--roots-from-env[\`--module\` is \`Name/version\`, and the software and module trees are the ones EasyBuild installs into once the modules are loaded\: EASYBUILD_INSTALLPATH_SOFTWARE and _MODULES, else \`software\` and \`modules\` under EASYBUILD_INSTALLPATH]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::argv -- The eb-staged-rebuild command, then the plain command:_default' \
+&& ret=0
+;;
+(job-dir)
+_arguments "${_arguments_options[@]}" : \
+'--resume[Use a workspace of its own for a requeued job]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::argv -- The command:_default' \
+&& ret=0
+;;
+(commit-pins)
+_arguments "${_arguments_options[@]}" : \
+'--git=[The git program, by absolute path]:GIT:_files' \
+'--repo=[The bare repository]:REPO:_files' \
+'--url=[Where to clone it from, and fetch a commit from first]:URL:_default' \
+'*--fallback-url=[Where to fetch a commit from that \`--url\` does not have]:FALLBACKS:_default' \
+'--branch=[The branch a new clone takes]:BRANCH:_default' \
+'--list=[The build list]:LIST:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::argv -- The command:_default' \
+&& ret=0
+;;
+(shard-paths)
+_arguments "${_arguments_options[@]}" : \
+'*--modulepath-match=[Pattern for the MODULEPATH entries that are installed trees]:MATCHES:_default' \
+'*--module-dir=[Installed module tree, with \`\${NAME}\` taken from the environment]:TEMPLATES:_default' \
+'--robot-paths[Add the robot paths \`eb --show-config\` gives as \`--easyconfigs\`]' \
+'--build-robot-paths[Add them as \`--build-robot-path\` too]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::argv -- The command:_default' \
+&& ret=0
+;;
+(licence-apply)
+_arguments "${_arguments_options[@]}" : \
+'--easyconfig=[The easyconfig as the line names it]:EASYCONFIG:_default' \
+'--recipe=[The easyconfig \`eb\` ran, when it is a file]:RECIPE:_files' \
+'--status=[The line'\''s build status]:STATUS:_default' \
+'*--line-option=[An option of the line \`eb\` ran]:OPTIONS:_default' \
+'--log-dir=[The line'\''s log directory]:LOG_DIR:_files' \
+'--stem=[The line'\''s log stem]:STEM:_default' \
+'*--licensed=[A licensed package]:LICENSED:_default' \
+'*--group=[NAME=GROUP\:GID of a package with a group]:GROUP:_default' \
+'*--below=[NAME=VERSION, the version from which NAME enforces its own licence]:BELOW:_default' \
+'--robot-paths-from-eb[Look the recipe up on the robot paths \`eb --show-config\` gives]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(modules)
+_arguments "${_arguments_options[@]}" : \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::argv -- The command:_default' \
+&& ret=0
+;;
+(env-dump)
+_arguments "${_arguments_options[@]}" : \
+'-h[Print help]' \
+'--help[Print help]' \
+':file -- Output file:_files' \
+&& ret=0
+;;
+(capture)
+_arguments "${_arguments_options[@]}" : \
+'-h[Print help]' \
+'--help[Print help]' \
+':file -- Output file:_files' \
+'*::argv -- The command:_default' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_eb-pipeline__subcmd__exec__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:eb-pipeline-exec-help-command-$line[1]:"
+        case $line[1] in
+            (rebuild)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(job-dir)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(commit-pins)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(shard-paths)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(licence-apply)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(modules)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(env-dump)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(capture)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
 ;;
 (help)
 _arguments "${_arguments_options[@]}" : \
@@ -365,6 +535,10 @@ _arguments "${_arguments_options[@]}" : \
     ;;
 esac
 ;;
+(install)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (completions)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -372,6 +546,58 @@ _arguments "${_arguments_options[@]}" : \
 (man)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
+;;
+(anchor-hold)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(exec)
+_arguments "${_arguments_options[@]}" : \
+":: :_eb-pipeline__subcmd__help__subcmd__exec_commands" \
+"*::: :->exec" \
+&& ret=0
+
+    case $state in
+    (exec)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:eb-pipeline-help-exec-command-$line[1]:"
+        case $line[1] in
+            (rebuild)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(job-dir)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(commit-pins)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(shard-paths)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(licence-apply)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(modules)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(env-dump)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(capture)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
 ;;
 (help)
 _arguments "${_arguments_options[@]}" : \
@@ -402,11 +628,19 @@ _eb-pipeline_commands() {
 'watch:Rebuild the recorded installs an EESSI change reaches, in dependency order' \
 'audit:Run eb-stack vulnerability checks and collect rebuild lists' \
 'closure:Publish or verify signed relocatable software closures via eb-local and eb-stack ledger' \
+'install:Install the release binaries the site file pins, or verify them' \
 'completions:Generate shell completion scripts from the clap command definition' \
 'man:Generate a section 1 man page from the clap command definition' \
+'anchor-hold:The admission anchor'\''s batch program\: waits until the job is cancelled. \`run\` writes it as the \`#!\` line of the anchor'\''s script' \
+'exec:The steps a planned command runs on its node before the command itself; eb-pipeline writes these into the commands it plans' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'eb-pipeline commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__anchor-hold_commands] )) ||
+_eb-pipeline__subcmd__anchor-hold_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline anchor-hold commands' commands "$@"
 }
 (( $+functions[_eb-pipeline__subcmd__audit_commands] )) ||
 _eb-pipeline__subcmd__audit_commands() {
@@ -466,6 +700,121 @@ _eb-pipeline__subcmd__completions_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline completions commands' commands "$@"
 }
+(( $+functions[_eb-pipeline__subcmd__exec_commands] )) ||
+_eb-pipeline__subcmd__exec_commands() {
+    local commands; commands=(
+'rebuild:A staged rebuild when this node has the line'\''s module file, else plain eb' \
+'job-dir:Resolve and check the job'\''s directory, then run the command' \
+'commit-pins:Give a bare easybuild-easyconfigs repository the commits a list'\''s \`--from-commit\` lines pin, then run the command' \
+'shard-paths:Add the installed module trees and robot paths of this environment to a \`stack shard\` command, then run it' \
+'licence-apply:Apply the site'\''s licence permissions to what one line installed' \
+'modules:Load the site'\''s modules through Lmod, then run the command' \
+'env-dump:Write the environment to FILE, NUL-separated' \
+'capture:Run the command with its standard output in FILE' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'eb-pipeline exec commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__capture_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__capture_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec capture commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__commit-pins_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__commit-pins_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec commit-pins commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__env-dump_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__env-dump_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec env-dump commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__help_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__help_commands() {
+    local commands; commands=(
+'rebuild:A staged rebuild when this node has the line'\''s module file, else plain eb' \
+'job-dir:Resolve and check the job'\''s directory, then run the command' \
+'commit-pins:Give a bare easybuild-easyconfigs repository the commits a list'\''s \`--from-commit\` lines pin, then run the command' \
+'shard-paths:Add the installed module trees and robot paths of this environment to a \`stack shard\` command, then run it' \
+'licence-apply:Apply the site'\''s licence permissions to what one line installed' \
+'modules:Load the site'\''s modules through Lmod, then run the command' \
+'env-dump:Write the environment to FILE, NUL-separated' \
+'capture:Run the command with its standard output in FILE' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'eb-pipeline exec help commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__help__subcmd__capture_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__help__subcmd__capture_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec help capture commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__help__subcmd__commit-pins_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__help__subcmd__commit-pins_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec help commit-pins commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__help__subcmd__env-dump_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__help__subcmd__env-dump_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec help env-dump commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__help__subcmd__help_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec help help commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__help__subcmd__job-dir_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__help__subcmd__job-dir_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec help job-dir commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__help__subcmd__licence-apply_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__help__subcmd__licence-apply_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec help licence-apply commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__help__subcmd__modules_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__help__subcmd__modules_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec help modules commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__help__subcmd__rebuild_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__help__subcmd__rebuild_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec help rebuild commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__help__subcmd__shard-paths_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__help__subcmd__shard-paths_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec help shard-paths commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__job-dir_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__job-dir_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec job-dir commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__licence-apply_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__licence-apply_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec licence-apply commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__modules_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__modules_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec modules commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__rebuild_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__rebuild_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec rebuild commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__shard-paths_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__shard-paths_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec shard-paths commands' commands "$@"
+}
 (( $+functions[_eb-pipeline__subcmd__explain_commands] )) ||
 _eb-pipeline__subcmd__explain_commands() {
     local commands; commands=()
@@ -487,11 +836,19 @@ _eb-pipeline__subcmd__help_commands() {
 'watch:Rebuild the recorded installs an EESSI change reaches, in dependency order' \
 'audit:Run eb-stack vulnerability checks and collect rebuild lists' \
 'closure:Publish or verify signed relocatable software closures via eb-local and eb-stack ledger' \
+'install:Install the release binaries the site file pins, or verify them' \
 'completions:Generate shell completion scripts from the clap command definition' \
 'man:Generate a section 1 man page from the clap command definition' \
+'anchor-hold:The admission anchor'\''s batch program\: waits until the job is cancelled. \`run\` writes it as the \`#!\` line of the anchor'\''s script' \
+'exec:The steps a planned command runs on its node before the command itself; eb-pipeline writes these into the commands it plans' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'eb-pipeline help commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__help__subcmd__anchor-hold_commands] )) ||
+_eb-pipeline__subcmd__help__subcmd__anchor-hold_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline help anchor-hold commands' commands "$@"
 }
 (( $+functions[_eb-pipeline__subcmd__help__subcmd__audit_commands] )) ||
 _eb-pipeline__subcmd__help__subcmd__audit_commands() {
@@ -526,6 +883,60 @@ _eb-pipeline__subcmd__help__subcmd__completions_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline help completions commands' commands "$@"
 }
+(( $+functions[_eb-pipeline__subcmd__help__subcmd__exec_commands] )) ||
+_eb-pipeline__subcmd__help__subcmd__exec_commands() {
+    local commands; commands=(
+'rebuild:A staged rebuild when this node has the line'\''s module file, else plain eb' \
+'job-dir:Resolve and check the job'\''s directory, then run the command' \
+'commit-pins:Give a bare easybuild-easyconfigs repository the commits a list'\''s \`--from-commit\` lines pin, then run the command' \
+'shard-paths:Add the installed module trees and robot paths of this environment to a \`stack shard\` command, then run it' \
+'licence-apply:Apply the site'\''s licence permissions to what one line installed' \
+'modules:Load the site'\''s modules through Lmod, then run the command' \
+'env-dump:Write the environment to FILE, NUL-separated' \
+'capture:Run the command with its standard output in FILE' \
+    )
+    _describe -t commands 'eb-pipeline help exec commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__help__subcmd__exec__subcmd__capture_commands] )) ||
+_eb-pipeline__subcmd__help__subcmd__exec__subcmd__capture_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline help exec capture commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__help__subcmd__exec__subcmd__commit-pins_commands] )) ||
+_eb-pipeline__subcmd__help__subcmd__exec__subcmd__commit-pins_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline help exec commit-pins commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__help__subcmd__exec__subcmd__env-dump_commands] )) ||
+_eb-pipeline__subcmd__help__subcmd__exec__subcmd__env-dump_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline help exec env-dump commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__help__subcmd__exec__subcmd__job-dir_commands] )) ||
+_eb-pipeline__subcmd__help__subcmd__exec__subcmd__job-dir_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline help exec job-dir commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__help__subcmd__exec__subcmd__licence-apply_commands] )) ||
+_eb-pipeline__subcmd__help__subcmd__exec__subcmd__licence-apply_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline help exec licence-apply commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__help__subcmd__exec__subcmd__modules_commands] )) ||
+_eb-pipeline__subcmd__help__subcmd__exec__subcmd__modules_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline help exec modules commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__help__subcmd__exec__subcmd__rebuild_commands] )) ||
+_eb-pipeline__subcmd__help__subcmd__exec__subcmd__rebuild_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline help exec rebuild commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__help__subcmd__exec__subcmd__shard-paths_commands] )) ||
+_eb-pipeline__subcmd__help__subcmd__exec__subcmd__shard-paths_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline help exec shard-paths commands' commands "$@"
+}
 (( $+functions[_eb-pipeline__subcmd__help__subcmd__explain_commands] )) ||
 _eb-pipeline__subcmd__help__subcmd__explain_commands() {
     local commands; commands=()
@@ -540,6 +951,11 @@ _eb-pipeline__subcmd__help__subcmd__help_commands() {
 _eb-pipeline__subcmd__help__subcmd__init_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline help init commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__help__subcmd__install_commands] )) ||
+_eb-pipeline__subcmd__help__subcmd__install_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline help install commands' commands "$@"
 }
 (( $+functions[_eb-pipeline__subcmd__help__subcmd__man_commands] )) ||
 _eb-pipeline__subcmd__help__subcmd__man_commands() {
@@ -590,6 +1006,11 @@ _eb-pipeline__subcmd__help__subcmd__watch_commands() {
 _eb-pipeline__subcmd__init_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline init commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__install_commands] )) ||
+_eb-pipeline__subcmd__install_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline install commands' commands "$@"
 }
 (( $+functions[_eb-pipeline__subcmd__man_commands] )) ||
 _eb-pipeline__subcmd__man_commands() {

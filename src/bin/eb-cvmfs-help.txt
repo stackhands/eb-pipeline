@@ -10,8 +10,8 @@ eb-cvmfs: run a cache synchronization inside one CVMFS transaction.
 Checks that REPOSITORY is not already in a transaction, starts
 `cvmfs_server transaction REPOSITORY`, and runs COMMAND with its arguments.
 If COMMAND succeeds and --verify-cmd is present, runs CMD before publishing.
-External commands without shell syntax are split into arguments and started
-directly; shell built-ins or commands with shell syntax run as `sh -c CMD`.
+CMD is split by its quoting into a program and its arguments and started
+directly; eb-cvmfs runs no shell, and refuses CMD with shell syntax.
 Quote CMD as one argument to eb-cvmfs. If COMMAND or CMD fails or cannot
 start, aborts the transaction and returns that command's exit status without
 hiding its output.
