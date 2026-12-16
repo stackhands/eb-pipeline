@@ -1,0 +1,1 @@
+`run --summary` appends rows only from a result the run wrote. A run refused before it wrote one, by `[environment]`, the site file or the list, left the previous run's result in place, and its rows were appended again as if they were this run's.

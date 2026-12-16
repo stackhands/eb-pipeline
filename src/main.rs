@@ -265,7 +265,8 @@ enum Cmd {
         #[arg(long, requires = "oom_preflight")]
         node: Option<String>,
         /// Append one row per line of the result to this file, as
-        /// `EASYCONFIG STATUS[: note]`, whatever the run's status.
+        /// `EASYCONFIG STATUS[: note]`, whatever the run's status; nothing
+        /// when the run wrote no result.
         #[arg(long, requires = "result")]
         summary: Option<PathBuf>,
         /// Continue from this result when its input digest still matches.
@@ -1865,6 +1866,16 @@ fn validate_option_values(values: &[(&str, Option<&str>)]) -> Result<(), Fail> {
     Ok(())
 }
 
+/// Which file `path` names, when it names one: device, inode and
+/// modification time. The result is written to a new file renamed into
+/// place, so a different identity after a run is a result that run wrote.
+fn file_identity(path: &Path) -> Option<(u64, u64, i64, i64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path)
+        .ok()
+        .map(|m| (m.dev(), m.ino(), m.mtime(), m.mtime_nsec()))
+}
+
 /// Append one `EASYCONFIG STATUS[: note]` row per line of the result at
 /// `result` to `summary`; a WARN when either cannot be read or written.
 fn append_summary(result: &Path, summary: &Path) {
@@ -1917,9 +1928,6 @@ fn append_summary(result: &Path, summary: &Path) {
     }
 }
 
-/// `lines` with `-f` added to each that starts with a name of `force`,
-/// and whether any did; a name that is not an easyconfig file name is
-/// refused with 78.
 /// Refuse the lines `[build_types.NAME]` keeps out of a build of that type:
 /// one that carries a refused option, or names a refused easyconfig.
 fn refuse_strays(s: &schema::Site, build_type: &str, lines: &[util::ListLine]) -> Result<(), Fail> {
@@ -1962,6 +1970,9 @@ fn refuse_strays(s: &schema::Site, build_type: &str, lines: &[util::ListLine]) -
     ))
 }
 
+/// `lines` with `-f` added to each that starts with a name of `force`,
+/// and whether any did; a name that is not an easyconfig file name is
+/// refused with 78.
 fn force_lines(
     mut lines: Vec<util::ListLine>,
     force: &[String],
@@ -3171,6 +3182,7 @@ fn main() {
             ) {
                 break 'run Ok(refused);
             }
+            let before = result.as_deref().map(file_identity);
             let code = cmd_plan_or_run(
                 common,
                 Mode {
@@ -3185,8 +3197,13 @@ fn main() {
                     resume_result: resume_result.as_deref(),
                 },
             );
+            // Only a result this run wrote has rows: one a run refused
+            // before it wrote anything left in place is an earlier run's.
             if let (Some(summary), Some(result)) = (summary, result) {
-                append_summary(result, summary);
+                let now = file_identity(result);
+                if now.is_some() && Some(now) != before {
+                    append_summary(result, summary);
+                }
             }
             code
         }

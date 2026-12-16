@@ -725,11 +725,10 @@ fn the_summary_gets_one_row_per_line_of_the_result() {
     }
 }
 
-#[test]
-fn the_admission_anchor_is_held_for_the_run_and_cancelled_after() {
-    let env = setup(&format!(
-        "{ADMISSION}anchor = [\"-p\", \"short\", \"-t\", \"1:00:00\"]\n"
-    ));
+/// Stub `sbatch`, `squeue` and `scancel` for an `[admission] anchor`, named
+/// by path in `[scheduler]`: `sbatch` submits job 77, `squeue` reports it in
+/// `state`, and each records its arguments in the file returned.
+fn anchor_stubs(env: &Env, state: &str) -> PathBuf {
     let stubs = &env.stubs;
     let calls = env.dir.path().join("slurm.calls");
     for (n, body) in [
@@ -743,7 +742,10 @@ fn the_admission_anchor_is_held_for_the_run_and_cancelled_after() {
         ),
         (
             "squeue",
-            format!("#!/bin/sh\necho \"squeue $*\" >> {c}\necho RUNNING\n", c = calls.display()),
+            format!(
+                "#!/bin/sh\necho \"squeue $*\" >> {c}\necho {state}\n",
+                c = calls.display()
+            ),
         ),
         (
             "scancel",
@@ -755,15 +757,68 @@ fn the_admission_anchor_is_held_for_the_run_and_cancelled_after() {
         std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     }
     // The programs are named by path; none is looked up on PATH.
-    let site = std::fs::read_to_string(&env.site).unwrap().replacen(
-        "[scheduler]\n",
-        &format!(
-            "[scheduler]\nsbatch = \"{s}/sbatch\"\nsqueue = \"{s}/squeue\"\nscancel = \"{s}/scancel\"\n",
-            s = stubs.display()
-        ),
-        1,
+    let named = format!(
+        "[scheduler]\nsbatch = \"{s}/sbatch\"\nsqueue = \"{s}/squeue\"\nscancel = \"{s}/scancel\"\n",
+        s = stubs.display()
     );
-    std::fs::write(&env.site, site).unwrap();
+    let site = std::fs::read_to_string(&env.site).unwrap();
+    if !site.contains(&named) {
+        std::fs::write(&env.site, site.replacen("[scheduler]\n", &named, 1)).unwrap();
+    }
+    calls
+}
+
+#[test]
+fn a_run_refused_before_it_writes_a_result_appends_no_earlier_rows() {
+    let env = setup("[environment]\nrefuse = [\"EBP_TEST_INJECT\"]\n");
+    let summary = env.dir.path().join("summary.log");
+    let s = summary.to_str().unwrap();
+    let o = finish(&env, driver(&env, LIST, &[], &["--summary", s]));
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    let first = std::fs::read_to_string(&summary).unwrap();
+    assert_eq!(first.lines().count(), 2, "{first}");
+    // The earlier run's result stays where the refused run would write its own.
+    let o = finish(
+        &env,
+        driver(&env, LIST, &[("EBP_TEST_INJECT", "1")], &["--summary", s]),
+    );
+    assert_eq!(o.code, 78, "{}", o.stderr);
+    assert!(o.result.is_some());
+    assert_eq!(std::fs::read_to_string(&summary).unwrap(), first);
+}
+
+#[test]
+fn a_failed_gate_refuses_the_run_with_78_before_anything_starts() {
+    let env = setup("");
+    let summary = env.dir.path().join("summary.log");
+    for gate in ["--check-built-sources", "--check-licences"] {
+        let o = finish(
+            &env,
+            driver(
+                &env,
+                LIST,
+                &[],
+                &[gate, "--summary", summary.to_str().unwrap()],
+            ),
+        );
+        assert_eq!(o.code, 78, "{gate}: {}", o.stderr);
+        assert!(
+            o.stderr.contains("the run is refused"),
+            "{gate}: {}",
+            o.stderr
+        );
+        assert!(o.result.is_none(), "{gate}");
+        assert!(calls(&env, "eb.calls").is_empty(), "{gate}");
+    }
+    assert!(!summary.exists());
+}
+
+#[test]
+fn the_admission_anchor_is_held_for_the_run_and_cancelled_after() {
+    let env = setup(&format!(
+        "{ADMISSION}anchor = [\"-p\", \"short\", \"-t\", \"1:00:00\"]\n"
+    ));
+    let calls = anchor_stubs(&env, "RUNNING");
     let o = go(&env, LIST, &[]);
     let lines: Vec<String> = std::fs::read_to_string(&calls)
         .unwrap()
@@ -789,6 +844,69 @@ fn the_admission_anchor_is_held_for_the_run_and_cancelled_after() {
         )
     );
     assert!(o.stderr.contains("anchor job 77 holds"), "{}", o.stderr);
+}
+
+#[test]
+fn an_anchor_job_that_ends_before_it_runs_refuses_the_run_and_is_cancelled() {
+    let env = setup(&format!("{ADMISSION}anchor = [\"-p\", \"short\"]\n"));
+    for (state, why) in [
+        ("", "is gone, not running"),
+        ("FAILED", "is FAILED, not running"),
+    ] {
+        let slurm = anchor_stubs(&env, state);
+        let _ = std::fs::remove_file(&slurm);
+        let o = go(&env, LIST, &[]);
+        assert_eq!(o.code, 78, "{state}: {}", o.stderr);
+        assert!(o.stderr.contains(why), "{state}: {}", o.stderr);
+        assert_eq!(
+            std::fs::read_to_string(&slurm).unwrap().lines().last(),
+            Some("scancel 77"),
+            "{state}"
+        );
+        assert!(
+            calls(&env, "eb.calls").is_empty(),
+            "{state}: a line was built"
+        );
+    }
+}
+
+#[test]
+fn an_anchor_job_that_does_not_start_in_time_refuses_the_run_and_is_cancelled() {
+    let env = setup(&format!(
+        "{ADMISSION}anchor = [\"-p\", \"short\"]\nanchor_wait_seconds = 0\n"
+    ));
+    let slurm = anchor_stubs(&env, "PENDING");
+    let o = go(&env, LIST, &[]);
+    assert_eq!(o.code, 78, "{}", o.stderr);
+    assert!(
+        o.stderr.contains("job 77 did not start within 0 seconds"),
+        "{}",
+        o.stderr
+    );
+    let lines = std::fs::read_to_string(&slurm).unwrap();
+    assert_eq!(lines.lines().last(), Some("scancel 77"), "{lines}");
+    assert!(calls(&env, "eb.calls").is_empty());
+}
+
+#[test]
+fn a_signalled_run_cancels_its_anchor_job() {
+    let env = setup(&format!("{ADMISSION}anchor = [\"-p\", \"short\"]\n"));
+    let slurm = anchor_stubs(&env, "RUNNING");
+    let ready = common::ReadyFifo::open(&env.dir.path().join("ready.fifo"));
+    let mut child = driver(
+        &env,
+        LIST,
+        &[("STUB_EB_SLEEP", "1"), ("STUB_READY_FIFO", ready.path())],
+        &[],
+    );
+    ready.wait();
+    // SAFETY: the pid is the driver child this test started.
+    unsafe {
+        libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
+    }
+    assert_eq!(child.wait().unwrap().code(), Some(143));
+    let lines = std::fs::read_to_string(&slurm).unwrap();
+    assert_eq!(lines.lines().last(), Some("scancel 77"), "{lines}");
 }
 
 #[test]
