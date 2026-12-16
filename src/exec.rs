@@ -821,7 +821,9 @@ pub fn env_dump(file: &Path) -> i32 {
         return match stdout.write_all(&out).and_then(|()| stdout.flush()) {
             Ok(()) => 0,
             Err(e) => {
-                say(&format!("cannot write the environment to standard output: {e}"));
+                say(&format!(
+                    "cannot write the environment to standard output: {e}"
+                ));
                 FAILED
             }
         };
