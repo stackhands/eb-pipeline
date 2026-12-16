@@ -805,6 +805,8 @@ fn bind_module_env(body: &[u8], table: &str) -> Result<Vec<u8>, String> {
 
 /// `exec env-dump FILE`: write this process's environment to FILE as
 /// `NAME=VALUE` entries, each ended by a NUL byte, as `env -0` prints it.
+/// FILE `-` is standard output, so a caller that reads the dump through a
+/// pipe never puts it on disk.
 pub fn env_dump(file: &Path) -> i32 {
     let mut out = Vec::new();
     for (k, v) in std::env::vars_os() {
@@ -812,6 +814,17 @@ pub fn env_dump(file: &Path) -> i32 {
         out.push(b'=');
         out.extend_from_slice(v.as_bytes());
         out.push(0);
+    }
+    if file == Path::new("-") {
+        use std::io::Write;
+        let mut stdout = std::io::stdout().lock();
+        return match stdout.write_all(&out).and_then(|()| stdout.flush()) {
+            Ok(()) => 0,
+            Err(e) => {
+                say(&format!("cannot write the environment to standard output: {e}"));
+                FAILED
+            }
+        };
     }
     match crate::util::write_atomic(file, &out) {
         Ok(()) => 0,
@@ -830,6 +843,7 @@ pub fn capture(file: &Path, cmd: &[String]) -> i32 {
         .create(true)
         .truncate(true)
         .mode(0o666)
+        .custom_flags(libc::O_NOFOLLOW)
         .open(file)
     {
         Ok(f) => f,

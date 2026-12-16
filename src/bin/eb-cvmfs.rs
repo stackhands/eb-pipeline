@@ -817,13 +817,19 @@ impl PidFd {
     /// Wait until the target process becomes exit-reapable or `timeout` elapses.
     /// Returns `true` when poll reported readiness (or error), `false` on timeout.
     fn wait_exit(&self, timeout: Duration) -> bool {
-        let ms = timeout.as_millis().min(i32::MAX as u128) as libc::c_int;
+        let deadline = Instant::now() + timeout;
         let mut pfd = libc::pollfd {
             fd: self.0,
             events: libc::POLLIN,
             revents: 0,
         };
         loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let ms = if remaining.is_zero() {
+                0
+            } else {
+                remaining.as_millis().max(1).min(i32::MAX as u128) as libc::c_int
+            };
             // SAFETY: `pfd` points to one valid `pollfd` entry.
             let rc = unsafe { libc::poll(&mut pfd, 1, ms) };
             if rc > 0 {
@@ -834,6 +840,9 @@ impl PidFd {
             }
             if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
                 return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
             }
         }
     }
@@ -897,12 +906,12 @@ fn grouped_status(command: &mut Command, timeout: Option<Duration>) -> io::Resul
 fn terminate_group(child: &mut Child, pidfd: Option<&PidFd>) {
     signal_group(child.id(), libc::SIGTERM);
     if let Some(pfd) = pidfd {
-        if pfd.wait_exit(TERMINATION_GRACE) && child.try_wait().ok().flatten().is_some() {
-            return;
-        }
+        let _ = pfd.wait_exit(TERMINATION_GRACE);
     } else {
         std::thread::sleep(TERMINATION_GRACE);
     }
+    // Send SIGKILL to the process group before reaping the leader so any
+    // surviving descendants are killed while the PGID cannot be reused.
     signal_group(child.id(), libc::SIGKILL);
     let _ = child.wait();
 }

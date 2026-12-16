@@ -410,48 +410,6 @@ fn wait_with_signal_forward(child: &mut std::process::Child) -> Result<i32, Fail
         .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)))
 }
 
-/// Run `cmd` with stdout written to `stdout_path` and stderr written to `stderr_log`,
-/// refusing symlinks (`O_NOFOLLOW`) on both outputs.
-pub fn exec_logged_split(
-    cmd: &Cmd,
-    base_env: &BTreeMap<String, String>,
-    unset_env: &BTreeSet<String>,
-    stdout_path: &Path,
-    stderr_log: &Path,
-) -> Result<i32, Fail> {
-    let out = open_nofollow_trunc(stdout_path)?;
-    let err = open_nofollow_trunc(stderr_log)?;
-    let mut c = Command::new(&cmd.argv[0]);
-    for name in unset_env {
-        c.env_remove(name);
-    }
-    c.args(&cmd.argv[1..])
-        .envs(base_env)
-        .envs(&cmd.env)
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(out))
-        .stderr(Stdio::from(err));
-    // SAFETY: setpgid is async-signal-safe and runs before the child execs.
-    unsafe {
-        c.pre_exec(|| {
-            if libc::setpgid(0, 0) == 0 {
-                Ok(())
-            } else {
-                Err(std::io::Error::last_os_error())
-            }
-        });
-    }
-    let mut child = match c.spawn() {
-        Ok(ch) => ch,
-        Err(e) => {
-            let start_error = format!("cannot start {}: {e}\n", cmd.argv[0]);
-            let _ = crate::util::write_atomic(stderr_log, start_error.as_bytes());
-            return Ok(127);
-        }
-    };
-    wait_with_signal_forward(&mut child)
-}
-
 /// Run `cmd`, capturing stdout in memory (so secrets such as environment dumps
 /// never touch disk) while logging stderr to `stderr_log` with `O_NOFOLLOW`.
 pub fn exec_capture_stdout(

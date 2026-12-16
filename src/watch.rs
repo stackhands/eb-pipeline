@@ -489,20 +489,22 @@ fn refusal_quote(log: &Path) -> String {
 pub fn probe(p: &Planner, work: &Path) -> Result<(Probe, BTreeMap<String, String>), Fail> {
     let w = p.scope.site.watch_on().expect("[watch] is on");
     let target = &p.scope.target.name;
-    let out = work.join("eessi.env");
+    // The dump holds the whole environment, a webhook's URL among it, and
+    // the work directory can outlive the run, so it comes back through a pipe.
     let inner = vec![
         crate::util::self_exe(),
         "exec".into(),
         "env-dump".into(),
-        out.display().to_string(),
+        "-".into(),
     ];
     let cmd = p.plan_role_cmd("watch", inner)?;
     let log_path = work.join("eessi-probe.log");
-    let code = exec_logged(&cmd, &p.scope.env(), &p.scope.eessi_unset_env(), &log_path)?;
-    let bytes = std::fs::read(&out).unwrap_or_default();
-    // The dump holds the whole environment, a webhook's URL among it, and
-    // the work directory can outlive the run.
-    let _ = std::fs::remove_file(&out);
+    let (code, bytes) = crate::run::exec_capture_stdout(
+        &cmd,
+        &p.scope.env(),
+        &p.scope.eessi_unset_env(),
+        &log_path,
+    )?;
     if code != 0 || bytes.is_empty() {
         return Err(Fail::new(
             exit::TEMPFAIL,
