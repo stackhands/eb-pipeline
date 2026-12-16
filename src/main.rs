@@ -1917,9 +1917,6 @@ fn append_summary(result: &Path, summary: &Path) {
     }
 }
 
-/// `lines` with `-f` added to each that starts with a name of `force`,
-/// and whether any did; a name that is not an easyconfig file name is
-/// refused with 78.
 /// Refuse the lines `[build_types.NAME]` keeps out of a build of that type:
 /// one that carries a refused option, or names a refused easyconfig.
 fn refuse_strays(s: &schema::Site, build_type: &str, lines: &[util::ListLine]) -> Result<(), Fail> {
@@ -1962,6 +1959,9 @@ fn refuse_strays(s: &schema::Site, build_type: &str, lines: &[util::ListLine]) -
     ))
 }
 
+/// `lines` with `-f` added to each that starts with a name of `force`,
+/// and whether any did; a name that is not an easyconfig file name is
+/// refused with 78.
 fn force_lines(
     mut lines: Vec<util::ListLine>,
     force: &[String],
