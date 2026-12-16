@@ -16,7 +16,9 @@ const FORCE: [&str; 3] = ["-f", "--force", "-force"];
 /// A list line that forces a reinstall: its number, counted from 1, and its text.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Forced {
+    /// The line's number in the list, counted from 1.
     pub line: usize,
+    /// The line, trimmed.
     pub text: String,
 }
 
@@ -46,7 +48,9 @@ pub fn forced(text: &str) -> Vec<Forced> {
 /// The commit and author address of one line, from `git blame --porcelain`.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Blame {
+    /// The commit that last changed the line.
     pub commit: String,
+    /// The address of that commit's author.
     pub email: String,
 }
 

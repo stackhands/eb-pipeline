@@ -163,14 +163,20 @@ pub fn static_elf(b: &[u8]) -> bool {
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JobSpec {
+    /// The spec format; it must be the one this build reads.
     pub schema: String,
+    /// Variables set on top of the guest's base environment.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// Programs run before the job, each an absolute argv.
     #[serde(default)]
     pub checks: Vec<Vec<String>>,
+    /// Absolute directories created before the job.
     #[serde(default)]
     pub mkdirs: Vec<PathBuf>,
+    /// The absolute working directory of the job.
     pub cwd: PathBuf,
+    /// The job: an absolute program and its arguments.
     pub argv: Vec<String>,
 }
 
@@ -414,17 +420,29 @@ fn verify_home(
 /// The guest's parameters, from the kernel command line.
 #[derive(Debug, Default, PartialEq)]
 pub struct Params {
+    /// `kb.uid`: the build user's uid.
     pub uid: u32,
+    /// `kb.gid`: the build user's primary gid.
     pub gid: u32,
+    /// `kb.groups`: the user's supplementary gids.
     pub groups: Vec<u32>,
+    /// `kb.user`: the build user's name.
     pub user: String,
+    /// `kb.job`: the job spec, an absolute path inside the guest.
     pub job: PathBuf,
+    /// `kb.cwd`: the job's absolute working directory.
     pub cwd: PathBuf,
+    /// `kb.home`: the build user's home.
     pub home: PathBuf,
+    /// `kb.root`: the virtiofs tag mounted read-only as the root.
     pub root: String,
+    /// `kb.share`: each extra share as tag, read-only, and mount point.
     pub shares: Vec<(String, bool, PathBuf)>,
+    /// `kb.view`: a directory replaced by a tmpfs of links.
     pub view: Option<PathBuf>,
+    /// `kb.link`: each link in the view and its target.
     pub links: Vec<(PathBuf, PathBuf)>,
+    /// `kb.identity`: a directory with the passwd, group and hosts files to use.
     pub identity: Option<PathBuf>,
 }
 
