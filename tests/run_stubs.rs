@@ -32,6 +32,11 @@ case "$sub" in
     exit 0;;
   admit)
     n=$(cat "$D/admit.count" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$D/admit.count"
+    if [ -n "${STUB_ADMIT_FAIL_EXIT:-}" ] && [ "$n" -le "${STUB_ADMIT_FAIL_UNTIL:-1000}" ]; then
+      echo "srun: error: Unable to create step for job 1: Job/step already completing or completed" >&2
+      [ -n "${STUB_ADMIT_FAIL_JSON:-}" ] && printf '%s\n' "$STUB_ADMIT_FAIL_JSON"
+      exit "$STUB_ADMIT_FAIL_EXIT"
+    fi
     ok="${STUB_ADMIT_OK_AT:-1}"
     if [ "$ok" -gt 0 ] && [ "$n" -ge "$ok" ]; then
       res=""; job=""
@@ -1397,6 +1402,99 @@ fn admission_admitted_on_second_attempt() {
     assert_eq!(r["admission"][0]["attempts"], 2);
     assert_eq!(r["admission"][0]["outcome"], "admitted");
     assert_eq!(calls(&env, "eb.calls").len(), 2);
+}
+
+#[test]
+fn an_admission_step_that_never_started_is_retried() {
+    let env = setup(ADMISSION);
+    let o = go(
+        &env,
+        LIST,
+        &[
+            ("STUB_ADMIT_FAIL_EXIT", "1"),
+            ("STUB_ADMIT_FAIL_UNTIL", "1"),
+        ],
+    );
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    assert!(
+        o.stderr
+            .contains("the admission step did not start (exit 1) on attempt 1 of 3"),
+        "{}",
+        o.stderr
+    );
+    let r = o.result.unwrap();
+    assert_eq!(r["admission"][0]["attempts"], 2);
+    assert_eq!(r["admission"][0]["outcome"], "admitted");
+    assert_eq!(calls(&env, "eb.calls").len(), 2);
+}
+
+#[test]
+fn an_admission_step_that_never_starts_fails_after_the_last_attempt() {
+    let env = setup(ADMISSION);
+    let o = go(&env, LIST, &[("STUB_ADMIT_FAIL_EXIT", "1")]);
+    assert_eq!(o.code, 1, "{}", o.stderr);
+    assert!(
+        o.stderr
+            .contains("admission failed: the admission step never started (exit 1) in 3 attempts"),
+        "{}",
+        o.stderr
+    );
+    assert_eq!(calls(&env, "admit.count"), ["3"]);
+    assert!(
+        calls(&env, "eb.calls").is_empty(),
+        "no build step may start"
+    );
+    let r = o.result.unwrap();
+    assert_eq!(r["admission"][0]["attempts"], 3);
+    assert_eq!(r["admission"][0]["outcome"], "failed");
+    assert!(r["admission"][0].get("last_json").is_none());
+    assert_eq!(result_phase(&r, "admission")["status"], "failed");
+}
+
+#[test]
+fn a_failed_stack_admit_that_reported_json_ends_the_run_at_once() {
+    let env = setup(ADMISSION);
+    let o = go(
+        &env,
+        LIST,
+        &[
+            ("STUB_ADMIT_FAIL_EXIT", "1"),
+            (
+                "STUB_ADMIT_FAIL_JSON",
+                r#"{"error":"quota source unreadable"}"#,
+            ),
+        ],
+    );
+    assert_eq!(o.code, 1, "{}", o.stderr);
+    assert!(
+        o.stderr.contains("admission failed: stack admit exited 1"),
+        "{}",
+        o.stderr
+    );
+    assert_eq!(calls(&env, "admit.count"), ["1"]);
+    let r = o.result.unwrap();
+    assert_eq!(r["admission"][0]["attempts"], 1);
+    assert_eq!(r["admission"][0]["outcome"], "failed");
+    assert_eq!(
+        r["admission"][0]["last_json"],
+        r#"{"error":"quota source unreadable"}"#
+    );
+}
+
+#[test]
+fn a_stack_admit_usage_error_ends_the_run_with_usage() {
+    let env = setup(ADMISSION);
+    let o = go(&env, LIST, &[("STUB_ADMIT_FAIL_EXIT", "2")]);
+    assert_eq!(o.code, 2, "{}", o.stderr);
+    assert!(
+        o.stderr.contains("admission failed: stack admit exited 2"),
+        "{}",
+        o.stderr
+    );
+    assert_eq!(calls(&env, "admit.count"), ["1"]);
+    let r = o.result.unwrap();
+    assert_eq!(r["admission"][0]["attempts"], 1);
+    assert_eq!(r["admission"][0]["outcome"], "failed");
 }
 
 /// Put the reservations and the admission lock under the test directory;
