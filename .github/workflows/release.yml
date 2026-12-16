@@ -95,9 +95,16 @@ jobs:
       - name: install dist
         shell: bash
         run: .github/scripts/install-dist.sh
+      # ring (the TLS provider of `install`) compiles C, and cc-rs finds no
+      # musl compiler on a stock runner; musl-gcc is the one for the
+      # runner's own architecture.
+      - name: install the musl C compiler
+        shell: bash
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends musl-tools
       - name: build archive
         shell: bash
         run: |
+          export "CC_$(echo "${{ matrix.target }}" | tr - _)=musl-gcc"
           dist build --tag="${GITHUB_REF_NAME}" --artifacts=local --target="${{ matrix.target }}" --print=linkage --output-format=json > dist-manifest.json
           echo "paths<<EOF" >> "$GITHUB_ENV"
           dist print-upload-files-from-manifest --manifest dist-manifest.json >> "$GITHUB_ENV"
