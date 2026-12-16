@@ -46,9 +46,13 @@ buildenv\:"\`stack buildenv\` on a plain build list, failing while a toolchain o
 '--easybuild-version=[EasyBuild release \`X.Y.Z\`. Overrides \`eb-X.Y.Z\` in the list file name]:EASYBUILD_VERSION:_default' \
 '--gap-out=[Write eb-stack'\''s gap report files into this directory. Needs \`--site\`; with only \`--check-from-commit\` it has no effect]:GAP_OUT:_files' \
 '--generation=[Toolchain generation passed to \`eb-stack stack gap\`. Needs \`--site\`]:GENERATION:_default' \
+'*--installed=[Check what is installed under these software trees, or under licences.audit_roots when none is named, against \[licences\]\: the group and others'\'' permissions of each version directory, the licence check in the binaries of an exempt version, and closed build logs. Exits 1 on a problem. Needs \`--site\`]::ROOT:_files' \
 '--probe-tools[Run each needed tool'\''s \`--version\` and enforce min_version. On a \`local\` site, also warn when this host lacks \`eb\` or the module tool EasyBuild uses. Needs \`--site\`]' \
 '--check-from-commit[Ask \`eb-stack stack from-commit\` whether pins are already in the EasyBuild release tag]' \
 '--shadow[Also write \`stack shadow\` JavaScript Object Notation (JSON) output to \`DIR/shadow.json\`. Needs \`--site\`]' \
+'--licences[Check every easyconfig of a licensed package in filesystems.configs_repo against \[licences\]\: below its threshold it needs a group, at or above it the recipe or a patch it applies carries the licence key check. Exits 1 on a problem. Needs \`--site\`]' \
+'--built-sources[Rebuild each \[\[built_sources\]\] tarball from HEAD of filesystems.configs_repo and compare it with the committed tarball and the SHA-256 its recipes declare. Exits 1 on drift. Needs \`--site\`]' \
+'(--built-sources)--write-built-sources[Write each \[\[built_sources\]\] tarball as HEAD'\''s content archives, and name the recipes whose declared SHA-256 is to change]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -141,12 +145,15 @@ _arguments "${_arguments_options[@]}" : \
 '--metrics-file=[Atomically write Prometheus metrics here when the run ends]:METRICS_FILE:_files' \
 '--shard-plan=[Directory written by \`stack shard\`; reuse its units without replanning]:SHARD_PLAN:_files' \
 '--node=[Node size for \`--oom-preflight\`, as \`CORES\:MEMORY_MIB\[\:TARGET\]\`]:NODE:_default' \
-'--summary=[Append one row per line of the result to this file, as \`EASYCONFIG STATUS\[\: note\]\`, whatever the run'\''s status]:SUMMARY:_files' \
+'--summary=[Append one row per line of the result to this file, as \`EASYCONFIG STATUS\[\: note\]\`, whatever the run'\''s status; nothing when the run wrote no result]:SUMMARY:_files' \
 '--resume-result=[Continue from this result when its input digest still matches. Needs \`\[resume\] enabled\`]:FILE:_files' \
 '--verify-package-plan[Run ecosystem-native checks after a package-plan build]' \
 '--require-offline[Run phases after source prefetch through sources.offline_wrapper]' \
 '(--resume-result)--dry-run[Print the commands that would run and start nothing]' \
 '--oom-preflight[Ask \`eb-stack stack oom\` whether any planned package exceeds this node]' \
+'--verify-install[Before anything starts, check what \`install --verify\` checks\: every installed program has its pinned SHA-256]' \
+'--check-licences[Before anything starts, run the checks of \`check --licences\`]' \
+'--check-built-sources[Before anything starts, run the checks of \`check --built-sources\`]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -373,11 +380,125 @@ _arguments "${_arguments_options[@]}" : \
 '--help[Print help]' \
 && ret=0
 ;;
+(cache)
+_arguments "${_arguments_options[@]}" : \
+'--site=[Site file]:SITE:_files' \
+'--target=[Target name]:TARGET:_default' \
+'--build-type=[Apply this build type'\''s overrides]:BUILD_TYPE:_default' \
+'--run-id=[Run id the command sees as EB_PIPELINE_RUN_ID]:RUN_ID:_default' \
+'--log=[File the command'\''s output goes to]:LOG:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
 (modules)
 _arguments "${_arguments_options[@]}" : \
 '-h[Print help]' \
 '--help[Print help]' \
 '*::argv -- The command:_default' \
+&& ret=0
+;;
+(log-dir)
+_arguments "${_arguments_options[@]}" : \
+'-h[Print help]' \
+'--help[Print help]' \
+':dir -- The directory, an absolute path:_files' \
+&& ret=0
+;;
+(clear-locks)
+_arguments "${_arguments_options[@]}" : \
+'--site-prefix=[The target'\''s site prefix\: also remove the \`*.lock\` entries of the software trees under PREFIX/versions/*/software/linux]:SITE_PREFIX:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(clean-trees)
+_arguments "${_arguments_options[@]}" : \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(kvm)
+_arguments "${_arguments_options[@]}" : \
+'--runtime-root=[Pinned QEMU helper directory (KB_RUNTIME_ROOT when absent)]:RUNTIME_ROOT:_files' \
+'--receipt-digest=[SHA-256 of the admitted context receipt, lowercase hex]:RECEIPT_DIGEST:_default' \
+'--root=[Guest root filesystem, exported read-only]:ROOT:_files' \
+'*--ro=[Extra read-only share at the same absolute path]:RO:_files' \
+'*--rw=[Writable share at the same absolute path]:RW:_files' \
+'--cpus=[vCPUs]:CPUS:_default' \
+'--mem=[Guest RAM, MiB]:MEM:_default' \
+'--cpu=[QEMU -cpu string; must contain ,enforce (KB_CPU, else the Ice Lake candidate)]:CPU:_default' \
+'--home=[HOME inside the guest; the first --rw share when absent]:HOME:_files' \
+'--cwd=[Working directory inside the guest; HOME when absent]:CWD:_files' \
+'--logdir=[Host directory for console.log, status and the virtiofsd logs]:LOGDIR:_files' \
+'--timeout=[Stop the guest after SEC seconds]:TIMEOUT:_default' \
+'--site-arch=[The site architecture root, kb.arch; a physical directory]:SITE_ARCH:_files' \
+'--identity=[The guest'\''s identity files, kb.identity]:IDENTITY:_files' \
+'--kvm-device=[The KVM device]:KVM_DEVICE:_files' \
+'--guest-init=[A static eb-pipeline that becomes the guest'\''s PID 1; the job is then a guest job spec (JSON) and no shell runs in the guest]:GUEST_INIT:_files' \
+'*--guest-link=[A link in the guest'\''s view directory, LINK=TARGET (with --guest-init)]:LINK=TARGET:_default' \
+'--shell[Debug\: an interactive guest shell instead of the job]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'::job -- The job script, or the guest job spec with --guest-init:_files' \
+&& ret=0
+;;
+(guest-job)
+_arguments "${_arguments_options[@]}" : \
+'-h[Print help]' \
+'--help[Print help]' \
+':spec -- The job spec:_files' \
+&& ret=0
+;;
+(staged-prepare)
+_arguments "${_arguments_options[@]}" : \
+'--gid=[The numeric group of the line'\''s licence; none changes nothing]:GID:_default' \
+'-h[Print help]' \
+'--help[Print help]' \
+':context -- The run'\''s prepare-context.json:_files' \
+&& ret=0
+;;
+(update-checkout)
+_arguments "${_arguments_options[@]}" : \
+'--git=[git, by absolute path]:GIT:_files' \
+'--repo=[The checkout, by absolute path]:REPO:_files' \
+'--branch=[The branch to check out first]:BRANCH:_default' \
+'--modes=[The permission pass that follows the update]:MODES:((easyconfigs\:"One-letter directories readable by all, the rest closed to group and others"
+easyblocks\:"Each top-level entry readable by group and others"))' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+&& ret=0
+;;
+(force-flags)
+_arguments "${_arguments_options[@]}" : \
+'--git=[git, by absolute path]:GIT:_files' \
+'--sendmail=[sendmail, by absolute path; without it nothing is sent]:SENDMAIL:_files' \
+'--repo=[The checkout that holds LIST]:REPO:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+':list -- The build list:_files' \
+&& ret=0
+;;
+(guest-home)
+_arguments "${_arguments_options[@]}" : \
+'-h[Print help]' \
+'--help[Print help]' \
+':selected -- The host'\''s selection (JSON):_files' \
+':verified -- Where the verified record goes:_files' \
+&& ret=0
+;;
+(receipt)
+_arguments "${_arguments_options[@]}" : \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::args -- The operation and its arguments:_default' \
+&& ret=0
+;;
+(cache-finalize)
+_arguments "${_arguments_options[@]}" : \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::argv -- The finaliser and its arguments:_default' \
 && ret=0
 ;;
 (env-dump)
@@ -427,7 +548,55 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(cache)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (modules)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(log-dir)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(clear-locks)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(clean-trees)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(kvm)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(guest-job)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(staged-prepare)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(update-checkout)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(force-flags)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(guest-home)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(receipt)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(cache-finalize)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -450,6 +619,14 @@ esac
         esac
     ;;
 esac
+;;
+(run-batch)
+_arguments "${_arguments_options[@]}" : \
+'--spec=[JSON batch specification written by \`eb-pipeline run\`]:SPEC:_files' \
+'--report=[Destination path for the atomic JSON batch report]:REPORT:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
 ;;
 (help)
 _arguments "${_arguments_options[@]}" : \
@@ -583,7 +760,55 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(cache)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (modules)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(log-dir)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(clear-locks)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(clean-trees)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(kvm)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(guest-job)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(staged-prepare)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(update-checkout)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(force-flags)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(guest-home)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(receipt)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(cache-finalize)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -598,6 +823,10 @@ _arguments "${_arguments_options[@]}" : \
         esac
     ;;
 esac
+;;
+(run-batch)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
 ;;
 (help)
 _arguments "${_arguments_options[@]}" : \
@@ -633,6 +862,7 @@ _eb-pipeline_commands() {
 'man:Generate a section 1 man page from the clap command definition' \
 'anchor-hold:The admission anchor'\''s batch program\: waits until the job is cancelled. \`run\` writes it as the \`#!\` line of the anchor'\''s script' \
 'exec:The steps a planned command runs on its node before the command itself; eb-pipeline writes these into the commands it plans' \
+'run-batch:Execute a grouped prelude batch spec inside a single scheduler allocation' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'eb-pipeline commands' commands "$@"
@@ -708,17 +938,49 @@ _eb-pipeline__subcmd__exec_commands() {
 'commit-pins:Give a bare easybuild-easyconfigs repository the commits a list'\''s \`--from-commit\` lines pin, then run the command' \
 'shard-paths:Add the installed module trees and robot paths of this environment to a \`stack shard\` command, then run it' \
 'licence-apply:Apply the site'\''s licence permissions to what one line installed' \
+'cache:Run a target'\''s \`\[caches\] command\` as \`run\` runs it after a clean build\: in the target'\''s cache allocation, with its module wrapper and environment. A site with caches off, or a target with no cache entry, exits 0' \
 'modules:Load the site'\''s modules through Lmod, then run the command' \
+'log-dir:Create DIR and print its physical path as this node resolves it' \
+'clear-locks:Remove \$EASYBUILD_INSTALLPATH_SOFTWARE/.locks, the EasyBuild installation locks an earlier run left' \
+'clean-trees:Empty \$EASYBUILD_INSTALLPATH_MODULES and \$EASYBUILD_INSTALLPATH_SOFTWARE before a regression build; dot-entries stay' \
+'kvm:Run one job script in a disposable KVM guest as this user' \
+'guest-job:Run a guest job spec (JSON)\: its checks, directories and working directory, then its program in place of this process' \
+'staged-prepare:eb-staged-rebuild'\''s preparation program\: with \`--gid\`, the staged trees and prepared module files of CONTEXT get the group and lose every permission of others before the swap' \
+'update-checkout:Move a checkout to its remote branch with \`git fetch origin\` and \`git reset --keep @{upstream}\`, then set the permissions MODES names on its top-level entries, without following a link' \
+'force-flags:Name the lines of LIST that force a reinstall (\`-f\`, \`--force\`) with the commit and author \`git blame\` records for each; with \`--sendmail\`, remind each author to remove the flag once the install is done' \
+'guest-home:Check the private home the host selected for a guest job and record the check in VERIFIED (status 120 when it does not hold)' \
+'receipt:The admission receipt of a guest phase\: \`freeze RECEIPT CONTEXT\`, \`check|verify RECEIPT CMDLINE CONTEXT\`, or \`check-running RECEIPT CMDLINE CONTEXT LIST FOOTPRINT ARGV...\` (status 2 on a refusal)' \
+'cache-finalize:Run a site'\''s cache finaliser as \`\[caches\] finalize\` describes it\: modules through Lmod, then the pinned configuration'\''s private copy' \
 'env-dump:Write the environment to FILE, NUL-separated' \
 'capture:Run the command with its standard output in FILE' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'eb-pipeline exec commands' commands "$@"
 }
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__cache_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__cache_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec cache commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__cache-finalize_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__cache-finalize_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec cache-finalize commands' commands "$@"
+}
 (( $+functions[_eb-pipeline__subcmd__exec__subcmd__capture_commands] )) ||
 _eb-pipeline__subcmd__exec__subcmd__capture_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline exec capture commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__clean-trees_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__clean-trees_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec clean-trees commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__clear-locks_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__clear-locks_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec clear-locks commands' commands "$@"
 }
 (( $+functions[_eb-pipeline__subcmd__exec__subcmd__commit-pins_commands] )) ||
 _eb-pipeline__subcmd__exec__subcmd__commit-pins_commands() {
@@ -730,6 +992,21 @@ _eb-pipeline__subcmd__exec__subcmd__env-dump_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline exec env-dump commands' commands "$@"
 }
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__force-flags_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__force-flags_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec force-flags commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__guest-home_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__guest-home_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec guest-home commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__guest-job_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__guest-job_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec guest-job commands' commands "$@"
+}
 (( $+functions[_eb-pipeline__subcmd__exec__subcmd__help_commands] )) ||
 _eb-pipeline__subcmd__exec__subcmd__help_commands() {
     local commands; commands=(
@@ -738,17 +1015,49 @@ _eb-pipeline__subcmd__exec__subcmd__help_commands() {
 'commit-pins:Give a bare easybuild-easyconfigs repository the commits a list'\''s \`--from-commit\` lines pin, then run the command' \
 'shard-paths:Add the installed module trees and robot paths of this environment to a \`stack shard\` command, then run it' \
 'licence-apply:Apply the site'\''s licence permissions to what one line installed' \
+'cache:Run a target'\''s \`\[caches\] command\` as \`run\` runs it after a clean build\: in the target'\''s cache allocation, with its module wrapper and environment. A site with caches off, or a target with no cache entry, exits 0' \
 'modules:Load the site'\''s modules through Lmod, then run the command' \
+'log-dir:Create DIR and print its physical path as this node resolves it' \
+'clear-locks:Remove \$EASYBUILD_INSTALLPATH_SOFTWARE/.locks, the EasyBuild installation locks an earlier run left' \
+'clean-trees:Empty \$EASYBUILD_INSTALLPATH_MODULES and \$EASYBUILD_INSTALLPATH_SOFTWARE before a regression build; dot-entries stay' \
+'kvm:Run one job script in a disposable KVM guest as this user' \
+'guest-job:Run a guest job spec (JSON)\: its checks, directories and working directory, then its program in place of this process' \
+'staged-prepare:eb-staged-rebuild'\''s preparation program\: with \`--gid\`, the staged trees and prepared module files of CONTEXT get the group and lose every permission of others before the swap' \
+'update-checkout:Move a checkout to its remote branch with \`git fetch origin\` and \`git reset --keep @{upstream}\`, then set the permissions MODES names on its top-level entries, without following a link' \
+'force-flags:Name the lines of LIST that force a reinstall (\`-f\`, \`--force\`) with the commit and author \`git blame\` records for each; with \`--sendmail\`, remind each author to remove the flag once the install is done' \
+'guest-home:Check the private home the host selected for a guest job and record the check in VERIFIED (status 120 when it does not hold)' \
+'receipt:The admission receipt of a guest phase\: \`freeze RECEIPT CONTEXT\`, \`check|verify RECEIPT CMDLINE CONTEXT\`, or \`check-running RECEIPT CMDLINE CONTEXT LIST FOOTPRINT ARGV...\` (status 2 on a refusal)' \
+'cache-finalize:Run a site'\''s cache finaliser as \`\[caches\] finalize\` describes it\: modules through Lmod, then the pinned configuration'\''s private copy' \
 'env-dump:Write the environment to FILE, NUL-separated' \
 'capture:Run the command with its standard output in FILE' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'eb-pipeline exec help commands' commands "$@"
 }
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__help__subcmd__cache_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__help__subcmd__cache_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec help cache commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__help__subcmd__cache-finalize_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__help__subcmd__cache-finalize_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec help cache-finalize commands' commands "$@"
+}
 (( $+functions[_eb-pipeline__subcmd__exec__subcmd__help__subcmd__capture_commands] )) ||
 _eb-pipeline__subcmd__exec__subcmd__help__subcmd__capture_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline exec help capture commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__help__subcmd__clean-trees_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__help__subcmd__clean-trees_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec help clean-trees commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__help__subcmd__clear-locks_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__help__subcmd__clear-locks_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec help clear-locks commands' commands "$@"
 }
 (( $+functions[_eb-pipeline__subcmd__exec__subcmd__help__subcmd__commit-pins_commands] )) ||
 _eb-pipeline__subcmd__exec__subcmd__help__subcmd__commit-pins_commands() {
@@ -760,6 +1069,21 @@ _eb-pipeline__subcmd__exec__subcmd__help__subcmd__env-dump_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline exec help env-dump commands' commands "$@"
 }
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__help__subcmd__force-flags_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__help__subcmd__force-flags_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec help force-flags commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__help__subcmd__guest-home_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__help__subcmd__guest-home_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec help guest-home commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__help__subcmd__guest-job_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__help__subcmd__guest-job_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec help guest-job commands' commands "$@"
+}
 (( $+functions[_eb-pipeline__subcmd__exec__subcmd__help__subcmd__help_commands] )) ||
 _eb-pipeline__subcmd__exec__subcmd__help__subcmd__help_commands() {
     local commands; commands=()
@@ -770,10 +1094,20 @@ _eb-pipeline__subcmd__exec__subcmd__help__subcmd__job-dir_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline exec help job-dir commands' commands "$@"
 }
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__help__subcmd__kvm_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__help__subcmd__kvm_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec help kvm commands' commands "$@"
+}
 (( $+functions[_eb-pipeline__subcmd__exec__subcmd__help__subcmd__licence-apply_commands] )) ||
 _eb-pipeline__subcmd__exec__subcmd__help__subcmd__licence-apply_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline exec help licence-apply commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__help__subcmd__log-dir_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__help__subcmd__log-dir_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec help log-dir commands' commands "$@"
 }
 (( $+functions[_eb-pipeline__subcmd__exec__subcmd__help__subcmd__modules_commands] )) ||
 _eb-pipeline__subcmd__exec__subcmd__help__subcmd__modules_commands() {
@@ -785,20 +1119,45 @@ _eb-pipeline__subcmd__exec__subcmd__help__subcmd__rebuild_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline exec help rebuild commands' commands "$@"
 }
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__help__subcmd__receipt_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__help__subcmd__receipt_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec help receipt commands' commands "$@"
+}
 (( $+functions[_eb-pipeline__subcmd__exec__subcmd__help__subcmd__shard-paths_commands] )) ||
 _eb-pipeline__subcmd__exec__subcmd__help__subcmd__shard-paths_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline exec help shard-paths commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__help__subcmd__staged-prepare_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__help__subcmd__staged-prepare_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec help staged-prepare commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__help__subcmd__update-checkout_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__help__subcmd__update-checkout_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec help update-checkout commands' commands "$@"
 }
 (( $+functions[_eb-pipeline__subcmd__exec__subcmd__job-dir_commands] )) ||
 _eb-pipeline__subcmd__exec__subcmd__job-dir_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline exec job-dir commands' commands "$@"
 }
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__kvm_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__kvm_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec kvm commands' commands "$@"
+}
 (( $+functions[_eb-pipeline__subcmd__exec__subcmd__licence-apply_commands] )) ||
 _eb-pipeline__subcmd__exec__subcmd__licence-apply_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline exec licence-apply commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__log-dir_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__log-dir_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec log-dir commands' commands "$@"
 }
 (( $+functions[_eb-pipeline__subcmd__exec__subcmd__modules_commands] )) ||
 _eb-pipeline__subcmd__exec__subcmd__modules_commands() {
@@ -810,10 +1169,25 @@ _eb-pipeline__subcmd__exec__subcmd__rebuild_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline exec rebuild commands' commands "$@"
 }
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__receipt_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__receipt_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec receipt commands' commands "$@"
+}
 (( $+functions[_eb-pipeline__subcmd__exec__subcmd__shard-paths_commands] )) ||
 _eb-pipeline__subcmd__exec__subcmd__shard-paths_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline exec shard-paths commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__staged-prepare_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__staged-prepare_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec staged-prepare commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__exec__subcmd__update-checkout_commands] )) ||
+_eb-pipeline__subcmd__exec__subcmd__update-checkout_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline exec update-checkout commands' commands "$@"
 }
 (( $+functions[_eb-pipeline__subcmd__explain_commands] )) ||
 _eb-pipeline__subcmd__explain_commands() {
@@ -841,6 +1215,7 @@ _eb-pipeline__subcmd__help_commands() {
 'man:Generate a section 1 man page from the clap command definition' \
 'anchor-hold:The admission anchor'\''s batch program\: waits until the job is cancelled. \`run\` writes it as the \`#!\` line of the anchor'\''s script' \
 'exec:The steps a planned command runs on its node before the command itself; eb-pipeline writes these into the commands it plans' \
+'run-batch:Execute a grouped prelude batch spec inside a single scheduler allocation' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'eb-pipeline help commands' commands "$@"
@@ -891,16 +1266,48 @@ _eb-pipeline__subcmd__help__subcmd__exec_commands() {
 'commit-pins:Give a bare easybuild-easyconfigs repository the commits a list'\''s \`--from-commit\` lines pin, then run the command' \
 'shard-paths:Add the installed module trees and robot paths of this environment to a \`stack shard\` command, then run it' \
 'licence-apply:Apply the site'\''s licence permissions to what one line installed' \
+'cache:Run a target'\''s \`\[caches\] command\` as \`run\` runs it after a clean build\: in the target'\''s cache allocation, with its module wrapper and environment. A site with caches off, or a target with no cache entry, exits 0' \
 'modules:Load the site'\''s modules through Lmod, then run the command' \
+'log-dir:Create DIR and print its physical path as this node resolves it' \
+'clear-locks:Remove \$EASYBUILD_INSTALLPATH_SOFTWARE/.locks, the EasyBuild installation locks an earlier run left' \
+'clean-trees:Empty \$EASYBUILD_INSTALLPATH_MODULES and \$EASYBUILD_INSTALLPATH_SOFTWARE before a regression build; dot-entries stay' \
+'kvm:Run one job script in a disposable KVM guest as this user' \
+'guest-job:Run a guest job spec (JSON)\: its checks, directories and working directory, then its program in place of this process' \
+'staged-prepare:eb-staged-rebuild'\''s preparation program\: with \`--gid\`, the staged trees and prepared module files of CONTEXT get the group and lose every permission of others before the swap' \
+'update-checkout:Move a checkout to its remote branch with \`git fetch origin\` and \`git reset --keep @{upstream}\`, then set the permissions MODES names on its top-level entries, without following a link' \
+'force-flags:Name the lines of LIST that force a reinstall (\`-f\`, \`--force\`) with the commit and author \`git blame\` records for each; with \`--sendmail\`, remind each author to remove the flag once the install is done' \
+'guest-home:Check the private home the host selected for a guest job and record the check in VERIFIED (status 120 when it does not hold)' \
+'receipt:The admission receipt of a guest phase\: \`freeze RECEIPT CONTEXT\`, \`check|verify RECEIPT CMDLINE CONTEXT\`, or \`check-running RECEIPT CMDLINE CONTEXT LIST FOOTPRINT ARGV...\` (status 2 on a refusal)' \
+'cache-finalize:Run a site'\''s cache finaliser as \`\[caches\] finalize\` describes it\: modules through Lmod, then the pinned configuration'\''s private copy' \
 'env-dump:Write the environment to FILE, NUL-separated' \
 'capture:Run the command with its standard output in FILE' \
     )
     _describe -t commands 'eb-pipeline help exec commands' commands "$@"
 }
+(( $+functions[_eb-pipeline__subcmd__help__subcmd__exec__subcmd__cache_commands] )) ||
+_eb-pipeline__subcmd__help__subcmd__exec__subcmd__cache_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline help exec cache commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__help__subcmd__exec__subcmd__cache-finalize_commands] )) ||
+_eb-pipeline__subcmd__help__subcmd__exec__subcmd__cache-finalize_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline help exec cache-finalize commands' commands "$@"
+}
 (( $+functions[_eb-pipeline__subcmd__help__subcmd__exec__subcmd__capture_commands] )) ||
 _eb-pipeline__subcmd__help__subcmd__exec__subcmd__capture_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline help exec capture commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__help__subcmd__exec__subcmd__clean-trees_commands] )) ||
+_eb-pipeline__subcmd__help__subcmd__exec__subcmd__clean-trees_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline help exec clean-trees commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__help__subcmd__exec__subcmd__clear-locks_commands] )) ||
+_eb-pipeline__subcmd__help__subcmd__exec__subcmd__clear-locks_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline help exec clear-locks commands' commands "$@"
 }
 (( $+functions[_eb-pipeline__subcmd__help__subcmd__exec__subcmd__commit-pins_commands] )) ||
 _eb-pipeline__subcmd__help__subcmd__exec__subcmd__commit-pins_commands() {
@@ -912,15 +1319,40 @@ _eb-pipeline__subcmd__help__subcmd__exec__subcmd__env-dump_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline help exec env-dump commands' commands "$@"
 }
+(( $+functions[_eb-pipeline__subcmd__help__subcmd__exec__subcmd__force-flags_commands] )) ||
+_eb-pipeline__subcmd__help__subcmd__exec__subcmd__force-flags_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline help exec force-flags commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__help__subcmd__exec__subcmd__guest-home_commands] )) ||
+_eb-pipeline__subcmd__help__subcmd__exec__subcmd__guest-home_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline help exec guest-home commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__help__subcmd__exec__subcmd__guest-job_commands] )) ||
+_eb-pipeline__subcmd__help__subcmd__exec__subcmd__guest-job_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline help exec guest-job commands' commands "$@"
+}
 (( $+functions[_eb-pipeline__subcmd__help__subcmd__exec__subcmd__job-dir_commands] )) ||
 _eb-pipeline__subcmd__help__subcmd__exec__subcmd__job-dir_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline help exec job-dir commands' commands "$@"
 }
+(( $+functions[_eb-pipeline__subcmd__help__subcmd__exec__subcmd__kvm_commands] )) ||
+_eb-pipeline__subcmd__help__subcmd__exec__subcmd__kvm_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline help exec kvm commands' commands "$@"
+}
 (( $+functions[_eb-pipeline__subcmd__help__subcmd__exec__subcmd__licence-apply_commands] )) ||
 _eb-pipeline__subcmd__help__subcmd__exec__subcmd__licence-apply_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline help exec licence-apply commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__help__subcmd__exec__subcmd__log-dir_commands] )) ||
+_eb-pipeline__subcmd__help__subcmd__exec__subcmd__log-dir_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline help exec log-dir commands' commands "$@"
 }
 (( $+functions[_eb-pipeline__subcmd__help__subcmd__exec__subcmd__modules_commands] )) ||
 _eb-pipeline__subcmd__help__subcmd__exec__subcmd__modules_commands() {
@@ -932,10 +1364,25 @@ _eb-pipeline__subcmd__help__subcmd__exec__subcmd__rebuild_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline help exec rebuild commands' commands "$@"
 }
+(( $+functions[_eb-pipeline__subcmd__help__subcmd__exec__subcmd__receipt_commands] )) ||
+_eb-pipeline__subcmd__help__subcmd__exec__subcmd__receipt_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline help exec receipt commands' commands "$@"
+}
 (( $+functions[_eb-pipeline__subcmd__help__subcmd__exec__subcmd__shard-paths_commands] )) ||
 _eb-pipeline__subcmd__help__subcmd__exec__subcmd__shard-paths_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline help exec shard-paths commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__help__subcmd__exec__subcmd__staged-prepare_commands] )) ||
+_eb-pipeline__subcmd__help__subcmd__exec__subcmd__staged-prepare_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline help exec staged-prepare commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__help__subcmd__exec__subcmd__update-checkout_commands] )) ||
+_eb-pipeline__subcmd__help__subcmd__exec__subcmd__update-checkout_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline help exec update-checkout commands' commands "$@"
 }
 (( $+functions[_eb-pipeline__subcmd__help__subcmd__explain_commands] )) ||
 _eb-pipeline__subcmd__help__subcmd__explain_commands() {
@@ -976,6 +1423,11 @@ _eb-pipeline__subcmd__help__subcmd__plan_commands() {
 _eb-pipeline__subcmd__help__subcmd__run_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline help run commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__help__subcmd__run-batch_commands] )) ||
+_eb-pipeline__subcmd__help__subcmd__run-batch_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline help run-batch commands' commands "$@"
 }
 (( $+functions[_eb-pipeline__subcmd__help__subcmd__schema_commands] )) ||
 _eb-pipeline__subcmd__help__subcmd__schema_commands() {
@@ -1031,6 +1483,11 @@ _eb-pipeline__subcmd__plan_commands() {
 _eb-pipeline__subcmd__run_commands() {
     local commands; commands=()
     _describe -t commands 'eb-pipeline run commands' commands "$@"
+}
+(( $+functions[_eb-pipeline__subcmd__run-batch_commands] )) ||
+_eb-pipeline__subcmd__run-batch_commands() {
+    local commands; commands=()
+    _describe -t commands 'eb-pipeline run-batch commands' commands "$@"
 }
 (( $+functions[_eb-pipeline__subcmd__schema_commands] )) ||
 _eb-pipeline__subcmd__schema_commands() {
