@@ -81,8 +81,8 @@ fn capped_wait(wait_seconds: u64, max_wait_seconds: u64) -> u64 {
     wait_seconds.min(max_wait_seconds)
 }
 
-/// The wait after a refused attempt: double the previous one, still capped
-/// at `max_wait_seconds`.
+/// The wait after a refused attempt, or one whose step never started:
+/// double the previous one, still capped at `max_wait_seconds`.
 fn doubled_wait(wait: u64, max_wait_seconds: u64) -> u64 {
     wait.saturating_mul(2).min(max_wait_seconds)
 }
@@ -176,7 +176,8 @@ pub struct LineResult {
 pub struct AdmissionResult {
     /// The unit, as in [`LineResult::unit`].
     pub unit: String,
-    /// How many times `stack admit` ran.
+    /// How many admission attempts were made, counting those whose step
+    /// exited before `stack admit` printed its JSON line.
     pub attempts: u32,
     /// `admitted`, `refused` or `failed`.
     pub outcome: String,
@@ -1767,6 +1768,40 @@ pub fn run(planner: &Planner, lines: &[ListLine], opts: &Options<'_>) -> RunResu
                             &target,
                             &format!(
                                 "{} refused on attempt {attempt} of {}; waiting {wait}s",
+                                u.name, a.attempts
+                            ),
+                        );
+                        if sleep_interruptible(wait) {
+                            if let Some(c) = stop_if_signalled(&mut st, "admission") {
+                                return finish(st, Some(c));
+                            }
+                        }
+                        wait = doubled_wait(wait, a.max_wait_seconds);
+                    }
+                    // A step that exits without the JSON line `stack admit`
+                    // always prints never ran it, as when the allocation
+                    // ended before the step was created: retry it like a
+                    // refusal.
+                    c if c != 2 && last.is_none() => {
+                        if attempt >= a.attempts {
+                            break (
+                                "failed",
+                                Some(format!(
+                                    "the admission step never started (exit {c}) \
+                                     in {attempt} attempts"
+                                )),
+                                None,
+                                attempt,
+                                exit::FAILED,
+                            );
+                        }
+                        log(
+                            "WARN",
+                            "admission",
+                            &target,
+                            &format!(
+                                "{}: the admission step did not start (exit {c}) on attempt \
+                                 {attempt} of {}; waiting {wait}s",
                                 u.name, a.attempts
                             ),
                         );

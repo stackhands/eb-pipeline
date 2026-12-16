@@ -33,7 +33,7 @@ The =licences= phase records the gate that passed.
   Any other failure ends the run before the first build, with exit 1, or 2 when =stack order= or =stack shard= exits 2.
 - =sources= fetches the sources of each line; a line whose fetch fails is =failed= and is not built, and the other lines go on.
 - =admission= and =build= take one unit at a time.
-  A refusal after the last attempt skips the lines of that unit and of every later one, and the run exits 78, or 1 when a line failed before; any other failure of =stack admit= ends the run at once.
+  A refusal after the last attempt skips the lines of that unit and of every later one, and the run exits 78, or 1 when a line failed before; an admission step that exits without the JSON line of =stack admit=, as when its allocation ended before the step started, is retried with the same backoff and fails the run after the last attempt; any other failure of =stack admit= ends the run at once.
 - =build= starts the lines of a unit in list order.
   A line that fails keeps its logs, with =eb-keep-logs failed= when =[logs]= =keep_failed= is set, and the next line starts; so does the next line after a staged line that eb-staged-rebuild refused or left pending.
 - =checks= runs =[checks].command= once, after a clean build and before caches, on the short launch line.
@@ -67,7 +67,7 @@ The run summary keeps the same for every target that ran with the log stamp, and
 The same number means different things to different tools: 2 is a usage error for eb-pipeline, and a refusal for =eb-staged-rebuild run=.
 So =run= reads the status of each tool as that tool defines it, and records what it means:
 
-- =eb-stack stack admit= exits 0 when it admits, 78 when it refuses, which =run= retries with the backoff of =[admission]=, 1 when it fails and 2 on a usage error.
+- =eb-stack stack admit= exits 0 when it admits, 78 when it refuses, which =run= retries with the backoff of =[admission]=, 1 when it fails and 2 on a usage error; an admission step that exits without the JSON line of =stack admit= never ran it, and =run= retries it like a refusal.
 - =eb-stack stack shard= exits with =shards.planner_exit_unsharded= when it built the plan unsharded, and the run goes on with one unit.
 - =eb-staged-rebuild run= exits 2 for a refusal, which the line records as =refused= with =translated_from = 2=, and 75 when a record that its ledger requires is pending.
 - =eb-keep-logs rotate= exits 75 when another rotate holds its lock, and the =logs= phase is =skipped=, with the status of the run as it was.
