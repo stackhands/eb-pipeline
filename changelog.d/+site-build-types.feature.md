@@ -1,1 +1,0 @@
-A site file can describe what a build type changes over the whole file in `[build_types.NAME]`: one install root for every target, values set by dotted key, text no value may still hold, and options and easyconfigs a list of that build type may not carry. Every command with `--build-type NAME` reads the file with it applied.

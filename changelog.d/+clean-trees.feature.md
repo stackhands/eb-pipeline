@@ -1,1 +1,0 @@
-`exec clean-trees` empties the module and software install trees before a regression build, refusing a path fewer than three levels deep (78). It replaces the shell script the Jenkins pipeline wrote and ran.

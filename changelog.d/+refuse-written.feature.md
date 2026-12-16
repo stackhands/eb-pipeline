@@ -1,1 +1,0 @@
-`[list] refuse_written` names options a line may not carry as written in the build list, such as `-f` and `--force`: a forced build then comes only from `run --force`, which adds `-f` for one run, and a flag left in the list stops `plan` and `run` with exit 78.

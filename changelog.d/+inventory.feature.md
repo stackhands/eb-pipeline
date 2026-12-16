@@ -1,1 +1,0 @@
-An `[inventory]` table makes a clean build write a signed, world-readable inventory of the modules its shard installed, which `eb-stack where` reads to answer on which node type a module is installed.

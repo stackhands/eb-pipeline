@@ -1,1 +1,0 @@
-`modules.shell` and `modules.shell_init` are removed, and `check` refuses them: no shell runs around a planned command any more. The module wrapper loads `modules.init` through Lmod's JSON interface, from `modules.lmod_cmd` or the job's `LMOD_CMD`; a command that wrapped one line's build goes in the new `[build_wrappers]` table.

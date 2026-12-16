@@ -1,1 +1,0 @@
-With `[easyblocks_pins]`, `run` materializes `--include-easyblocks-from-commit` pins itself: one blobless bare repository per URL in a cache, the files each pinned commit adds or changes under `easybuild/easyblocks/` written read-only and checked against their content, and the line built with `--include-easyblocks=` those files.

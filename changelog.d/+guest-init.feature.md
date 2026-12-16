@@ -1,1 +1,0 @@
-`exec kvm --guest-init` boots a static eb-pipeline as the guest's PID 1 from an initramfs built at launch with the runtime's kernel modules, and runs a JSON guest job spec as the build user through system calls; no shell runs in the guest. `exec guest-job` runs such a spec in place.

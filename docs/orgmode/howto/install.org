@@ -145,7 +145,7 @@ eb-pipeline --version
 
 #+begin_example
 $HOME/.local/bin/eb-pipeline
-eb-pipeline 0.10.1
+eb-pipeline 0.11.0
 #+end_example
 
 A build from source prints the version in its =Cargo.toml= instead.

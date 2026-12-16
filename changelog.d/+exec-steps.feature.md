@@ -1,1 +1,0 @@
-The module wrapper, the job directory wrapper, the staged rebuild decision, the environment dump of `[watch]` and its ABI probe capture run as `eb-pipeline exec ...` steps, which make their decision with system calls and then replace themselves with the command, instead of as embedded shell scripts.

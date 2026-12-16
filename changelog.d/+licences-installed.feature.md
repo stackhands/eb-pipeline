@@ -1,1 +1,0 @@
-`check --installed [ROOT...]` checks the installed software trees, or `licences.audit_roots`, against `[licences]`: the group and the permissions of others on each version and package directory, the vendor licence check in the binaries of an exempt version (`licences.evidence`), and closed build logs. It reads numeric group ids from `licences.gids` and exits 1 on a problem.

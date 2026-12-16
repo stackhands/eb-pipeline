@@ -1,1 +1,0 @@
-`[environment]` takes `keep`, the variables `run` takes from the job, and `set`, values it sets; with either, `run` removes every other variable before it starts anything, so a run no longer depends on the environment the job inherited.

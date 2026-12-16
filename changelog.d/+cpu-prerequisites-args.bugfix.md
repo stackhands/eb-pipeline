@@ -1,1 +1,0 @@
-A target with no `cpu` launch arguments, in its `phases` or in `phase_defaults`, builds the CPU prerequisites that `stack shard --lift-cpu-prerequisites` lifts out of its list with its `build` arguments. They were launched with none, so Slurm placed them on its default partition: on Snellius every zen2 and zen4 line built on a Rome node.

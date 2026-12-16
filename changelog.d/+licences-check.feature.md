@@ -1,1 +1,0 @@
-`check --licences` checks every easyconfig of a licensed package in `filesystems.configs_repo` against `[licences]`, as the licence step decides for it: below its threshold it needs a group, at or above it the recipe or a patch it applies carries the licence key check, and a declared `name` must share the group of its file name's package. It exits 1 on a problem.

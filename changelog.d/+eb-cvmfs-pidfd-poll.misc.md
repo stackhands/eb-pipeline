@@ -1,1 +1,0 @@
-`eb-cvmfs` waits for the processes it supervises with `pidfd_open(2)` and `poll(2)` instead of polling every 10 ms, and no longer sleeps a fixed second when it stops them; on a kernel without `pidfd_open` it falls back to polling.

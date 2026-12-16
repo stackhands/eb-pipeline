@@ -1,1 +1,0 @@
-`check --built-sources` rebuilds each `[[built_sources]]` tarball from `HEAD` of the recipe repository, reproducibly and in-process, and compares it with the committed tarball and with the SHA-256 its recipes declare; `check --write-built-sources` writes it.
