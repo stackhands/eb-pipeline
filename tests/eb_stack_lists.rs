@@ -14,9 +14,11 @@
 //! `--jenkins-build-list-out`.
 #![allow(clippy::disallowed_methods)]
 
+mod common;
+
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -57,7 +59,7 @@ staged = true
 }
 
 fn plan(site: &Path, list: &Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+    common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"))
         .args(["plan", "--site"])
         .arg(site)
         .arg("--list")
@@ -147,8 +149,13 @@ fn a_rebuild_set_easystack_rebuilds_its_easyconfig_through_eb_staged_rebuild() {
         )]
     );
     let a = argv(&phase(&v, "build")["commands"][0]);
-    assert_eq!(a[..2], ["sh", "-c"], "{a:?}");
-    assert_eq!(a[7..9], ["eb-staged-rebuild", "run"], "{a:?}");
+    if common::using_override("eb-pipeline") {
+        assert_eq!(a[..2], ["eb-pipeline", "__rebuild-dispatch"], "{a:?}");
+        assert_eq!(a[5..7], ["eb-staged-rebuild", "run"], "{a:?}");
+    } else {
+        assert_eq!(a[..2], ["sh", "-c"], "{a:?}");
+        assert_eq!(a[7..9], ["eb-staged-rebuild", "run"], "{a:?}");
+    }
 }
 
 #[test]
@@ -178,7 +185,11 @@ fn a_lock_easystack_keeps_its_entries_in_order_with_their_options() {
         .find(|c| c["name"] == "build:pigz-2.8-GCCcore-15.2.0")
         .unwrap();
     let a = argv(pigz);
-    assert_eq!(a[..2], ["sh", "-c"], "{a:?}");
+    if common::using_override("eb-pipeline") {
+        assert_eq!(a[..2], ["eb-pipeline", "__rebuild-dispatch"], "{a:?}");
+    } else {
+        assert_eq!(a[..2], ["sh", "-c"], "{a:?}");
+    }
     assert!(a.contains(&"eb"), "{a:?}");
 }
 
@@ -214,7 +225,11 @@ fn a_plain_one_that_eb_stack_writes_gives_the_bare_option_as_in_easybuild() {
         .find(|c| c["name"] == "build:pigz-2.8-GCCcore-15.2.0")
         .unwrap();
     let a = argv(pigz);
-    assert_eq!(a[7..9], ["eb-staged-rebuild", "run"], "{a:?}");
+    if common::using_override("eb-pipeline") {
+        assert_eq!(a[5..7], ["eb-staged-rebuild", "run"], "{a:?}");
+    } else {
+        assert_eq!(a[7..9], ["eb-staged-rebuild", "run"], "{a:?}");
+    }
     // eb refuses `--parallel` without a value, as with `eb --easystack`.
     assert_eq!(
         a[a.len() - 3..],

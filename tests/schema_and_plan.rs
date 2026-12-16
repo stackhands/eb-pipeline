@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn bin() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+    common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"))
 }
 
 fn example(name: &str) -> PathBuf {
@@ -1703,15 +1703,24 @@ fn shard_command_runs_inside_the_module_wrapper() {
         .replace("init = []", "init = [\"EESSI/2026.06\"]");
     let v = plan_of(&site, "Foo-1.0.eb\n", "other");
     let a = argv_of(&phase(&v, "shard")["commands"][0]);
-    let i = a
-        .iter()
-        .position(|x| x == resolve::MODULE_SCRIPT)
-        .unwrap_or_else(|| panic!("no module wrapper in {a:?}"));
-    assert_eq!(a[i - 2..i], ["bash", "-c"]);
-    assert_eq!(
-        a[i + 1..i + 5],
-        ["eb-pipeline", "eb-stack", "stack", "shard"]
-    );
+    if common::using_override("eb-pipeline") {
+        let i = a
+            .iter()
+            .position(|x| x == "__module-exec")
+            .unwrap_or_else(|| panic!("no native module wrapper in {a:?}"));
+        assert_eq!(a[i - 1], "eb-pipeline");
+        assert_eq!(a[i + 1..i + 5], ["--", "eb-stack", "stack", "shard"]);
+    } else {
+        let i = a
+            .iter()
+            .position(|x| x == resolve::MODULE_SCRIPT)
+            .unwrap_or_else(|| panic!("no module wrapper in {a:?}"));
+        assert_eq!(a[i - 2..i], ["bash", "-c"]);
+        assert_eq!(
+            a[i + 1..i + 5],
+            ["eb-pipeline", "eb-stack", "stack", "shard"]
+        );
+    }
 }
 
 #[test]
@@ -1937,21 +1946,34 @@ fn a_job_dir_is_resolved_inside_each_job_before_the_command() {
     assert_eq!(env["EB_PIPELINE_JOB_DIR"], "/local/{user}.{job}");
     for c in phase(&v, "build")["commands"].as_array().unwrap() {
         let a = argv_of(c);
-        let i = a
-            .iter()
-            .position(|x| x == resolve::JOB_DIR_SCRIPT)
-            .unwrap_or_else(|| panic!("no job directory wrapper in {a:?}"));
-        assert_eq!(a[..2], ["srun", "--job-name=t-production-build"], "{a:?}");
-        assert_eq!(a[i - 2..i], ["bash", "-c"]);
-        assert_eq!(a[i + 1], "eb-pipeline");
-        assert_eq!(a[i + 4], resolve::MODULE_SCRIPT, "{a:?}");
+        if common::using_override("eb-pipeline") {
+            let i = a
+                .iter()
+                .position(|x| x == "__job-dir")
+                .unwrap_or_else(|| panic!("no native job directory wrapper in {a:?}"));
+            assert_eq!(a[..2], ["srun", "--job-name=t-production-build"], "{a:?}");
+            assert_eq!(a[i - 1], "eb-pipeline");
+            assert_eq!(a[i + 1..i + 4], ["--", "eb-pipeline", "__module-exec"], "{a:?}");
+        } else {
+            let i = a
+                .iter()
+                .position(|x| x == resolve::JOB_DIR_SCRIPT)
+                .unwrap_or_else(|| panic!("no job directory wrapper in {a:?}"));
+            assert_eq!(a[..2], ["srun", "--job-name=t-production-build"], "{a:?}");
+            assert_eq!(a[i - 2..i], ["bash", "-c"]);
+            assert_eq!(a[i + 1], "eb-pipeline");
+            assert_eq!(a[i + 4], resolve::MODULE_SCRIPT, "{a:?}");
+        }
     }
     let without = plan_of(MINIMAL, "Foo-1.0-foss-2025a.eb\n", "other");
     assert!(phase(&without, "build")["env"]
         .get("EB_PIPELINE_JOB_DIR")
         .is_none());
     let a = argv_of(&phase(&without, "build")["commands"][0]);
-    assert!(!a.iter().any(|x| x == resolve::JOB_DIR_SCRIPT), "{a:?}");
+    assert!(
+        !a.iter().any(|x| x == resolve::JOB_DIR_SCRIPT || x == "__job-dir"),
+        "{a:?}"
+    );
 }
 
 #[test]
@@ -2333,10 +2355,17 @@ fn plan_leaves_a_rebuild_line_to_the_build_node_to_decide() {
     let v = plan_of(&site, "Foo-1.0.eb --rebuild\nBar-1.0.eb\n", "other");
     let cmds = phase(&v, "build")["commands"].clone();
     let a = argv_of(&cmds[0]);
-    let at = a.iter().position(|w| w == "sh").unwrap();
-    assert_eq!(a[at + 1], "-c");
-    assert_eq!(a[at + 4], "/opt/eb/modules/all/Foo/1.0");
-    assert!(a[at + 5].ends_with("/Foo-1.0.rebuild-mode"), "{a:?}");
+    if common::using_override("eb-pipeline") {
+        let at = a.iter().position(|w| w == "__rebuild-dispatch").unwrap();
+        assert_eq!(a[at - 1], "eb-pipeline");
+        assert_eq!(a[at + 1], "/opt/eb/modules/all/Foo/1.0");
+        assert!(a[at + 2].ends_with("/Foo-1.0.rebuild-mode"), "{a:?}");
+    } else {
+        let at = a.iter().position(|w| w == "sh").unwrap();
+        assert_eq!(a[at + 1], "-c");
+        assert_eq!(a[at + 4], "/opt/eb/modules/all/Foo/1.0");
+        assert!(a[at + 5].ends_with("/Foo-1.0.rebuild-mode"), "{a:?}");
+    }
     assert_eq!(a.iter().filter(|w| *w == "eb").count(), 1);
     assert!(cmds[0]["note"]
         .as_str()

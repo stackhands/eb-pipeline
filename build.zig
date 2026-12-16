@@ -201,6 +201,37 @@ pub fn build(b: *std.Build) void {
         .linkage = .static,
     }));
 
+    // Phase 4A: `eb-pipeline` core driver with native Zig library wrappers
+    // (`__rebuild-dispatch`, `__job-dir`, `__module-exec`, `__env0`, `__inventory-emit`).
+    const pipeline_mod = b.createModule(.{
+        .root_source_file = b.path("zig/eb_pipeline.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+        .imports = &.{
+            .{ .name = "zig_common", .module = zig_common_mod },
+            .{ .name = "build_options", .module = build_options_mod },
+            .{ .name = "eb_common", .module = shared_mod },
+            .{ .name = "list", .module = list_mod },
+            .{ .name = "easystack", .module = easystack_mod },
+            .{ .name = "classify", .module = classify_mod },
+        },
+    });
+    pipeline_mod.addAnonymousImport("template_workstation", .{
+        .root_source_file = b.path("templates/workstation.toml"),
+    });
+    pipeline_mod.addAnonymousImport("template_small_cluster", .{
+        .root_source_file = b.path("templates/small-cluster.toml"),
+    });
+    pipeline_mod.addAnonymousImport("template_eessi_site", .{
+        .root_source_file = b.path("templates/eessi-site.toml"),
+    });
+    b.installArtifact(b.addExecutable(.{
+        .name = "eb-pipeline",
+        .root_module = pipeline_mod,
+        .linkage = .static,
+    }));
+
     const test_step = b.step("test", "Run Zig unit tests for eb-pipeline modules");
     for ([_]*std.Build.Module{
         shared_mod,
@@ -214,6 +245,7 @@ pub fn build(b: *std.Build) void {
         easystack_mod,
         test_map_mod,
         retry_list_mod,
+        pipeline_mod,
     }) |m| {
         const unit = b.addTest(.{ .root_module = m });
         test_step.dependOn(&b.addRunArtifact(unit).step);

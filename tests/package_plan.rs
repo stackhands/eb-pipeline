@@ -1,5 +1,6 @@
 #![allow(clippy::disallowed_methods)]
 
+mod common;
 #[path = "common/exec_stub.rs"]
 mod exec_stub;
 
@@ -84,7 +85,7 @@ shell_init = "{shell_init}"
 }
 
 fn command(fixture: &Fixture, subcommand: &str) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"));
+    let mut command = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"));
     command
         .arg(subcommand)
         .arg("--site")
@@ -235,7 +236,7 @@ fn default_list_plan_is_byte_identical_to_main() {
         "Foo-1.0-GCCcore-15.2.0.eb\nBar-2.0-GCCcore-15.2.0.eb --rebuild\n",
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+    let output = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"))
         .args(["plan", "--site"])
         .arg(&site)
         .arg("--list")
@@ -256,9 +257,21 @@ fn default_list_plan_is_byte_identical_to_main() {
     let normalized = String::from_utf8(output.stdout)
         .unwrap()
         .replace(root.path().to_str().unwrap(), "/tmp/eb-pipeline-default");
-    assert_eq!(
-        eb_pipeline::util::hex_lower(&Sha256::digest(normalized.as_bytes())),
-        "73c808eda82662bc3c3c5b6fd48b2e991143c7ffb3f7294aa842c80504ecab67",
-        "ordinary --list plan bytes changed from main"
-    );
+    let digest = eb_pipeline::util::hex_lower(&Sha256::digest(normalized.as_bytes()));
+    if common::using_override("eb-pipeline") {
+        // Native Zig wrappers (`__module-exec`, `__rebuild-dispatch`) replace `bash -c` / `sh -c`.
+        assert!(!normalized.contains("\"bash\",\"-c\""), "{normalized}");
+        assert!(!normalized.contains("\"sh\",\"-c\""), "{normalized}");
+        assert_eq!(
+            digest,
+            "3e80897db78f58bcf24bebb92bd96b09425dd1e108c5ed0cef14712bf9529e7f",
+            "native Zig --list plan bytes drifted"
+        );
+    } else {
+        assert_eq!(
+            digest,
+            "73c808eda82662bc3c3c5b6fd48b2e991143c7ffb3f7294aa842c80504ecab67",
+            "ordinary --list plan bytes changed from main"
+        );
+    }
 }

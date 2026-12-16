@@ -1,12 +1,14 @@
 //! `init` templates and configuration from the environment.
 #![allow(clippy::disallowed_methods)]
 
+mod common;
+
 use std::fs::OpenOptions;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
 fn bin() -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"));
+    let mut c = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"));
     // Only what a test sets reaches the binary, whatever the caller exported.
     c.env_clear();
     c

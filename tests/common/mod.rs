@@ -46,6 +46,24 @@ pub fn bin_cmd(name: &str, default: &'static str) -> Command {
     Command::new(bin_path(name, default))
 }
 
+/// True when `name` is resolved to an external (Zig) binary via
+/// `EB_PIPELINE_TEST_BIN_*` or `EB_PIPELINE_TEST_BIN_DIR`.
+pub fn using_override(name: &str) -> bool {
+    let env_key = format!(
+        "EB_PIPELINE_TEST_BIN_{}",
+        name.to_ascii_uppercase().replace('-', "_")
+    );
+    if std::env::var_os(&env_key).is_some_and(|v| !v.is_empty()) {
+        return true;
+    }
+    if let Some(dir) = std::env::var_os("EB_PIPELINE_TEST_BIN_DIR").filter(|v| !v.is_empty()) {
+        if PathBuf::from(dir).join(name).is_file() {
+            return true;
+        }
+    }
+    false
+}
+
 /// A standard-output handle whose pipeline consumer has already closed.
 pub fn closed_stdout() -> Stdio {
     let mut fds = [0; 2];
@@ -478,7 +496,7 @@ pub fn eb_pipeline(t: &T, args: &[&str], vars: &[(&str, &str)]) -> Output {
         t.stubs.display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    let mut c = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"));
+    let mut c = bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"));
     without_host_eessi(&mut c)
         .args(args)
         .env("PATH", path)

@@ -1,0 +1,717 @@
+//! Native Zig execution primitives replacing embedded shell wrappers
+//! (`MODULE_SCRIPT`, `JOB_DIR_SCRIPT`, `JOB_DIR_RESUME_SCRIPT`,
+//! `REBUILD_DISPATCH`) and `env -0` subprocesses with direct `zig_common`
+//! library calls (`lmod`, `fsx`, `sys`, `proc`, `env`).
+const std = @import("std");
+const linux = std.os.linux;
+const zc = @import("zig_common");
+const eb = @import("eb_common");
+
+const Allocator = std.mem.Allocator;
+
+/// POSIX shells that `modules.shell` may name (retained for config validation
+/// and for the rare case where a site configures an explicit `modules.shell_init`
+/// shell script to source).
+pub const module_shells = [_][]const u8{
+    "sh", "bash", "dash", "ash", "ksh", "ksh93", "mksh", "yash",
+};
+
+/// Resolve the physical path of `path`: its longest existing directory prefix
+/// canonicalized via `zig_common.fsx.realpath`, with any non-existent suffix
+/// appended as written.
+///
+/// Replaces the shell `phys()` function (`dirname`/`basename`/`cd -P`/`pwd -P`)
+/// with zero subshells.
+pub fn physPath(gpa: Allocator, path: []const u8) ![]u8 {
+    var rest_parts: std.ArrayList([]const u8) = .empty;
+    defer rest_parts.deinit(gpa);
+
+    var cur: []const u8 = path;
+    while (true) {
+        if (zc.fsx.statAt(zc.fsx.cwd, cur, true)) |st| {
+            if (st.isDir()) break;
+        } else |_| {}
+
+        const base = std.fs.path.basename(cur);
+        const dir = std.fs.path.dirname(cur) orelse ".";
+        if (base.len == 0 or std.mem.eql(u8, dir, cur)) break;
+        try rest_parts.append(gpa, base);
+        cur = dir;
+    }
+
+    var rbuf: [zc.sys.path_max]u8 = undefined;
+    const real_prefix = try zc.fsx.realpath(zc.fsx.cwd, cur, &rbuf);
+
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    const trimmed_prefix = std.mem.trimEnd(u8, real_prefix, "/");
+    try out.appendSlice(gpa, trimmed_prefix);
+    var i: usize = rest_parts.items.len;
+    while (i > 0) {
+        i -= 1;
+        try out.append(gpa, '/');
+        try out.appendSlice(gpa, rest_parts.items[i]);
+    }
+    if (out.items.len == 0) {
+        try out.append(gpa, '/');
+    }
+    return out.toOwnedSlice(gpa);
+}
+
+/// Replace all occurrences of `needle` in `haystack` with `replacement`.
+pub fn replaceAll(gpa: Allocator, haystack: []const u8, needle: []const u8, replacement: []const u8) Allocator.Error![]u8 {
+    if (needle.len == 0) return gpa.dupe(u8, haystack);
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    var pos: usize = 0;
+    while (std.mem.indexOfPos(u8, haystack, pos, needle)) |idx| {
+        try out.appendSlice(gpa, haystack[pos..idx]);
+        try out.appendSlice(gpa, replacement);
+        pos = idx + needle.len;
+    }
+    try out.appendSlice(gpa, haystack[pos..]);
+    return out.toOwnedSlice(gpa);
+}
+
+/// Direct `execve(2)` with PATH resolution via `zig_common.proc.resolveExecutable`.
+/// Returns an exit code (127 not found, 126 permission/exec error) only if `execve` fails.
+pub fn execDirect(gpa: Allocator, argv: []const []const u8, env_builder_opt: ?*zc.env.Builder, fallback_env: zc.env.Env, fallback_envp: zc.proc.Envp) u8 {
+    if (argv.len == 0) {
+        eb.logLine("eb-pipeline: empty command");
+        return 127;
+    }
+
+    const path_env: ?[]const u8 = if (env_builder_opt) |b| b.get("PATH") else fallback_env.get("PATH");
+    const envp: zc.proc.Envp = if (env_builder_opt) |b|
+        b.envp() catch {
+            eb.logLine("eb-pipeline: out of memory building environment");
+            return 1;
+        }
+    else
+        fallback_envp;
+
+    const resolved = zc.proc.resolveExecutable(gpa, argv[0], path_env) catch {
+        eb.logLine("eb-pipeline: out of memory resolving executable");
+        return 1;
+    } orelse {
+        eb.logPrint("eb-pipeline: cannot execute `{s}`: No such file or directory", .{argv[0]});
+        return 127;
+    };
+    defer gpa.free(resolved);
+
+    const exe_z = allocZ(gpa, resolved) catch return 1;
+    defer gpa.free(exe_z);
+
+    const c_argv = gpa.allocSentinel(?[*:0]const u8, argv.len, null) catch return 1;
+    defer {
+        for (c_argv[0..argv.len]) |p| {
+            if (p) |ptr| gpa.free(std.mem.span(ptr));
+        }
+        gpa.free(c_argv);
+    }
+    for (argv, 0..) |arg, idx| {
+        const z = allocZ(gpa, arg) catch return 1;
+        c_argv[idx] = z.ptr;
+    }
+
+    const rc = linux.execve(exe_z.ptr, c_argv.ptr, envp);
+    const e = linux.errno(rc);
+    const msg = eb.formatErrno(gpa, e) catch "execve failed";
+    defer if (!std.mem.eql(u8, msg, "execve failed")) gpa.free(msg);
+    eb.logPrint("eb-pipeline: cannot execute `{s}`: {s}", .{ argv[0], msg });
+    return if (e == .NOENT) 127 else 126;
+}
+
+/// Native Zig replacement for `sh -c REBUILD_DISPATCH`:
+/// `eb-pipeline __rebuild-dispatch <MODULE> <MODE_FILE> <N> <STAGED[0..N]> <PLAIN...>`
+///
+/// Checks on the executing build node whether `<MODULE>.lua` or `<MODULE>` is a
+/// regular file (`fsx.statAt`), writes `"staged\n"` or `"plain\n"` to `<MODE_FILE>`,
+/// canonicalizes `--software`, `--modules`, and `--state-root` arguments before `--`
+/// using `physPath` when staged, and directly `execve`s the selected command.
+pub fn runRebuildDispatch(gpa: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.proc.Envp) u8 {
+    if (args.len < 3) {
+        eb.logLine("eb-pipeline: __rebuild-dispatch requires MODULE MODE N [STAGED...] [PLAIN...]");
+        return 70;
+    }
+    const module_base = args[0];
+    const mode_path = args[1];
+    const staged_count = std.fmt.parseInt(usize, args[2], 10) catch {
+        eb.logPrint("eb-pipeline: __rebuild-dispatch invalid count `{s}`", .{args[2]});
+        return 70;
+    };
+    const rest = args[3..];
+    if (staged_count > rest.len) {
+        eb.logLine("eb-pipeline: __rebuild-dispatch count exceeds command arguments");
+        return 70;
+    }
+
+    const lua_path = std.fmt.allocPrint(gpa, "{s}.lua", .{module_base}) catch return 70;
+    defer gpa.free(lua_path);
+
+    const is_installed = isRegularFile(lua_path) or isRegularFile(module_base);
+
+    const mode_text: []const u8 = if (is_installed) "staged\n" else "plain\n";
+    writeModeFile(mode_path, mode_text) catch {
+        return 70;
+    };
+
+    if (is_installed) {
+        const staged_raw = rest[0..staged_count];
+        var staged_out: std.ArrayList([]const u8) = .empty;
+        defer staged_out.deinit(gpa);
+        var owned_paths: std.ArrayList([]u8) = .empty;
+        defer {
+            for (owned_paths.items) |p| gpa.free(p);
+            owned_paths.deinit(gpa);
+        }
+
+        var prev: []const u8 = "";
+        var ended = false;
+        for (staged_raw) |arg| {
+            var out_arg = arg;
+            if (!ended) {
+                if (std.mem.eql(u8, prev, "--software") or
+                    std.mem.eql(u8, prev, "--modules") or
+                    std.mem.eql(u8, prev, "--state-root"))
+                {
+                    const resolved = physPath(gpa, arg) catch return 70;
+                    owned_paths.append(gpa, resolved) catch return 70;
+                    out_arg = resolved;
+                }
+                if (std.mem.eql(u8, arg, "--")) {
+                    ended = true;
+                }
+            }
+            staged_out.append(gpa, out_arg) catch return 70;
+            prev = arg;
+        }
+        return execDirect(gpa, staged_out.items, null, env_map, envp);
+    } else {
+        const plain_argv = rest[staged_count..];
+        return execDirect(gpa, plain_argv, null, env_map, envp);
+    }
+}
+
+fn isRegularFile(path: []const u8) bool {
+    const st = zc.fsx.statAt(zc.fsx.cwd, path, true) catch return false;
+    return st.isReg();
+}
+
+fn writeModeFile(path: []const u8, text: []const u8) !void {
+    const fd = try zc.sys.openat(zc.fsx.cwd, path, .{
+        .ACCMODE = .WRONLY,
+        .CREAT = true,
+        .TRUNC = true,
+    }, 0o666);
+    defer zc.sys.close(fd);
+    try zc.sys.writeAll(fd, text);
+}
+
+/// Resolve the current user name without spawning `id -un`:
+/// checks `SLURM_JOB_USER`, then scans `/etc/passwd` for `geteuid()`,
+/// then falls back to `USER`, then numeric uid.
+pub fn resolveJobUser(gpa: Allocator, env_map: zc.env.Env) Allocator.Error![]u8 {
+    if (env_map.get("SLURM_JOB_USER")) |u| {
+        if (u.len > 0) return gpa.dupe(u8, u);
+    }
+    const euid = linux.geteuid();
+    if (lookupPasswdUser(gpa, euid)) |name| {
+        return name;
+    }
+    if (env_map.get("USER")) |u| {
+        if (u.len > 0) return gpa.dupe(u8, u);
+    }
+    return std.fmt.allocPrint(gpa, "{d}", .{euid});
+}
+
+fn lookupPasswdUser(gpa: Allocator, uid: linux.uid_t) ?[]u8 {
+    const fd = zc.sys.openat(zc.fsx.cwd, "/etc/passwd", .{ .ACCMODE = .RDONLY }, 0) catch return null;
+    defer zc.sys.close(fd);
+    const bytes = zc.fsx.readAll(gpa, fd, 4 * 1024 * 1024) catch return null;
+    defer gpa.free(bytes);
+
+    var lines = std.mem.splitScalar(u8, bytes, '\n');
+    while (lines.next()) |line| {
+        if (line.len == 0 or line[0] == '#') continue;
+        var fields = std.mem.splitScalar(u8, line, ':');
+        const name = fields.next() orelse continue;
+        _ = fields.next() orelse continue; // passwd
+        const uid_str = fields.next() orelse continue;
+        const parsed = std.fmt.parseInt(linux.uid_t, uid_str, 10) catch continue;
+        if (parsed == uid and name.len > 0) {
+            return gpa.dupe(u8, name) catch null;
+        }
+    }
+    return null;
+}
+
+fn isWritableDir(path: []const u8) bool {
+    var zbuf: [zc.sys.path_max:0]u8 = undefined;
+    const zp = zc.sys.z(&zbuf, path) catch return false;
+    const rc = linux.faccessat(zc.fsx.cwd, zp.ptr, linux.W_OK, 0);
+    return linux.errno(rc) == .SUCCESS;
+}
+
+pub fn mkdirAllNative(gpa: Allocator, path: []const u8) zc.sys.Error!void {
+    if (path.len == 0 or std.mem.eql(u8, path, "/")) return;
+    if (zc.fsx.statAt(zc.fsx.cwd, path, true)) |st| {
+        if (st.isDir()) return;
+        return error.NotDir;
+    } else |err| switch (err) {
+        error.NotFound => {},
+        else => return err,
+    }
+
+    if (std.fs.path.dirname(path)) |parent| {
+        if (parent.len > 0 and !std.mem.eql(u8, parent, path)) {
+            try mkdirAllNative(gpa, parent);
+        }
+    }
+
+    var zbuf: [zc.sys.path_max:0]u8 = undefined;
+    const zp = try zc.sys.z(&zbuf, path);
+    _ = zc.sys.call(linux.mkdirat, .{ zc.fsx.cwd, zp.ptr, @as(linux.mode_t, 0o777) }) catch |err| switch (err) {
+        error.Exists => blk: {
+            const st = try zc.fsx.statAt(zc.fsx.cwd, path, true);
+            if (!st.isDir()) return error.NotDir;
+            break :blk 0;
+        },
+        else => return err,
+    };
+}
+
+fn allocZ(gpa: Allocator, s: []const u8) Allocator.Error![:0]u8 {
+    const buf = try gpa.allocSentinel(u8, s.len, 0);
+    @memcpy(buf, s);
+    return buf;
+}
+
+/// Native Zig replacement for `bash -c JOB_DIR_SCRIPT` and `JOB_DIR_RESUME_SCRIPT`:
+/// `eb-pipeline __job-dir [--resume] -- <CMD...>`
+///
+/// Expands `{job}` and `{user}` in `EB_PIPELINE_JOB_DIR`, validates ownership,
+/// non-symlink, and writability via `zig_common.fsx.statAt` + `faccessat`,
+/// optionally creates the requeued workspace `<d>/<repo>.r<count>` under
+/// `--resume`, rewrites `EASYBUILD_BUILDPATH` and `EASYBUILD_TMPDIR`, and
+/// directly `execve`s `<CMD...>`.
+pub fn runJobDir(gpa: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.proc.Envp) u8 {
+    var resume_mode = false;
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        if (std.mem.eql(u8, args[i], "--resume")) {
+            resume_mode = true;
+        } else if (std.mem.eql(u8, args[i], "--")) {
+            i += 1;
+            break;
+        } else {
+            break;
+        }
+    }
+    const cmd = args[i..];
+
+    const job_id = env_map.get("SLURM_JOB_ID") orelse "";
+    if (job_id.len == 0) {
+        eb.logLine("eb-pipeline: SLURM_JOB_ID is not set, so filesystems.job_dir names no directory");
+        return 1;
+    }
+
+    const template = env_map.get("EB_PIPELINE_JOB_DIR") orelse "";
+    const user = resolveJobUser(gpa, env_map) catch return 1;
+    defer gpa.free(user);
+
+    const d_step1 = replaceAll(gpa, template, "{job}", job_id) catch return 1;
+    defer gpa.free(d_step1);
+    var dir = replaceAll(gpa, d_step1, "{user}", user) catch return 1;
+    defer gpa.free(dir);
+
+    const euid = linux.geteuid();
+    if (!verifyJobDir(dir, job_id, euid, true)) {
+        return 1;
+    }
+
+    if (resume_mode) {
+        const restart_count = env_map.get("SLURM_RESTART_COUNT") orelse "";
+        const repo = env_map.get("EB_PIPELINE_WORKSPACE_REPO") orelse "";
+        if (restart_count.len > 0 and !std.mem.eql(u8, restart_count, "0") and repo.len > 0) {
+            const sub = std.fmt.allocPrint(gpa, "{s}/{s}.r{s}", .{ dir, repo, restart_count }) catch return 1;
+            gpa.free(dir);
+            dir = sub;
+
+            mkdirAllNative(gpa, dir) catch {
+                eb.logPrint("eb-pipeline: job {s} cannot create {s}, which filesystems.job_dir names for a requeued job", .{ job_id, dir });
+                return 1;
+            };
+            if (!verifyJobDir(dir, job_id, euid, false)) {
+                return 1;
+            }
+        }
+    }
+
+    var builder = zc.env.Builder.fromEnv(gpa, env_map) catch return 1;
+    defer builder.deinit();
+    builder.set("EB_PIPELINE_JOB_DIR", dir) catch return 1;
+
+    const bp_raw = env_map.get("EASYBUILD_BUILDPATH") orelse "";
+    const bp = replaceAll(gpa, bp_raw, "{job_dir}", dir) catch return 1;
+    defer gpa.free(bp);
+    builder.set("EASYBUILD_BUILDPATH", bp) catch return 1;
+
+    const tmp_raw = env_map.get("EASYBUILD_TMPDIR") orelse "";
+    const tmp = replaceAll(gpa, tmp_raw, "{job_dir}", dir) catch return 1;
+    defer gpa.free(tmp);
+    builder.set("EASYBUILD_TMPDIR", tmp) catch return 1;
+
+    return execDirect(gpa, cmd, &builder, env_map, envp);
+}
+
+fn verifyJobDir(dir: []const u8, job_id: []const u8, euid: linux.uid_t, with_detail: bool) bool {
+    const lstat = zc.fsx.statAt(zc.fsx.cwd, dir, false) catch {
+        eb.logPrint("eb-pipeline: job {s} has no directory {s} that it can write to, which filesystems.job_dir names", .{ job_id, dir });
+        return false;
+    };
+    if (lstat.isLink()) {
+        const suffix: []const u8 = if (with_detail) ": it is a symbolic link" else "";
+        eb.logPrint("eb-pipeline: job {s} has no directory {s} that it can write to, which filesystems.job_dir names{s}", .{ job_id, dir, suffix });
+        return false;
+    }
+    if (!lstat.isDir()) {
+        eb.logPrint("eb-pipeline: job {s} has no directory {s} that it can write to, which filesystems.job_dir names", .{ job_id, dir });
+        return false;
+    }
+    if (lstat.uid != euid) {
+        const suffix: []const u8 = if (with_detail) ": another user owns it" else "";
+        eb.logPrint("eb-pipeline: job {s} has no directory {s} that it can write to, which filesystems.job_dir names{s}", .{ job_id, dir, suffix });
+        return false;
+    }
+    if (!isWritableDir(dir)) {
+        eb.logPrint("eb-pipeline: job {s} has no directory {s} that it can write to, which filesystems.job_dir names", .{ job_id, dir });
+        return false;
+    }
+    return true;
+}
+
+/// Apply the site's Lmod operations directly in-process via `zig_common.lmod`
+/// (zero shell!). Returns `null` on success, or a non-zero exit code on failure.
+pub fn applyLmodNative(
+    gpa: Allocator,
+    lmod_cmd: []const u8,
+    builder: *zc.env.Builder,
+    stderr_out: ?*std.ArrayList(u8),
+) !?u8 {
+    if (builder.get("EB_PIPELINE_UNUSE_PATH")) |u| {
+        if (u.len > 0) {
+            try builder.set("MODULEPATH", "");
+        }
+    }
+
+    // 1. module purge
+    {
+        const res = zc.lmod.applyOp(gpa, lmod_cmd, builder, "purge", &.{}, .{}) catch {
+            return 1;
+        };
+        defer res.deinit(gpa);
+        if (stderr_out) |buf| {
+            try buf.appendSlice(gpa, res.stderr);
+        } else if (res.stderr.len > 0) {
+            zc.cli.put(2, res.stderr);
+        }
+        if (res.failed) {
+            const code = res.term.code();
+            return if (code != 0) @intCast(@min(code, 255)) else 1;
+        }
+    }
+
+    // 2. module use $EESSI_SITE_BOOTSTRAP_MODULEPATH
+    if (builder.get("EESSI_SITE_BOOTSTRAP_MODULEPATH")) |boot| {
+        if (boot.len > 0) {
+            const boot_copy = try gpa.dupe(u8, boot);
+            defer gpa.free(boot_copy);
+            const res = zc.lmod.applyOp(gpa, lmod_cmd, builder, "use", &.{boot_copy}, .{}) catch {
+                return 1;
+            };
+            defer res.deinit(gpa);
+            if (stderr_out) |buf| {
+                try buf.appendSlice(gpa, res.stderr);
+            } else if (res.stderr.len > 0) {
+                zc.cli.put(2, res.stderr);
+            }
+            if (res.failed) {
+                const code = res.term.code();
+                return if (code != 0) @intCast(@min(code, 255)) else 1;
+            }
+        }
+    }
+
+    // 3. for m in $EB_PIPELINE_MODULES: module load "$m"
+    if (builder.get("EB_PIPELINE_MODULES")) |mods| {
+        const mods_copy = try gpa.dupe(u8, mods);
+        defer gpa.free(mods_copy);
+        var it = std.mem.tokenizeAny(u8, mods_copy, " \t\r\n");
+        while (it.next()) |mod_name| {
+            const res = zc.lmod.applyOp(gpa, lmod_cmd, builder, "load", &.{mod_name}, .{}) catch {
+                return 1;
+            };
+            defer res.deinit(gpa);
+            if (stderr_out) |buf| {
+                try buf.appendSlice(gpa, res.stderr);
+            } else if (res.stderr.len > 0) {
+                zc.cli.put(2, res.stderr);
+            }
+            if (res.failed) {
+                const code = res.term.code();
+                return if (code != 0) @intCast(@min(code, 255)) else 1;
+            }
+        }
+    }
+
+    return null;
+}
+
+/// Native Zig replacement for `bash -c MODULE_SCRIPT`:
+/// `eb-pipeline __module-exec [--shell SHELL] -- <CMD...>`
+///
+/// Whenever `EB_PIPELINE_SHELL_INIT` is unset and `zig_common.lmod.findCmd`
+/// locates Lmod, executes `purge`/`use`/`load` directly through
+/// `zig_common.lmod` and calls `execve` with ZERO shell process.
+///
+/// Only when the site explicitly configures `modules.shell_init` (a POSIX shell
+/// script to `. source`, or a stub defining `module()`) or when no Lmod binary
+/// exists on the host does it fall back to sourcing via the configured shell.
+pub fn runModuleExec(gpa: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.proc.Envp) u8 {
+    var shell: []const u8 = "bash";
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        if (std.mem.eql(u8, args[i], "--shell") and i + 1 < args.len) {
+            i += 1;
+            shell = args[i];
+        } else if (std.mem.eql(u8, args[i], "--")) {
+            i += 1;
+            break;
+        } else {
+            break;
+        }
+    }
+    const cmd = args[i..];
+    if (cmd.len == 0) {
+        eb.logLine("eb-pipeline: __module-exec requires a command after `--`");
+        return 2;
+    }
+
+    const shell_init = env_map.get("EB_PIPELINE_SHELL_INIT") orelse "";
+    if (shell_init.len == 0) {
+        if (zc.lmod.findCmd(gpa, env_map) catch null) |lmod_cmd| {
+            defer gpa.free(lmod_cmd);
+            var builder = zc.env.Builder.fromEnv(gpa, env_map) catch return 1;
+            defer builder.deinit();
+            if (applyLmodNative(gpa, lmod_cmd, &builder, null) catch return 1) |fail_code| {
+                return fail_code;
+            }
+            return execDirect(gpa, cmd, &builder, env_map, envp);
+        }
+    }
+
+    // Explicit `modules.shell_init` or non-Lmod module system (e.g. Environment Modules
+    // shell function): source the configured shell_init file and run `module`.
+    const compat_script =
+        \\if [ -n "${EB_PIPELINE_SHELL_INIT:-}" ]; then . "$EB_PIPELINE_SHELL_INIT"; fi
+        \\set -e
+        \\if [ -n "${EB_PIPELINE_UNUSE_PATH:-}" ]; then MODULEPATH=; export MODULEPATH; fi
+        \\module purge
+        \\if [ -n "${EESSI_SITE_BOOTSTRAP_MODULEPATH:-}" ]; then module use "$EESSI_SITE_BOOTSTRAP_MODULEPATH"; fi
+        \\set -f
+        \\for m in ${EB_PIPELINE_MODULES:-}; do set +f; module load "$m"; done
+        \\set +f
+        \\exec "$@"
+    ;
+    var sh_argv: std.ArrayList([]const u8) = .empty;
+    defer sh_argv.deinit(gpa);
+    sh_argv.ensureTotalCapacity(gpa, 4 + cmd.len) catch return 1;
+    sh_argv.appendAssumeCapacity(shell);
+    sh_argv.appendAssumeCapacity("-c");
+    sh_argv.appendAssumeCapacity(compat_script);
+    sh_argv.appendAssumeCapacity("eb-pipeline");
+    sh_argv.appendSliceAssumeCapacity(cmd);
+    return execDirect(gpa, sh_argv.items, null, env_map, envp);
+}
+
+/// Native `eb-pipeline __env0`: write the process environment as NUL-delimited
+/// `KEY=VALUE\0` entries directly to stdout, without invoking external `env -0`.
+pub fn runEnv0(gpa: Allocator, env_map: zc.env.Env) u8 {
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    for (env_map.entries) |entry_z| {
+        const entry = std.mem.span(entry_z);
+        out.appendSlice(gpa, entry) catch return 1;
+        out.append(gpa, 0) catch return 1;
+    }
+    if (eb.writeStdoutChecked(gpa, out.items) catch return 1) |msg| {
+        defer gpa.free(msg);
+        eb.logLine(msg);
+        return 1;
+    }
+    return 0;
+}
+
+/// Native `eb-pipeline __inventory-emit` calling `zig_common.inventory`
+/// directly instead of shelling out to `eb-where emit`.
+///
+/// Accepts: `--target TARGET --shard SHARD --modules-dir DIR... --out-dir DIR
+///           [--scope arch|noarch] [--key FILE]`
+pub fn runInventoryEmit(gpa: Allocator, args: []const []const u8) u8 {
+    var target: ?[]const u8 = null;
+    var shard: ?[]const u8 = null;
+    var out_dir: ?[]const u8 = null;
+    var scope_opt: ?zc.inventory.Scope = null;
+    var key_path: ?[]const u8 = null;
+    var modules_dirs: std.ArrayList([]const u8) = .empty;
+    defer modules_dirs.deinit(gpa);
+
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const a = args[i];
+        if (std.mem.eql(u8, a, "--target") and i + 1 < args.len) {
+            i += 1;
+            target = args[i];
+        } else if (std.mem.eql(u8, a, "--shard") and i + 1 < args.len) {
+            i += 1;
+            shard = args[i];
+        } else if (std.mem.eql(u8, a, "--modules-dir") and i + 1 < args.len) {
+            i += 1;
+            modules_dirs.append(gpa, args[i]) catch return 1;
+        } else if (std.mem.eql(u8, a, "--out-dir") and i + 1 < args.len) {
+            i += 1;
+            out_dir = args[i];
+        } else if (std.mem.eql(u8, a, "--scope") and i + 1 < args.len) {
+            i += 1;
+            scope_opt = zc.inventory.Scope.parse(args[i]) orelse {
+                eb.logPrint("eb-pipeline: __inventory-emit invalid --scope `{s}`", .{args[i]});
+                return 2;
+            };
+        } else if (std.mem.eql(u8, a, "--key") and i + 1 < args.len) {
+            i += 1;
+            key_path = args[i];
+        } else {
+            eb.logPrint("eb-pipeline: __inventory-emit unexpected argument `{s}`", .{a});
+            return 2;
+        }
+    }
+
+    if (target == null or shard == null or out_dir == null or modules_dirs.items.len == 0) {
+        eb.logLine("eb-pipeline: __inventory-emit requires --target, --shard, --out-dir, and --modules-dir");
+        return 2;
+    }
+
+    const eff_scope: zc.inventory.Scope = scope_opt orelse
+        (if (std.mem.eql(u8, target.?, "noarch")) .noarch else .arch);
+
+    var ts_buf: [20]u8 = undefined;
+    const now_sec: i64 = @divTrunc(eb.realtimeMs(), 1000);
+    const ts = zc.time.formatRfc3339Utc(&ts_buf, now_sec);
+
+    var inv = zc.inventory.scanModulesDirs(gpa, modules_dirs.items, .{
+        .target = target.?,
+        .shard = shard.?,
+        .scope = eff_scope,
+        .tree = modules_dirs.items[0],
+        .generated_at = ts,
+        .producer = "eb-pipeline/zig_common.inventory",
+    }) catch |err| {
+        eb.logPrint("eb-pipeline: inventory scan failed: {s}", .{@errorName(err)});
+        return 1;
+    };
+    defer inv.deinit(gpa);
+
+    if (key_path) |kp| {
+        const key_pair = zc.inventory.readSigningKeyFile(gpa, kp, out_dir.?) catch |err| {
+            eb.logPrint("eb-pipeline: cannot load inventory signing key {s}: {s}", .{ kp, @errorName(err) });
+            return 1;
+        };
+        zc.inventory.signInventory(gpa, &inv, key_pair) catch |err| {
+            eb.logPrint("eb-pipeline: cannot sign inventory: {s}", .{@errorName(err)});
+            return 1;
+        };
+    }
+
+    const written = zc.inventory.writeShardInventory(gpa, out_dir.?, &inv) catch |err| {
+        eb.logPrint("eb-pipeline: cannot write shard inventory to {s}: {s}", .{ out_dir.?, @errorName(err) });
+        return 1;
+    };
+    defer gpa.free(written);
+    return 0;
+}
+
+/// The first line of `log` in which `runJobDir` reports a job-dir refusal, trimmed.
+pub fn jobDirRefusal(log_text: []const u8) ?[]const u8 {
+    var lines = std.mem.splitScalar(u8, log_text, '\n');
+    while (lines.next()) |line| {
+        const trimmed = std.mem.trim(u8, line, " \t\r");
+        if (std.mem.indexOf(u8, trimmed, "eb-pipeline: ") != null and
+            std.mem.indexOf(u8, trimmed, "filesystems.job_dir names") != null)
+        {
+            return trimmed;
+        }
+    }
+    return null;
+}
+
+test "replaceAll substitutes every occurrence cleanly" {
+    const gpa = std.testing.allocator;
+    const s = try replaceAll(gpa, "{job_dir}/a/{job_dir}", "{job_dir}", "/local/u.42");
+    defer gpa.free(s);
+    try std.testing.expectEqualStrings("/local/u.42/a//local/u.42", s);
+}
+
+test "physPath resolves symlinks in longest existing prefix and preserves missing suffix" {
+    const gpa = std.testing.allocator;
+    const empty_env = zc.env.Env{ .entries = &.{} };
+    const tmp = switch (try eb.privateTempDir(gpa, empty_env, "eb-phys-test")) {
+        .ok => |p| p,
+        .err => |m| {
+            gpa.free(m);
+            return error.TestUnexpectedResult;
+        },
+    };
+    defer {
+        eb.removeTree(gpa, tmp);
+        gpa.free(tmp);
+    }
+
+    const real = try std.fs.path.join(gpa, &.{ tmp, "arch", "ZEN4", "2026" });
+    defer gpa.free(real);
+    try mkdirAllNative(gpa, real);
+
+    const link_target = try std.fs.path.join(gpa, &.{ tmp, "arch", "ZEN4" });
+    defer gpa.free(link_target);
+    const link_path = try std.fs.path.join(gpa, &.{ tmp, "sw" });
+    defer gpa.free(link_path);
+    var zt: [zc.sys.path_max:0]u8 = undefined;
+    var zl: [zc.sys.path_max:0]u8 = undefined;
+    _ = try zc.sys.call(linux.symlinkat, .{ (try zc.sys.z(&zt, link_target)).ptr, zc.fsx.cwd, (try zc.sys.z(&zl, link_path)).ptr });
+
+    const logical_existing = try std.fs.path.join(gpa, &.{ link_path, "2026" });
+    defer gpa.free(logical_existing);
+    const got_existing = try physPath(gpa, logical_existing);
+    defer gpa.free(got_existing);
+    var rbuf: [zc.sys.path_max]u8 = undefined;
+    const expect_existing = try zc.fsx.realpath(zc.fsx.cwd, real, &rbuf);
+    try std.testing.expectEqualStrings(expect_existing, got_existing);
+
+    const logical_missing = try std.fs.path.join(gpa, &.{ link_path, "state", "sub" });
+    defer gpa.free(logical_missing);
+    const got_missing = try physPath(gpa, logical_missing);
+    defer gpa.free(got_missing);
+    const expect_arch = try zc.fsx.realpath(zc.fsx.cwd, link_target, &rbuf);
+    const expect_missing = try std.fmt.allocPrint(gpa, "{s}/state/sub", .{expect_arch});
+    defer gpa.free(expect_missing);
+    try std.testing.expectEqualStrings(expect_missing, got_missing);
+}
+
+test "jobDirRefusal finds refusal line" {
+    const sample = "some noise\n  eb-pipeline: SLURM_JOB_ID is not set, so filesystems.job_dir names no directory  \nother\n";
+    try std.testing.expectEqualStrings(
+        "eb-pipeline: SLURM_JOB_ID is not set, so filesystems.job_dir names no directory",
+        jobDirRefusal(sample).?,
+    );
+    try std.testing.expect(jobDirRefusal("all good\n") == null);
+}

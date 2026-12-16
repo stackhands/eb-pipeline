@@ -676,6 +676,74 @@ pub fn removeTree(gpa: Allocator, path: []const u8) void {
     sys.unlinkat(fsx.cwd, path, sys.AT.REMOVEDIR) catch {};
 }
 
+pub const Exit = struct {
+    pub const ok: u8 = 0;
+    pub const failed: u8 = 1;
+    pub const usage: u8 = 2;
+    pub const pending: u8 = 75;
+    pub const refused: u8 = 78;
+    pub const sigint: u8 = 130;
+    pub const sigterm: u8 = 143;
+};
+
+/// Append a JSON-quoted UTF-8 string (matching `serde_json` escaping).
+pub fn writeJsonString(out: *std.ArrayList(u8), gpa: Allocator, s: []const u8) Allocator.Error!void {
+    try out.append(gpa, '"');
+    for (s) |c| {
+        switch (c) {
+            '"' => try out.appendSlice(gpa, "\\\""),
+            '\\' => try out.appendSlice(gpa, "\\\\"),
+            0x08 => try out.appendSlice(gpa, "\\b"),
+            0x0c => try out.appendSlice(gpa, "\\f"),
+            '\n' => try out.appendSlice(gpa, "\\n"),
+            '\r' => try out.appendSlice(gpa, "\\r"),
+            '\t' => try out.appendSlice(gpa, "\\t"),
+            0x00...0x07, 0x0b, 0x0e...0x1f => {
+                const hex = "0123456789abcdef";
+                try out.appendSlice(gpa, &[_]u8{ '\\', 'u', '0', '0', hex[c >> 4], hex[c & 0x0f] });
+            },
+            else => try out.append(gpa, c),
+        }
+    }
+    try out.append(gpa, '"');
+}
+
+/// Return the names of all entries (excluding `.` and `..`) in `dir_path`.
+pub fn listDirNames(gpa: Allocator, dir_path: []const u8) (sys.Error || Allocator.Error)![][]u8 {
+    const dir_fd = try sys.openat(fsx.cwd, dir_path, .{
+        .ACCMODE = .RDONLY,
+        .DIRECTORY = true,
+        .CLOEXEC = true,
+    }, 0);
+    defer sys.close(dir_fd);
+
+    var out: std.ArrayList([]u8) = .empty;
+    errdefer {
+        for (out.items) |n| gpa.free(n);
+        out.deinit(gpa);
+    }
+
+    var dents: [16 * 1024]u8 align(8) = undefined;
+    while (true) {
+        const rc = linux.getdents64(dir_fd, &dents, dents.len);
+        const e = linux.errno(rc);
+        if (e == .INTR) continue;
+        if (e != .SUCCESS) {
+            _ = try sys.result(rc);
+            break;
+        }
+        if (rc == 0) break;
+        var pos: usize = 0;
+        while (pos < rc) {
+            const rec = fsx.direntAt(&dents, pos, rc) catch break;
+            pos = rec.next;
+            if (std.mem.eql(u8, rec.name, ".") or std.mem.eql(u8, rec.name, "..")) continue;
+            try out.append(gpa, try gpa.dupe(u8, rec.name));
+        }
+    }
+    return out.toOwnedSlice(gpa);
+}
+
 test "moduleRel matches easyconfig naming conventions" {
     const gpa = std.testing.allocator;
     const a = (try moduleRel(gpa, "GROMACS-2024.1-foss-2023b.eb")).?;
