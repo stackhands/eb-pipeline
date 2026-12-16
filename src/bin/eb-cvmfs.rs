@@ -798,6 +798,57 @@ enum GroupStatus {
     TimedOut,
 }
 
+#[cfg(target_os = "linux")]
+struct PidFd(libc::c_int);
+
+#[cfg(target_os = "linux")]
+impl PidFd {
+    fn open(pid: u32) -> Option<Self> {
+        // SAFETY: `pidfd_open(pid, 0)` is a read-only Linux syscall (>= 5.3)
+        // returning either a fresh file descriptor or -1 with errno.
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0u32) };
+        if fd >= 0 {
+            Some(Self(fd as libc::c_int))
+        } else {
+            None
+        }
+    }
+
+    /// Wait until the target process becomes exit-reapable or `timeout` elapses.
+    /// Returns `true` when poll reported readiness (or error), `false` on timeout.
+    fn wait_exit(&self, timeout: Duration) -> bool {
+        let ms = timeout.as_millis().min(i32::MAX as u128) as libc::c_int;
+        let mut pfd = libc::pollfd {
+            fd: self.0,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        loop {
+            // SAFETY: `pfd` points to one valid `pollfd` entry.
+            let rc = unsafe { libc::poll(&mut pfd, 1, ms) };
+            if rc > 0 {
+                return true;
+            }
+            if rc == 0 {
+                return false;
+            }
+            if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                return true;
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for PidFd {
+    fn drop(&mut self) {
+        // SAFETY: `self.0` is an owned file descriptor returned by `pidfd_open`.
+        unsafe {
+            libc::close(self.0);
+        }
+    }
+}
+
 fn grouped_status(command: &mut Command, timeout: Option<Duration>) -> io::Result<GroupStatus> {
     let Some(timeout) = timeout else {
         return command.status().map(GroupStatus::Exited);
@@ -816,18 +867,47 @@ fn grouped_status(command: &mut Command, timeout: Option<Duration>) -> io::Resul
         });
     }
     let mut child = command.spawn()?;
+    #[cfg(target_os = "linux")]
+    let pidfd = PidFd::open(child.id());
+
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(GroupStatus::Exited(status));
         }
-        if Instant::now() >= deadline {
+        let now = Instant::now();
+        if now >= deadline {
+            #[cfg(target_os = "linux")]
+            terminate_group(&mut child, pidfd.as_ref());
+            #[cfg(not(target_os = "linux"))]
             terminate_group(&mut child);
             return Ok(GroupStatus::TimedOut);
         }
-        std::thread::sleep(Duration::from_millis(10));
+        let remaining = deadline.saturating_duration_since(now);
+        #[cfg(target_os = "linux")]
+        if let Some(ref pfd) = pidfd {
+            // Event-driven wait with zero polling wakeups on Linux >= 5.3.
+            let _ = pfd.wait_exit(remaining);
+            continue;
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(10)));
     }
 }
 
+#[cfg(target_os = "linux")]
+fn terminate_group(child: &mut Child, pidfd: Option<&PidFd>) {
+    signal_group(child.id(), libc::SIGTERM);
+    if let Some(pfd) = pidfd {
+        if pfd.wait_exit(TERMINATION_GRACE) && child.try_wait().ok().flatten().is_some() {
+            return;
+        }
+    } else {
+        std::thread::sleep(TERMINATION_GRACE);
+    }
+    signal_group(child.id(), libc::SIGKILL);
+    let _ = child.wait();
+}
+
+#[cfg(not(target_os = "linux"))]
 fn terminate_group(child: &mut Child) {
     signal_group(child.id(), libc::SIGTERM);
     std::thread::sleep(TERMINATION_GRACE);
