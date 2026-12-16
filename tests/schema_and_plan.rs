@@ -3765,8 +3765,8 @@ fn plan_groups_prelude_waves_according_to_prelude_batching_mode() {
         ]
     );
 
-    // A target whose build goes through its command route never groups:
-    // the route takes one `eb` line per launch, not a run-batch allocation.
+    // A target whose build goes through its command route groups as well:
+    // the route runs the whole run-batch allocation, a KVM guest on Snellius.
     let routed_site = ROUTE.replace(
         "[targets.route.env]",
         "phases = [\"build\"]\n[targets.route.env]",
@@ -3796,26 +3796,15 @@ fn plan_groups_prelude_waves_according_to_prelude_batching_mode() {
     );
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     let routed_cmds = phase(&v, "build")["commands"].as_array().unwrap().clone();
-    let routed_names: Vec<&str> = routed_cmds
-        .iter()
-        .map(|c| c["name"].as_str().unwrap())
-        .collect();
     assert_eq!(
-        routed_names,
-        vec![
-            "build:Alpha-1.0",
-            "build:Beta-1.0",
-            "build:Gamma-1.0",
-            "build:Delta-1.0",
-            "build:App1-1.0",
-            "build:App2-1.0",
-        ]
+        routed_cmds[0]["name"].as_str().unwrap(),
+        "build-batch:cpu-prerequisites:0"
     );
+    let routed_argv = argv_of(&routed_cmds[0]);
+    let at = routed_argv.iter().position(|a| a == "run-batch").unwrap();
     assert!(
-        routed_cmds
-            .iter()
-            .all(|c| !argv_of(c).contains(&"run-batch".to_string())),
-        "a routed unit must not launch run-batch"
+        routed_argv[..at].iter().any(|a| a == "/opt/r/route"),
+        "the batch must run through the route: {routed_argv:?}"
     );
 
     // "line": Legacy one allocation per line.
