@@ -764,6 +764,25 @@ fn anchor_stubs(env: &Env, state: &str) -> PathBuf {
 }
 
 #[test]
+fn a_run_refused_before_it_writes_a_result_appends_no_earlier_rows() {
+    let env = setup("[environment]\nrefuse = [\"EBP_TEST_INJECT\"]\n");
+    let summary = env.dir.path().join("summary.log");
+    let s = summary.to_str().unwrap();
+    let o = finish(&env, driver(&env, LIST, &[], &["--summary", s]));
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    let first = std::fs::read_to_string(&summary).unwrap();
+    assert_eq!(first.lines().count(), 2, "{first}");
+    // The earlier run's result stays where the refused run would write its own.
+    let o = finish(
+        &env,
+        driver(&env, LIST, &[("EBP_TEST_INJECT", "1")], &["--summary", s]),
+    );
+    assert_eq!(o.code, 78, "{}", o.stderr);
+    assert!(o.result.is_some());
+    assert_eq!(std::fs::read_to_string(&summary).unwrap(), first);
+}
+
+#[test]
 fn a_failed_gate_refuses_the_run_with_78_before_anything_starts() {
     let env = setup("");
     let summary = env.dir.path().join("summary.log");
