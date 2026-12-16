@@ -279,6 +279,11 @@ impl<'a> Scope<'a> {
     }
 
     /// The target's route when it applies to `phase`.
+    /// Whether commands of `phase` go through the target's command route.
+    pub fn is_routed(&self, phase: &str) -> bool {
+        self.active_route(phase).is_some()
+    }
+
     fn active_route(&self, phase: &str) -> Option<&Route> {
         self.target
             .route

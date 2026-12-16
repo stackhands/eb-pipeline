@@ -3765,6 +3765,59 @@ fn plan_groups_prelude_waves_according_to_prelude_batching_mode() {
         ]
     );
 
+    // A target whose build goes through its command route never groups:
+    // the route takes one `eb` line per launch, not a run-batch allocation.
+    let routed_site = ROUTE.replace(
+        "[targets.route.env]",
+        "phases = [\"build\"]\n[targets.route.env]",
+    );
+    let s = d.path().join("site.toml");
+    std::fs::write(&s, cpu_shard_site(&routed_site)).unwrap();
+    let o = bin()
+        .args(["plan", "--site"])
+        .arg(&s)
+        .arg("--list")
+        .arg(&l)
+        .args([
+            "--target",
+            "other",
+            "--build-type",
+            "production",
+            "--shard-plan",
+        ])
+        .arg(&sp)
+        .output()
+        .unwrap();
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let routed_cmds = phase(&v, "build")["commands"].as_array().unwrap().clone();
+    let routed_names: Vec<&str> = routed_cmds
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        routed_names,
+        vec![
+            "build:Alpha-1.0",
+            "build:Beta-1.0",
+            "build:Gamma-1.0",
+            "build:Delta-1.0",
+            "build:App1-1.0",
+            "build:App2-1.0",
+        ]
+    );
+    assert!(
+        routed_cmds
+            .iter()
+            .all(|c| !argv_of(c).contains(&"run-batch".to_string())),
+        "a routed unit must not launch run-batch"
+    );
+
     // "line": Legacy one allocation per line.
     let line_cmds = run_plan("prelude_batching = \"line\"");
     let line_names: Vec<&str> = line_cmds
