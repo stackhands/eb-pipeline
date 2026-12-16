@@ -1,6 +1,8 @@
 //! `eb-retry-list` turns a run result or summary and its build list into the lines to retry.
 #![allow(clippy::disallowed_methods)]
 
+mod common;
+
 #[path = "common/exec_stub.rs"]
 mod exec_stub;
 
@@ -8,7 +10,7 @@ use std::path::Path;
 use std::process::Command;
 
 fn bin() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_eb-retry-list"));
+    let mut command = common::bin_cmd("eb-retry-list", env!("CARGO_BIN_EXE_eb-retry-list"));
     command.env_remove("EB_PIPELINE_RESULT");
     command.env_remove("EB_PIPELINE_LIST");
     command.env_remove("EB_PIPELINE_TARGET");

@@ -136,6 +136,71 @@ pub fn build(b: *std.Build) void {
         .linkage = .static,
     }));
 
+    // Phase 3B: `list`, `easystack`, `eb-test-map`, `eb-retry-list`.
+    const list_mod = b.createModule(.{
+        .root_source_file = b.path("zig/list.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+    });
+
+    const easystack_mod = b.createModule(.{
+        .root_source_file = b.path("zig/easystack.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+        .imports = &.{
+            .{ .name = "zig_common", .module = zig_common_mod },
+            .{ .name = "eb_common", .module = shared_mod },
+            .{ .name = "list", .module = list_mod },
+        },
+    });
+
+    const test_map_mod = b.createModule(.{
+        .root_source_file = b.path("zig/eb_test_map.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+        .imports = &.{
+            .{ .name = "zig_common", .module = zig_common_mod },
+            .{ .name = "build_options", .module = build_options_mod },
+            .{ .name = "eb_common", .module = shared_mod },
+            .{ .name = "list", .module = list_mod },
+            .{ .name = "easystack", .module = easystack_mod },
+        },
+    });
+    test_map_mod.addAnonymousImport("eb_test_map_help", .{
+        .root_source_file = b.path("src/bin/eb-test-map-help.txt"),
+    });
+    b.installArtifact(b.addExecutable(.{
+        .name = "eb-test-map",
+        .root_module = test_map_mod,
+        .linkage = .static,
+    }));
+
+    const retry_list_mod = b.createModule(.{
+        .root_source_file = b.path("zig/eb_retry_list.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+        .imports = &.{
+            .{ .name = "zig_common", .module = zig_common_mod },
+            .{ .name = "build_options", .module = build_options_mod },
+            .{ .name = "eb_common", .module = shared_mod },
+            .{ .name = "list", .module = list_mod },
+            .{ .name = "easystack", .module = easystack_mod },
+            .{ .name = "classify", .module = classify_mod },
+        },
+    });
+    retry_list_mod.addAnonymousImport("eb_retry_list_help", .{
+        .root_source_file = b.path("src/bin/eb-retry-list-help.txt"),
+    });
+    b.installArtifact(b.addExecutable(.{
+        .name = "eb-retry-list",
+        .root_module = retry_list_mod,
+        .linkage = .static,
+    }));
+
     const test_step = b.step("test", "Run Zig unit tests for eb-pipeline modules");
     for ([_]*std.Build.Module{
         shared_mod,
@@ -145,6 +210,10 @@ pub fn build(b: *std.Build) void {
         admin_report_mod,
         junit_mod,
         shard_weights_mod,
+        list_mod,
+        easystack_mod,
+        test_map_mod,
+        retry_list_mod,
     }) |m| {
         const unit = b.addTest(.{ .root_module = m });
         test_step.dependOn(&b.addRunArtifact(unit).step);

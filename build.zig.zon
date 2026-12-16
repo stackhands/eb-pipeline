@@ -19,6 +19,8 @@
         "src/bin/eb-admin-report-help.txt",
         "src/bin/eb-junit-help.txt",
         "src/bin/eb-shard-weights-help.txt",
+        "src/bin/eb-test-map-help.txt",
+        "src/bin/eb-retry-list-help.txt",
         "LICENSE",
         "README.md",
     },

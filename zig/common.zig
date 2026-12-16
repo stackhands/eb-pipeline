@@ -573,6 +573,109 @@ pub fn isLogStamp(s: []const u8) bool {
     return true;
 }
 
+var temp_dir_seq: std.atomic.Value(u64) = .init(0);
+
+/// Create a fresh mode-0700 private temporary directory under `$TMPDIR` (or
+/// `/tmp`), refusing any pre-existing path or symlink (`util::private_temp_dir`).
+pub fn privateTempDir(gpa: Allocator, env_map: env.Env, prefix: []const u8) !union(enum) { ok: []u8, err: []u8 } {
+    const parent = blk: {
+        if (env_map.get("TMPDIR")) |d| {
+            if (d.len > 0) break :blk d;
+        }
+        break :blk "/tmp";
+    };
+    const now_ns: u128 = blk: {
+        var ts: linux.timespec = undefined;
+        _ = linux.clock_gettime(.REALTIME, &ts);
+        if (ts.sec < 0) break :blk 0;
+        break :blk @as(u128, @intCast(ts.sec)) * 1_000_000_000 + @as(u128, @intCast(ts.nsec));
+    };
+    const pid = linux.getpid();
+    var attempt: usize = 0;
+    while (attempt < 32) : (attempt += 1) {
+        const seq = temp_dir_seq.fetchAdd(1, .monotonic);
+        const name = try std.fmt.allocPrint(gpa, "{s}-{d}-{d}-{d}", .{ prefix, pid, now_ns, seq });
+        defer gpa.free(name);
+        const path = try std.fs.path.join(gpa, &.{ parent, name });
+        errdefer gpa.free(path);
+        var zbuf: [sys.path_max:0]u8 = undefined;
+        const zp = sys.z(&zbuf, path) catch |err| {
+            gpa.free(path);
+            return .{ .err = try formatOsError(gpa, err) };
+        };
+        if (sys.call(linux.mkdirat, .{ fsx.cwd, zp.ptr, @as(linux.mode_t, 0o700) })) |_| {
+            return .{ .ok = path };
+        } else |err| switch (err) {
+            error.Exists => {
+                gpa.free(path);
+                continue;
+            },
+            else => {
+                gpa.free(path);
+                return .{ .err = try formatOsError(gpa, err) };
+            },
+        }
+    }
+    const shown = try displayLossy(gpa, parent);
+    defer gpa.free(shown);
+    return .{ .err = try std.fmt.allocPrint(gpa, "no unused name for a `{s}` directory in {s}", .{ prefix, shown }) };
+}
+
+/// Best-effort recursive removal of a directory tree without following symlinks.
+pub fn removeTree(gpa: Allocator, path: []const u8) void {
+    const dir_fd = sys.openat(fsx.cwd, path, .{
+        .ACCMODE = .RDONLY,
+        .DIRECTORY = true,
+        .NOFOLLOW = true,
+    }, 0) catch {
+        sys.unlinkat(fsx.cwd, path, 0) catch {};
+        return;
+    };
+
+    const Entry = struct { name: []u8, is_dir: bool };
+    var entries: std.ArrayList(Entry) = .empty;
+    defer {
+        for (entries.items) |ent| gpa.free(ent.name);
+        entries.deinit(gpa);
+    }
+
+    var dents: [16 * 1024]u8 align(8) = undefined;
+    while (true) {
+        const rc = linux.getdents64(dir_fd, &dents, dents.len);
+        const e = linux.errno(rc);
+        if (e == .INTR) continue;
+        if (e != .SUCCESS or rc == 0) break;
+        var pos: usize = 0;
+        while (pos < rc) {
+            const rec = fsx.direntAt(&dents, pos, rc) catch break;
+            pos = rec.next;
+            if (std.mem.eql(u8, rec.name, ".") or std.mem.eql(u8, rec.name, "..")) continue;
+            const is_dir = if (rec.type == linux.DT.DIR)
+                true
+            else if (rec.type == linux.DT.UNKNOWN) blk: {
+                const st = fsx.statAt(dir_fd, rec.name, false) catch break :blk false;
+                break :blk st.isDir();
+            } else false;
+            const duped = gpa.dupe(u8, rec.name) catch continue;
+            entries.append(gpa, .{ .name = duped, .is_dir = is_dir }) catch {
+                gpa.free(duped);
+            };
+        }
+    }
+    sys.close(dir_fd);
+
+    for (entries.items) |ent| {
+        const child = std.fs.path.join(gpa, &.{ path, ent.name }) catch continue;
+        defer gpa.free(child);
+        if (ent.is_dir) {
+            removeTree(gpa, child);
+        } else {
+            sys.unlinkat(fsx.cwd, child, 0) catch {};
+        }
+    }
+    sys.unlinkat(fsx.cwd, path, sys.AT.REMOVEDIR) catch {};
+}
+
 test "moduleRel matches easyconfig naming conventions" {
     const gpa = std.testing.allocator;
     const a = (try moduleRel(gpa, "GROMACS-2024.1-foss-2023b.eb")).?;

@@ -1,10 +1,12 @@
 //! Resume-aware defaults for `eb-retry-list`.
 #![allow(clippy::disallowed_methods)]
 
+mod common;
+
 use std::process::Command;
 
 fn bin() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_eb-retry-list"))
+    common::bin_cmd("eb-retry-list", env!("CARGO_BIN_EXE_eb-retry-list"))
 }
 
 #[test]

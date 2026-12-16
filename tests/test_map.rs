@@ -1,10 +1,12 @@
 //! `eb-test-map` turns a build list into the tests that cover it.
 #![allow(clippy::disallowed_methods)]
 
+mod common;
+
 use std::process::Command;
 
 fn bin() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_eb-test-map"));
+    let mut command = common::bin_cmd("eb-test-map", env!("CARGO_BIN_EXE_eb-test-map"));
     command.env_remove("EB_PIPELINE_LIST");
     command.env_remove("EB_PIPELINE_RESULT");
     command
