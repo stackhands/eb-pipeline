@@ -4,6 +4,14 @@ All notable changes to this project are documented here.
 
 <!-- towncrier release notes start -->
 
+## 0.11.1 (2026-12-16)
+
+### Fixes
+
+- The musl release archives build again: `ring`, which `install` uses for TLS, compiles C, and the release runners now install `musl-tools` and build it with `musl-gcc`.
+- `exec clear-locks` no longer removes a lock a live build job may hold: it takes the new required `--squeue PATH` and `--job-name NAME` (repeatable), and while squeue lists a running, suspended, stopped or completing job of this user with one of those names, other than its own, it keeps every lock, names the job, and exits 0; it keeps them too when squeue cannot answer. In `$EASYBUILD_INSTALLPATH_SOFTWARE/.locks` it now removes only the `*.lock` entries, as in the versioned trees, so a lock moved aside as `.stale-JOB`, `.retained-JOB` or `.quarantined-N` stays.
+
+
 ## 0.11.0 (2026-12-16)
 
 ### Features
