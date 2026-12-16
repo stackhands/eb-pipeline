@@ -1,0 +1,1 @@
+`exec kvm` drops a `--ro` or `--rw` directory that lies inside another share, after resolving both, so two virtiofsd daemons never serve one tree and a later mount never shadows an earlier one, and it checks the kernel command line length before it starts any virtiofsd. A run-batch phase on Snellius passed both a job directory and its parent.

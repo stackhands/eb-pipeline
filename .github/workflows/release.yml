@@ -119,7 +119,7 @@ jobs:
   # answers. dist cannot pin a glibc version, so cargo-zigbuild builds it.
   build-glibc:
     name: build x86_64-unknown-linux-gnu (glibc 2.34)
-    needs: guard
+    needs: [guard, build-local]
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     env:
@@ -128,6 +128,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      # The KVM guest initramfs has no dynamic loader, so the glibc archive
+      # carries the same commit's static musl binary as eb-pipeline-guest-init
+      # for `exec kvm --guest-init`.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: artifacts-build-local-x86_64-unknown-linux-musl
+          path: musl-artifacts
+      - name: extract static guest init
+        run: |
+          mkdir -p musl-bin
+          tar -C musl-bin --strip-components=1 -xJf musl-artifacts/eb-pipeline-x86_64-unknown-linux-musl.tar.xz --wildcards '*/eb-pipeline'
+          test -x musl-bin/eb-pipeline
+          if readelf -l musl-bin/eb-pipeline | grep -q 'INTERP'; then
+            echo "eb-pipeline-guest-init must be a static ELF (found PT_INTERP)"
+            exit 1
+          fi
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
@@ -151,6 +167,7 @@ jobs:
           for b in $(grep -v '^#' .github/release-binaries.txt); do
             install -m 0755 "target/${TARGET}/release/${b}" "target/distrib/${d}/${b}"
           done
+          install -m 0755 musl-bin/eb-pipeline "target/distrib/${d}/eb-pipeline-guest-init"
           cp CHANGELOG.md LICENSE README.md "target/distrib/${d}/"
           tar -C target/distrib --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 \
             -cJf "target/distrib/${d}.tar.xz" "${d}"

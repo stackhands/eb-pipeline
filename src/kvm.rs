@@ -115,6 +115,21 @@ pub fn canon(p: &Path) -> Result<PathBuf, String> {
     Ok(c)
 }
 
+/// Deduplicate canonical share paths, dropping any directory already covered
+/// by an ancestor share and ordering shallower roots first so a later mount
+/// never shadows an earlier child mount.
+pub fn collapse_shares(mut dirs: Vec<PathBuf>) -> Vec<PathBuf> {
+    dirs.sort_by_key(|d| d.components().count());
+    let mut kept: Vec<PathBuf> = Vec::with_capacity(dirs.len());
+    for d in dirs {
+        if kept.iter().any(|r| d.starts_with(r)) {
+            continue;
+        }
+        kept.push(d);
+    }
+    kept
+}
+
 /// Whether `p` is visible in the guest: inside a share, or anywhere when the
 /// root is the host's.
 pub fn visible(p: &Path, root: &Path, shares: &[PathBuf]) -> bool {
@@ -468,7 +483,11 @@ fn run_steps(j: &KvmJob) -> Result<i32, String> {
     }
     let here = canon(&runtime_root)?;
     let root = canon(&j.root)?;
-    let ro: Vec<PathBuf> = j.ro.iter().map(|p| canon(p)).collect::<Result<_, _>>()?;
+    let ro = collapse_shares(
+        j.ro.iter()
+            .map(|p| canon(p))
+            .collect::<Result<Vec<_>, _>>()?,
+    );
     let mut rw = Vec::new();
     for p in &j.rw {
         let c = canon(p)?;
@@ -477,6 +496,7 @@ fn run_steps(j: &KvmJob) -> Result<i32, String> {
         }
         rw.push(c);
     }
+    let rw = collapse_shares(rw);
     let home = j
         .home
         .clone()
@@ -584,31 +604,19 @@ fn guest(
             own_initramfs(init, here, rundir)?
         }
     };
-    let mut children = Children(Vec::new());
-    let mut devs: Vec<String> = Vec::new();
-    let mut share =
-        |tag: &str, dir: &Path, readonly: bool, children: &mut Children| -> Result<(), String> {
-            start_share(here, rundir, logdir, tag, dir, readonly, children)?;
-            devs.extend([
-                "-chardev".into(),
-                format!("socket,id={tag},path={tag}.sock"),
-                "-device".into(),
-                format!("vhost-user-fs-pci,chardev={tag},tag={tag}"),
-            ]);
-            Ok(())
-        };
-    share("r0", root, true, &mut children)?;
+    let mut shares: Vec<(String, &Path, bool)> = Vec::with_capacity(1 + ro.len() + rw.len());
+    shares.push(("r0".into(), root, true));
     let mut n = 1;
     for d in ro {
         let tag = format!("s{n}");
-        share(&tag, d, true, &mut children)?;
         append.push_str(&format!(" kb.share={tag}:ro:{}", d.display()));
+        shares.push((tag, d.as_path(), true));
         n += 1;
     }
     for d in rw {
         let tag = format!("s{n}");
-        share(&tag, d, false, &mut children)?;
         append.push_str(&format!(" kb.share={tag}:rw:{}", d.display()));
+        shares.push((tag, d.as_path(), false));
         n += 1;
     }
     // SAFETY: no arguments.
@@ -642,6 +650,17 @@ fn guest(
             "kernel command line too long ({} bytes); use fewer/shorter shares",
             append.len()
         ));
+    }
+    let mut children = Children(Vec::new());
+    let mut devs: Vec<String> = Vec::new();
+    for (tag, dir, readonly) in &shares {
+        start_share(here, rundir, logdir, tag, dir, *readonly, &mut children)?;
+        devs.extend([
+            "-chardev".into(),
+            format!("socket,id={tag},path={tag}.sock"),
+            "-device".into(),
+            format!("vhost-user-fs-pci,chardev={tag},tag={tag}"),
+        ]);
     }
     log_file(&logdir.join("status"))?;
     let console = if j.shell {
@@ -796,5 +815,20 @@ mod tests {
         assert!(canon(&bad).unwrap_err().contains("unsupported character"));
         assert!(canon(&d.path().join("missing")).is_err());
         assert!(canon(d.path()).is_ok());
+    }
+
+    #[test]
+    fn shares_are_deduplicated_and_ordered_parent_before_child() {
+        let collapsed = collapse_shares(vec![
+            PathBuf::from("/a/b/job-1"),
+            PathBuf::from("/a/bc"),
+            PathBuf::from("/a/b"),
+            PathBuf::from("/a/b/job-2"),
+            PathBuf::from("/a/bc"),
+        ]);
+        assert_eq!(
+            collapsed,
+            vec![PathBuf::from("/a/bc"), PathBuf::from("/a/b")]
+        );
     }
 }
