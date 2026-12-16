@@ -159,3 +159,28 @@ fn retry_list_reference_matches_help_on_resumed_skips() {
     assert!(section.contains("resumed:"));
     assert!(section.contains("=--status skipped="));
 }
+
+#[test]
+fn clear_locks_reference_matches_help() {
+    let help = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+        .args(["exec", "clear-locks", "--help"])
+        .output()
+        .unwrap();
+    assert_eq!(help.status.code(), Some(0));
+    let help_text = String::from_utf8_lossy(&help.stdout);
+    let cli_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/orgmode/reference/cli.org");
+    let cli = std::fs::read_to_string(&cli_path).unwrap();
+    let section = cli
+        .split("*** exec clear-locks")
+        .nth(1)
+        .and_then(|rest| rest.split("\n** ").next())
+        .expect("cli.org has an exec clear-locks section");
+    for flag in ["--squeue", "--job-name", "--site-prefix"] {
+        assert!(help_text.contains(flag), "{flag} not in --help");
+        assert!(
+            section.contains(&format!("={flag} ")),
+            "{flag} not in cli.org"
+        );
+    }
+    assert!(section.contains("-t RUNNING,SUSPENDED,STOPPED,COMPLETING -o %i:%j"));
+}
