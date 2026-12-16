@@ -1,1 +1,0 @@
-The glibc archive carries `eb-pipeline-guest-init`, the static musl build of the same commit, for `exec kvm --guest-init`: the guest's initramfs has no dynamic loader, so `exec kvm` refused the glibc `eb-pipeline` as the guest init and every routed build line failed before the guest started.

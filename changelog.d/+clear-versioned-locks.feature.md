@@ -1,1 +1,0 @@
-`exec clear-locks --site-prefix PREFIX` also removes the `*.lock` entries of the software trees under `PREFIX/versions/*/software/linux`, where EESSI-extend installs, and keeps every other entry of their `.locks`.
