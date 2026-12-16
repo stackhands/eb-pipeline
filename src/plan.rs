@@ -1432,10 +1432,19 @@ impl<'a> Planner<'a> {
     /// Multi-line `CpuPrerequisites` and `Prelude` units group independent
     /// dependency waves into shared allocations according to
     /// `shards.prelude_batching` and `shards.prelude_max_batch`.
+    ///
+    /// A CPU-role unit whose build goes through the target's command route
+    /// is never grouped: the route launches one build line at a time (a KVM
+    /// guest per line, say) and has no form for a `run-batch` allocation.
     pub fn unit_batches(&self, unit: &Unit, active_indices: &[usize]) -> Vec<BuildBatch> {
         use crate::schema::PreludeBatching;
         let mode = self.prelude_batching();
-        if !unit.kind.is_prelude() || mode == PreludeBatching::Line || active_indices.len() <= 1 {
+        let routed = unit.role == Role::Cpu && self.scope.is_routed("build");
+        if !unit.kind.is_prelude()
+            || mode == PreludeBatching::Line
+            || routed
+            || active_indices.len() <= 1
+        {
             return active_indices
                 .iter()
                 .enumerate()
