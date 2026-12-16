@@ -131,6 +131,27 @@ pub fn collapse_shares(dirs: Vec<PathBuf>) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Deduplicate canonical writable shares while keeping the first share first
+/// and unchanged.
+///
+/// Any later share that is a strict ancestor of the first share is refused so
+/// a broader `--rw` cannot drop the first share or widen guest writes; nested
+/// shares inside an earlier share are dropped as in [`collapse_shares`].
+pub fn collapse_rw_shares(dirs: Vec<PathBuf>) -> Result<Vec<PathBuf>, String> {
+    if let Some(first) = dirs.first() {
+        for d in &dirs[1..] {
+            if d != first && first.starts_with(d) {
+                return Err(format!(
+                    "writable share {} may not be an ancestor of the first writable share {}",
+                    d.display(),
+                    first.display()
+                ));
+            }
+        }
+    }
+    Ok(collapse_shares(dirs))
+}
+
 /// Whether `p` is visible in the guest: inside a share, or anywhere when the
 /// root is the host's.
 pub fn visible(p: &Path, root: &Path, shares: &[PathBuf]) -> bool {
@@ -497,7 +518,7 @@ fn run_steps(j: &KvmJob) -> Result<i32, String> {
         }
         rw.push(c);
     }
-    let rw = collapse_shares(rw);
+    let rw = collapse_rw_shares(rw)?;
     let home = j
         .home
         .clone()
@@ -830,6 +851,35 @@ mod tests {
         assert_eq!(
             collapsed,
             vec![PathBuf::from("/a/bc"), PathBuf::from("/a/b")]
+        );
+    }
+
+    #[test]
+    fn a_writable_share_cannot_be_an_ancestor_of_the_first_share() {
+        let err = collapse_rw_shares(vec![
+            PathBuf::from("/a/prefix"),
+            PathBuf::from("/b/logs"),
+            PathBuf::from("/a"),
+        ])
+        .unwrap_err();
+        assert!(err.contains("ancestor"));
+
+        let kept = collapse_rw_shares(vec![
+            PathBuf::from("/a/prefix"),
+            PathBuf::from("/a/prefix/sub"),
+            PathBuf::from("/b/logs"),
+            PathBuf::from("/a/prefix2"),
+            PathBuf::from("/c/work"),
+        ])
+        .unwrap();
+        assert_eq!(
+            kept,
+            vec![
+                PathBuf::from("/a/prefix"),
+                PathBuf::from("/b/logs"),
+                PathBuf::from("/a/prefix2"),
+                PathBuf::from("/c/work"),
+            ]
         );
     }
 }
