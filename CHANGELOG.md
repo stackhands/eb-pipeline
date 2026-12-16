@@ -4,6 +4,14 @@ All notable changes to this project are documented here.
 
 <!-- towncrier release notes start -->
 
+## 0.11.1 (2026-12-16)
+
+### Fixes
+
+- The musl release archives build again: `ring`, which `install` uses for TLS, compiles C, and the release runners now install `musl-tools` and build it with `musl-gcc`.
+- `exec kvm` refuses a writable share that contains the first one, the install prefix, instead of dropping the prefix and widening what the guest may write.
+
+
 ## 0.11.0 (2026-12-16)
 
 ### Features
