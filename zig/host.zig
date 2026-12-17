@@ -35,7 +35,7 @@ pub fn localProblems(gpa: Allocator, s: *const schema.Site, env_map: zc.env.Env)
         out.deinit(gpa);
     }
     const m = &s.modules;
-    if (!std.mem.eql(u8, s.scheduler.kind, "local") or m.shell_init != null or m.init.len > 0) {
+    if (!std.mem.eql(u8, s.scheduler.kind, "local") or m.unuse_path or m.init.len > 0) {
         return out.toOwnedSlice(gpa);
     }
     if (!onPath(gpa, env_map, "eb")) {
@@ -67,7 +67,7 @@ pub fn localProblems(gpa: Allocator, s: *const schema.Site, env_map: zc.env.Env)
                 "EASYBUILD_MODULES_TOOL is unset, so EasyBuild uses";
             try out.append(gpa, try std.fmt.allocPrint(
                 gpa,
-                "{s} {s} and this host has no {s}; set modules.shell_init to the module tool's init (EESSI's init/lmod/bash provides Lmod), or install one and set EASYBUILD_MODULES_TOOL",
+                "{s} {s} and this host has no {s}; install a module tool, or set EASYBUILD_MODULES_TOOL to the one this host has",
                 .{ why, mt.name, how },
             ));
         }
@@ -86,7 +86,7 @@ pub fn ebHint(gpa: Allocator, first: []const u8) Allocator.Error![]u8 {
 
 pub fn ebProblem(gpa: Allocator, s: *const schema.Site, env_map: zc.env.Env, envp: zc.proc.Envp) Allocator.Error!?[]u8 {
     const m = &s.modules;
-    if (!std.mem.eql(u8, s.scheduler.kind, "local") or m.shell_init != null or m.init.len > 0) {
+    if (!std.mem.eql(u8, s.scheduler.kind, "local") or m.unuse_path or m.init.len > 0) {
         return null;
     }
     const path_env = env_map.get("PATH") orelse return null;

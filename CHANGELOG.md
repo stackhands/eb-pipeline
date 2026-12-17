@@ -4,6 +4,83 @@ All notable changes to this project are documented here.
 
 <!-- towncrier release notes start -->
 
+## 0.12.0 (2026-12-17)
+
+### Features
+
+- Port all seven executables (`eb-pipeline`, `eb-cvmfs`, `eb-junit`, `eb-admin-report`, `eb-shard-weights`, `eb-retry-list`, `eb-test-map`) to Zig 0.17.1 on `zig-common` v0.22.1 with full 0.11.2 parity across every `exec` step (`rebuild`, `job-dir`, `modules`, `cache-finalize`, `commit-pins`, `shard-paths`, `licence-apply`, `staged-prepare`, `update-checkout`, `force-flags`, `clear-locks`, `clean-trees`, `log-dir`, `env-dump`, `capture`, `receipt`, `guest-job`, `guest-home`, `kvm`, `cache`), `install`, `[build_types]`, `[built_sources]`, `[easyblocks_pins]`, `[admission]` anchors, static musl + glibc 2.34 (`eb-pipeline-guest-init`) release archives, and the Python black-box CLI integration suite, retiring the Cargo crate.
+
+
+## 0.11.2 (2026-12-16)
+
+### Fixes
+
+- `exec clear-locks` no longer removes a lock a live build job may hold: it takes the new required `--squeue PATH` and `--job-name NAME` (repeatable), and while squeue lists a running, suspended, stopped or completing job of this user with one of those names, other than its own, it keeps every lock, names the job, and exits 0; it keeps them too when squeue cannot answer. In `$EASYBUILD_INSTALLPATH_SOFTWARE/.locks` it now removes only the `*.lock` entries, as in the versioned trees, so a lock moved aside as `.stale-JOB`, `.retained-JOB` or `.quarantined-N` stays.
+
+## 0.11.1 (2026-12-16)
+
+### Fixes
+
+- The musl release archives build again: `ring`, which `install` uses for TLS, compiles C, and the release runners now install `musl-tools` and build it with `musl-gcc`.
+- `exec kvm` refuses a writable share that contains the first one, the install prefix, instead of dropping the prefix and widening what the guest may write.
+
+
+## 0.11.0 (2026-12-16)
+
+### Features
+
+- A `filesystems.configs_repo` that a build type or an `EB_PIPELINE__FILESYSTEMS__CONFIGS_REPO` variable sets is resolved to its physical path before the values that named the file's one are pointed at it, so a checkout reached through a link such as `/home` reads the same on every node. A value that names a path inside the file's `configs_repo`, such as a program in the recipe repository, moves with it.
+- A site file can describe what a build type changes over the whole file in `[build_types.NAME]`: one install root for every target, values set by dotted key, text no value may still hold, and options and easyconfigs a list of that build type may not carry. Every command with `--build-type NAME` reads the file with it applied.
+- An `[inventory]` table makes a clean build write a signed, world-readable inventory of the modules its shard installed, which `eb-stack where` reads to answer on which node type a module is installed.
+- Releases carry `eb-pipeline-x86_64-unknown-linux-gnu.tar.xz`, linked against glibc 2.34 (RHEL 9) so that user and group names resolve through NSS: a site whose users or groups are only in a directory service such as SSSD needs it, since a static musl binary reads only `/etc/passwd` and `/etc/group`. The archive also carries `eb-pipeline-guest-init`, the static musl build of the same commit, for `exec kvm --guest-init`: a KVM guest's initramfs has no dynamic loader, so the glibc `eb-pipeline` cannot be the guest's init.
+- The module wrapper, the job directory wrapper, the staged rebuild decision, the environment dump of `[watch]` and its ABI probe capture run as `eb-pipeline exec ...` steps, which make their decision with system calls and then replace themselves with the command, instead of as embedded shell scripts.
+- The prelude and the CPU prerequisites build in shared allocations. `[shards] prelude_batching` chooses how: `waves` (the default) runs each dependency wave that `eb-stack stack shard` writes into `plan.json` in one `srun` allocation, `unit` runs the whole unit in one allocation with a barrier between waves, and `line` keeps one allocation per line. `prelude_max_batch` caps the lines of one allocation (0 for no cap) and `prelude_concurrency` how many build at once, each with its own build path and a share of `EASYBUILD_PARALLEL`. A failed line leaves its independent peers building; each line keeps its own exit status, log, staged rebuild, `keep_failed`, licence step and build wrapper. A plan without `waves` builds as before.
+- With `[easyblocks_pins]`, `run` materializes `--include-easyblocks-from-commit` pins itself: one blobless bare repository per URL in a cache, the files each pinned commit adds or changes under `easybuild/easyblocks/` written read-only and checked against their content, and the line built with `--include-easyblocks=` those files.
+- With `licences.gids`, eb-pipeline applies the licence permissions itself after the build of each licensed line (`exec licence-apply`), in place of a `licences.apply` command: the group by its numeric id, with no group database read, the modes of each version directory and its parent, and the build logs in the install tree and the log directory. The recipe it reads is the easyconfig `eb` ran, so a materialized `--from-commit` line's declared name decides its directory.
+- `[[modules.env]]` in the site file names settings for modules the site does not build, such as `SLURM_MPI_TYPE=pmix` for EESSI's OpenMPI. `exec cache-finalize` hands the table to the cache finaliser in its bound configuration as `projection.module_env`, so the module projection writes the settings into the matched modules as ordinary `setenv` lines, which Lmod sets on load and unsets on unload.
+- `[admission]` gains `anchor` and `anchor_wait_seconds`: `run` submits a job with those `sbatch` arguments before any phase, waits until it runs, gives its id to the run's reservations through `job_id_env`, and cancels it when the run ends, however it ends. It runs `scheduler.sbatch`, `scheduler.squeue` and `scheduler.scancel`, which `check` requires as absolute paths, and the job's batch script is eb-pipeline itself (`#!EB-PIPELINE anchor-hold`), so no shell starts on the node.
+- `[build_wrappers]` names, by easyconfig file name, a command that runs one line's build in place of `eb`. Source fetches and probes still run `eb` itself, and `plan` refuses a wrapper on a staged rebuild.
+- `[caches] finalize` runs a cache finaliser through `exec cache-finalize`: module purge, the init module and `[caches] modules` through Lmod, a check that the target's `keep_env` variables survive the init load, and the configuration and bindings compared with `config_sha256` and `bindings_sha256` in the site file, the configuration handed over as a private copy of the checked bytes.
+- `[environment]` takes `keep`, the variables `run` takes from the job, and `set`, values it sets; with either, `run` removes every other variable before it starts anything, so a run no longer depends on the environment the job inherited.
+- `[list] refuse_written` names options a line may not carry as written in the build list, such as `-f` and `--force`: a forced build then comes only from `run --force`, which adds `-f` for one run, and a flag left in the list stops `plan` and `run` with exit 78.
+- `[shards]` gains `easyconfigs_url`, `easyconfigs_fallback_urls` and `easyconfigs_branch`: the shard phase gives `easyconfigs_repo` every commit the list's `--from-commit` lines pin, through the new `eb-pipeline exec commit-pins` step, under a lock and with `shards.git` run directly, without the host's system and global git configuration, so a site needs no script to prepare the repository. `check` requires `shards.git` as an absolute path when the step runs.
+- `[shards]` gains `planning_module_dirs`, `planning_modulepath_match` and `planning_robot_paths`: the shard phase reads its installed module trees and EasyBuild's robot paths in its own environment, through the new `eb-pipeline exec shard-paths` step, so a site needs no script to compute them before the run.
+- `check --built-sources` rebuilds each `[[built_sources]]` tarball from `HEAD` of the recipe repository, reproducibly and in-process, and compares it with the committed tarball and with the SHA-256 its recipes declare; `check --write-built-sources` writes it.
+- `check --installed [ROOT...]` checks the installed software trees, or `licences.audit_roots`, against `[licences]`: the group and the permissions of others on each version and package directory, the vendor licence check in the binaries of an exempt version (`licences.evidence`), and closed build logs. It reads numeric group ids from `licences.gids` and exits 1 on a problem.
+- `check --licences` checks every easyconfig of a licensed package in `filesystems.configs_repo` against `[licences]`, as the licence step decides for it: below its threshold it needs a group, at or above it the recipe or a patch it applies carries the licence key check, and a declared `name` must share the group of its file name's package. It exits 1 on a problem.
+- `eb-pipeline install` puts the release binaries `[install]` pins in place, each checked against the SHA-256 the site file holds, under a lock, written beside the old program, asked for its version and renamed over it; `install --verify` checks the installed ones and writes nothing. It downloads over HTTPS with built-in root certificates, or reads `asset_dir`, and reads `.tar.xz` assets itself: it runs no other program.
+- `exec cache --site S --target T --run-id R --log FILE` runs one target's `[caches] command` as `run` runs it after a clean build: in the target's cache allocation, with its module wrapper and environment, for a refresh once every target of a run has ended.
+- `exec clean-trees` empties the module and software install trees before a regression build, refusing a path fewer than three levels deep (78). It replaces the shell script the Jenkins pipeline wrote and ran.
+- `exec force-flags` names the lines of a build list that force a reinstall (`-f`, `--force`), with the commit and author git blame records for each, and with `--sendmail` reminds each author by mail. git and sendmail are named by absolute path.
+- `exec kvm --guest-init` boots a static eb-pipeline as the guest's PID 1 from an initramfs built at launch with the runtime's kernel modules, and runs a JSON guest job spec as the build user through system calls; no shell runs in the guest. `exec guest-job` runs such a spec in place.
+- `exec kvm` runs one job script in a disposable KVM guest as the calling user. It shares directories with virtiofsd at the same absolute paths, with POSIX ACLs (`--posix-acl`) so that a staged rebuild in the guest can read and keep the access metadata of the tree it publishes into. QEMU runs with `,enforce` on the CPU model and no network; the admission receipt digest and the site architecture root go on the kernel command line, and the job's status comes from the guest's status port (124 on a timeout, 125 with none). A `--ro` or `--rw` directory that lies inside another share, once both are resolved, is dropped, so no mount shadows another, and the kernel command line length is checked before any virtiofsd starts. The children die with eb-pipeline.
+- `exec log-dir DIR` creates a log directory and prints its physical path as the node it runs on resolves it, and `exec clear-locks` removes the EasyBuild installation locks under `$EASYBUILD_INSTALLPATH_SOFTWARE`, refusing a path less than three levels deep. With `--site-prefix PREFIX` it also removes the `*.lock` entries of the software trees under `PREFIX/versions/*/software/linux`, where EESSI-extend installs, and keeps every other entry of their `.locks`.
+- `exec receipt` seals and checks the admission receipt of a guest phase (`freeze`, `check`, `verify`, `check-running`) and `exec guest-home` checks the private home of a guest job, so a guest job needs no interpreter for its checks.
+- `exec staged-prepare` is eb-staged-rebuild's preparation program when a site sets `[licences.gids]` and no `[rebuild] prepare`: a licensed line's staged tree and module file get its group and lose others' access before the swap, walked by directory descriptor without following a link.
+- `exec update-checkout` moves a site checkout to its remote branch with `git fetch` and `git reset --keep`, then sets the easyconfigs or easyblocks permissions on it through directory descriptors, without following a link.
+- `run` gains `--force EASYCONFIG`, which adds `-f` to each line that starts with the name in a copy of the list the run builds, and `--summary FILE`, which appends one `EASYCONFIG STATUS[: note]` row per line of the result the run wrote; a run refused before it writes a result appends nothing. A new `[environment]` table names variables that refuse a run (`refuse`) or that it drops from its own environment (`drop`), before it starts anything.
+- `run` gains `--verify-install`, `--check-licences` and `--check-built-sources`: the checks of `install --verify` and `check` run before anything starts, and a problem refuses the run with status 78, so one command replaces the three a driver ran in a shell.
+
+### Fixes
+
+- A staged line passes eb-staged-rebuild a run id of fixed length, `ebp-` and 16 hexadecimal digits of the SHA-256 of `RUN_ID-STEM`. eb-staged-rebuild names the generation directory after it, and EasyBuild names an install lock after the whole install path in one file name, which `RUN_ID-STEM` pushed past 255 bytes under an EESSI accelerator tree.
+- A target with no `cpu` launch arguments, in its `phases` or in `phase_defaults`, builds the CPU prerequisites that `stack shard --lift-cpu-prerequisites` lifts out of its list with its `build` arguments. They were launched with none, so Slurm placed them on its default partition: on Snellius every zen2 and zen4 line built on a Rome node.
+- A unit of a shard plan that `stack shard --materialize` wrote runs the lines of its `.local.list`, as eb-stack intends: a `--from-commit` line builds from the copy of the commit in the shard directory, with its robot paths, instead of downloading the commit at build time, which a build node without network (such as a KVM guest) cannot do. The verbatim line stays the identity of the line, for logs, selection and resume.
+- An admission step that exits without the JSON line of `stack admit`, as when its allocation ended before Slurm created the step, is retried with the backoff of `[admission]` instead of failing the target. When every attempt ends that way the admission phase is `failed` with a note that the step never started; a `stack admit` that printed its JSON line and failed still ends the run at once.
+- With `modules.eessi.site_install`, a staged rebuild takes its software and module trees from the build node, under the `EASYBUILD_INSTALLPATH` that EESSI-extend sets for the line, and `check` refuses `filesystems.export_install_vars = "split"`: EasyBuild prefers the split variables to that path, so installs and staged copies landed beside the EESSI tree.
+
+### Removals
+
+- `[admission]` `quota_cmd` and `live_jobs_cmd`, shell command lines that eb-stack ran, are removed, and `check` refuses them. `quota_gpfs` with `quota_user` has `stack admit` read a GPFS user quota with `admission.mmlsquota -Y` itself, or `quota_json` names a quota document; `live_jobs_user`, with `live_jobs_skip` prefixes, has it ask `scheduler.squeue` for the running jobs. `check` requires both as absolute paths when they are used. These need eb-stack 0.16.0 or later.
+- `modules.shell` and `modules.shell_init` are removed, and `check` refuses them: no shell runs around a planned command any more. The module wrapper loads `modules.init` through Lmod's JSON interface, from `modules.lmod_cmd` or the job's `LMOD_CMD`; a command that wrapped one line's build goes in the new `[build_wrappers]` table.
+- `scheduler.launch` has no default: with `kind = "slurm"` it is required and its program is an absolute path, such as `/usr/bin/srun`; `check` refuses `srun` found on `PATH`.
+- `watch.abi_drift.probe` takes each field's command as a program and its arguments, and a string, which `sh` ran before, is refused; `eb-cvmfs --verify-cmd` refuses a value that needs a shell instead of running `sh -c`. `exec job-dir` refuses a `filesystems.job_dir` that names `{user}` when the job's user is not known, instead of leaving the name empty.
+
+### Miscellaneous
+
+- `eb-cvmfs` waits for the processes it supervises with `pidfd_open(2)` and `poll(2)` instead of polling every 10 ms, and no longer sleeps a fixed second when it stops them; on a kernel without `pidfd_open` it falls back to polling.
+
+
 ## 0.10.1 (2026-12-14)
 
 ### Fixes

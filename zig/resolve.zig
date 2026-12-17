@@ -1,6 +1,6 @@
 //! Resolution of defaults and overrides into launch lines and environments
-//! (matches `src/resolve.rs`), emitting native Zig wrapper subcommands
-//! (`__job-dir`, `__module-exec`) instead of `bash -c` / `sh -c` scripts.
+//! (matches `src/resolve.rs`). Job directories and modules are wrapped as
+//! `eb-pipeline exec job-dir` and `eb-pipeline exec modules`, with no shell.
 const std = @import("std");
 const zc = @import("zig_common");
 const eb = @import("eb_common");
@@ -37,7 +37,33 @@ fn pick(a: ?schema.PhaseArgs, role: Role) ?[]const u8 {
 }
 
 pub fn roleArgs(s: *const schema.Site, t: *const schema.Target, role: Role) ?[]const u8 {
-    return pick(t.phases, role) orelse pick(s.phase_defaults, role);
+    return pick(t.phases, role) orelse pick(s.phase_defaults, role) orelse switch (role) {
+        .cpu => roleArgs(s, t, .build),
+        else => null,
+    };
+}
+
+/// The first trimmed line of `log` in which `eb-pipeline exec job-dir` says
+/// why it started no command.
+pub fn jobDirRefusal(log: []const u8) ?[]const u8 {
+    var lines = std.mem.splitScalar(u8, log, '\n');
+    while (lines.next()) |line| {
+        const t = std.mem.trim(u8, line, " \t\r");
+        if (std.mem.indexOf(u8, t, "eb-pipeline: ") != null and std.mem.indexOf(u8, t, "filesystems.job_dir names") != null) {
+            return t;
+        }
+    }
+    return null;
+}
+
+/// `eb-pipeline exec modules --`.
+pub fn moduleWrapper(arena: Allocator, bin: []const u8) Allocator.Error![][]const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    try out.append(arena, bin);
+    try out.append(arena, "exec");
+    try out.append(arena, "modules");
+    try out.append(arena, "--");
+    return out.toOwnedSlice(arena);
 }
 
 /// Ordered key->value environment builder (emits sorted keys in JSON/TOML).
@@ -127,8 +153,7 @@ pub const Scope = struct {
     build_type: ?[]const u8 = null,
     run_id: []const u8,
     log_stamp: []const u8,
-    /// Executable name/path used for native helper wrappers (`__job-dir`,
-    /// `__module-exec`, `__rebuild-dispatch`, `__inventory-emit`).
+    /// Executable name/path used for `eb-pipeline exec ...` wrappers.
     /// Defaults to `"eb-pipeline"` for deterministic plan output; `run` can
     /// pass the resolved `/proc/self/exe` path.
     self_bin: []const u8 = "eb-pipeline",
@@ -227,38 +252,31 @@ pub const Scope = struct {
         return native_exec.replaceAll(arena, c, "{target}", self.target.name);
     }
 
-    /// Native Zig job-dir wrapper (`eb-pipeline __job-dir [--resume] --`),
-    /// eliminating `bash -c JOB_DIR_SCRIPT` / `JOB_DIR_RESUME_SCRIPT`.
-    pub fn jobWrap(self: *const Scope, arena: Allocator) Allocator.Error![][]const u8 {
+    /// `eb-pipeline exec job-dir [--resume] --`.
+    pub fn jobDirWrap(self: *const Scope, arena: Allocator) Allocator.Error![][]const u8 {
         if (self.site.filesystems.job_dir == null) return &.{};
         var out: std.ArrayList([]const u8) = .empty;
         try out.append(arena, self.self_bin);
-        try out.append(arena, "__job-dir");
-        if (self.site.resumeOn() != null) {
-            try out.append(arena, "--resume");
-        }
+        try out.append(arena, "exec");
+        try out.append(arena, "job-dir");
+        if (self.site.resumeOn() != null) try out.append(arena, "--resume");
         try out.append(arena, "--");
         return out.toOwnedSlice(arena);
     }
 
-    /// Native Zig module wrapper (`eb-pipeline __module-exec [--shell SH] --`),
-    /// powered by `zig_common.lmod`, eliminating `bash -c MODULE_SCRIPT`.
+    pub fn jobWrap(self: *const Scope, arena: Allocator) Allocator.Error![][]const u8 {
+        return self.jobDirWrap(arena);
+    }
+
+    /// `eb-pipeline exec modules --`, which loads modules through Lmod on the node.
     pub fn moduleWrap(self: *const Scope, arena: Allocator) Allocator.Error![][]const u8 {
         const m = &self.site.modules;
-        if (m.init.len == 0 and !m.unuse_path and m.shell_init == null) return &.{};
-        return self.moduleWrapAlways(arena);
+        if (m.init.len == 0 and !m.unuse_path) return &.{};
+        return moduleWrapper(arena, self.self_bin);
     }
 
     pub fn moduleWrapAlways(self: *const Scope, arena: Allocator) Allocator.Error![][]const u8 {
-        var out: std.ArrayList([]const u8) = .empty;
-        try out.append(arena, self.self_bin);
-        try out.append(arena, "__module-exec");
-        if (!std.mem.eql(u8, self.site.modules.shell, "bash")) {
-            try out.append(arena, "--shell");
-            try out.append(arena, self.site.modules.shell);
-        }
-        try out.append(arena, "--");
-        return out.toOwnedSlice(arena);
+        return moduleWrapper(arena, self.self_bin);
     }
 
     fn activeRoute(self: *const Scope, phase: []const u8) ?*const schema.Route {
@@ -460,7 +478,7 @@ pub const Scope = struct {
             try e.put(arena, "EB_PIPELINE_MODULES", try joined.toOwnedSlice(arena));
         }
         if (s.modules.unuse_path) try e.put(arena, "EB_PIPELINE_UNUSE_PATH", "1");
-        if (s.modules.shell_init) |f| try e.put(arena, "EB_PIPELINE_SHELL_INIT", f);
+        if (s.modules.lmod_cmd) |c| try e.put(arena, "EB_PIPELINE_LMOD_CMD", c);
 
         if (s.eessiOn()) |es| {
             if (es.site_install) try e.put(arena, "EESSI_SITE_INSTALL", "1");
@@ -886,15 +904,24 @@ test "Scope.moduleWrap and jobWrap emit native Zig subcommands with zero bash -c
         .log_stamp = "20260101_000000",
     };
 
-    const jw = try scope.jobWrap(arena);
-    try std.testing.expectEqual(@as(usize, 3), jw.len);
+    const jw = try scope.jobDirWrap(arena);
+    try std.testing.expectEqual(@as(usize, 4), jw.len);
     try std.testing.expectEqualStrings("eb-pipeline", jw[0]);
-    try std.testing.expectEqualStrings("__job-dir", jw[1]);
-    try std.testing.expectEqualStrings("--", jw[2]);
+    try std.testing.expectEqualStrings("exec", jw[1]);
+    try std.testing.expectEqualStrings("job-dir", jw[2]);
+    try std.testing.expectEqualStrings("--", jw[3]);
 
     const mw = try scope.moduleWrap(arena);
-    try std.testing.expectEqual(@as(usize, 3), mw.len);
+    try std.testing.expectEqual(@as(usize, 4), mw.len);
     try std.testing.expectEqualStrings("eb-pipeline", mw[0]);
-    try std.testing.expectEqualStrings("__module-exec", mw[1]);
-    try std.testing.expectEqualStrings("--", mw[2]);
+    try std.testing.expectEqualStrings("exec", mw[1]);
+    try std.testing.expectEqualStrings("modules", mw[2]);
+    try std.testing.expectEqualStrings("--", mw[3]);
+
+    const log = "srun: error\n  eb-pipeline: job 6 has no directory /local/alice.6 that it can write to, which filesystems.job_dir names \r\n";
+    try std.testing.expectEqualStrings(
+        "eb-pipeline: job 6 has no directory /local/alice.6 that it can write to, which filesystems.job_dir names",
+        jobDirRefusal(log).?,
+    );
+    try std.testing.expect(jobDirRefusal("srun: error: node01\n") == null);
 }

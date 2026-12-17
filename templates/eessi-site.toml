@@ -20,8 +20,9 @@ bin = "/opt/eb-tools/bin/eb-keep-logs"
 bin = "/opt/eb-tools/bin/eb-staged-rebuild"
 
 [scheduler]
+squeue = "/opt/slurm/bin/squeue"
 kind = "slurm"
-launch = "srun"
+launch = "/opt/slurm/bin/srun"
 common_args = ["--mpi=none"]
 job_name_template = "{project}-{build}-{phase}"
 
@@ -158,8 +159,10 @@ read_only_installdir = true
 [admission]
 enabled = true
 required = true
-quota_cmd = "/opt/eb-tools/bin/quota-json"
-live_jobs_cmd = "/opt/eb-tools/bin/live-jobs"
+quota_gpfs = "scratch1"
+quota_user = "build-user"
+mmlsquota = "/opt/storage-scale/bin/mmlsquota"
+live_jobs_user = "build-user"
 lock = "/scratch/<build-user>/admission.lock"
 lock_kind = "posix"
 reservations = "/scratch/<build-user>/reservations"

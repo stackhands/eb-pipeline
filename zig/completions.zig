@@ -106,6 +106,7 @@ const BASH_COMPLETION =
     \\            eb__pipeline,explain) cmd="eb__pipeline__explain" ;;
     \\            eb__pipeline,help) cmd="eb__pipeline__help" ;;
     \\            eb__pipeline,init) cmd="eb__pipeline__init" ;;
+    \\            eb__pipeline,install) cmd="eb__pipeline__install" ;;
     \\            eb__pipeline,man) cmd="eb__pipeline__man" ;;
     \\            eb__pipeline,metrics) cmd="eb__pipeline__metrics" ;;
     \\            eb__pipeline,plan) cmd="eb__pipeline__plan" ;;
@@ -120,12 +121,17 @@ const BASH_COMPLETION =
     \\
     \\    case "${cmd}" in
     \\        eb__pipeline)
-    \\            opts="-h -V --help --version check schema init explain targets status metrics plan run verify watch audit closure completions man help"
+    \\            opts="-h -V --help --version check schema init explain targets status metrics plan run verify watch audit closure install completions man help"
     \\            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
     \\            return 0
     \\            ;;
     \\        eb__pipeline__check)
-    \\            opts="-h --help --site --lists-dir --list --target --stack-checks --probe-tools --check-from-commit --easyconfigs-repo --easyblocks-repo --easybuild-version --gap-out --generation --shadow"
+    \\            opts="-h --help --site --lists-dir --list --target --stack-checks --probe-tools --check-from-commit --easyconfigs-repo --easyblocks-repo --easybuild-version --gap-out --generation --shadow --licences --installed --built-sources --write-built-sources"
+    \\            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+    \\            return 0
+    \\            ;;
+    \\        eb__pipeline__install)
+    \\            opts="-h --help --site --verify --tool"
     \\            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
     \\            return 0
     \\            ;;
@@ -155,12 +161,12 @@ const BASH_COMPLETION =
     \\            return 0
     \\            ;;
     \\        eb__pipeline__plan)
-    \\            opts="-h --help --site --target --list --package-plan --verify-package-plan --build-type --run-id --log-stamp --offline-bundle --require-offline --shard-plan --out"
+    \\            opts="-h --help --site --target --list --package-plan --verify-package-plan --build-type --run-id --log-stamp --offline-bundle --require-offline --force --shard-plan --out"
     \\            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
     \\            return 0
     \\            ;;
     \\        eb__pipeline__run)
-    \\            opts="-h --help --site --target --list --package-plan --verify-package-plan --build-type --run-id --log-stamp --offline-bundle --require-offline --shard-plan --dry-run --result --plan-out --metrics-file --node --resume-result"
+    \\            opts="-h --help --site --target --list --package-plan --verify-package-plan --build-type --run-id --log-stamp --offline-bundle --require-offline --force --shard-plan --dry-run --result --plan-out --metrics-file --oom-preflight --node --summary --resume-result --verify-install --check-licences --check-built-sources"
     \\            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
     \\            return 0
     \\            ;;
@@ -219,6 +225,7 @@ const ZSH_COMPLETION =
     \\        'watch:Rebuild recorded installs an EESSI change reaches'
     \\        'audit:Run eb-stack vulnerability checks and collect rebuild lists'
     \\        'closure:Publish or verify signed relocatable software closures'
+    \\        'install:Install the release binaries the site file pins, or verify them'
     \\        'completions:Generate shell completion scripts'
     \\        'man:Generate a section 1 man page'
     \\        'help:Print help'
@@ -254,6 +261,7 @@ const FISH_COMPLETION =
     \\complete -c eb-pipeline -n "__fish_eb_pipeline_needs_command" -f -a "watch" -d 'Rebuild recorded installs an EESSI change reaches'
     \\complete -c eb-pipeline -n "__fish_eb_pipeline_needs_command" -f -a "audit" -d 'Run eb-stack vulnerability checks and collect rebuild lists'
     \\complete -c eb-pipeline -n "__fish_eb_pipeline_needs_command" -f -a "closure" -d 'Publish or verify signed relocatable software closures'
+    \\complete -c eb-pipeline -n "__fish_eb_pipeline_needs_command" -f -a "install" -d 'Install the release binaries the site file pins, or verify them'
     \\complete -c eb-pipeline -n "__fish_eb_pipeline_needs_command" -f -a "completions" -d 'Generate shell completion scripts'
     \\complete -c eb-pipeline -n "__fish_eb_pipeline_needs_command" -f -a "man" -d 'Generate a section 1 man page'
     \\complete -c eb-pipeline -n "__fish_eb_pipeline_needs_command" -f -a "help" -d 'Print help'
@@ -321,6 +329,9 @@ const MAN_PAGE_BODY =
     \\.TP
     \\eb\-pipeline\-closure(1)
     \\Publish or verify signed relocatable software closures via eb\-local and eb\-stack ledger
+    \\.TP
+    \\eb\-pipeline\-install(1)
+    \\Install the release binaries the site file pins, or verify them
     \\.TP
     \\eb\-pipeline\-help(1)
     \\Print this message or the help of the given subcommand(s)

@@ -791,24 +791,14 @@ def test_failed_verification_preserves_last_publish_and_records_abort(tmp_path: 
     assert sample(text, "eb_cvmfs_last_transaction_duration_seconds") is not None
 
 
-def test_verification_uses_a_shell_when_the_command_contains_shell_syntax(
+def test_verification_with_shell_syntax_is_refused_before_a_transaction(
     tmp_path: Path,
 ) -> None:
     fx = Fixture(tmp_path)
-    result = fx.run(
-        verify=SHELL_VERIFY,
-        env={"PATH": f"{fx.bin}:{os.environ.get('PATH', '')}"},
-    )
-    assert result.returncode == 0, result.stderr
-    assert fx.calls() == (
-        "list\n"
-        "transaction repo.example\n"
-        "sync --delete\n"
-        "verify shell\n"
-        "publish repo.example\n"
-    )
-    assert result.stdout == ""
-    assert result.stderr == ""
+    result = fx.run(verify=SHELL_VERIFY)
+    assert result.returncode == 2, result.stderr
+    assert "needs a shell, and eb-cvmfs runs none" in result.stderr, result.stderr
+    assert fx.calls() == ""
 
 
 def test_failed_sync_is_aborted_and_its_exit_status_is_returned(tmp_path: Path) -> None:
@@ -1104,13 +1094,9 @@ def test_dry_run_prints_every_possible_command_without_running_one(tmp_path: Pat
         assert fx.calls() == "", name
 
 
-def test_dry_run_renders_shell_verify_command_with_sh_c(tmp_path: Path) -> None:
+def test_dry_run_refuses_a_verify_command_that_needs_a_shell(tmp_path: Path) -> None:
     fx = Fixture(tmp_path)
-    cases = (
-        ('test -s "$CACHE" && check', "sh -c 'test -s \"$CACHE\" && check'"),
-        ("command -v check", "sh -c 'command -v check'"),
-    )
-    for verify_cmd, rendered in cases:
+    for verify_cmd in ('test -s "$CACHE" && check', "command -v check"):
         result = eb(
             [
                 "--dry-run",
@@ -1123,16 +1109,9 @@ def test_dry_run_renders_shell_verify_command_with_sh_c(tmp_path: Path) -> None:
             ],
             env=fx.base_env(),
         )
-        assert result.returncode == 0, f"{verify_cmd}: {result.stderr}"
-        assert result.stderr == ""
-        assert result.stdout.splitlines() == [
-            "cvmfs_server list",
-            "cvmfs_server transaction repo.example",
-            f"{fx.sync} --delete",
-            rendered,
-            "cvmfs_server publish repo.example",
-            "# on sync or verification failure: cvmfs_server abort -f repo.example",
-        ]
+        assert result.returncode == 2, f"{verify_cmd}: {result.stderr}"
+        assert "needs a shell, and eb-cvmfs runs none" in result.stderr, result.stderr
+        assert result.stdout == ""
         assert fx.calls() == ""
 
 

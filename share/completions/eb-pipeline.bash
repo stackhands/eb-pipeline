@@ -20,6 +20,7 @@ _eb__pipeline() {
             eb__pipeline,explain) cmd="eb__pipeline__explain" ;;
             eb__pipeline,help) cmd="eb__pipeline__help" ;;
             eb__pipeline,init) cmd="eb__pipeline__init" ;;
+            eb__pipeline,install) cmd="eb__pipeline__install" ;;
             eb__pipeline,man) cmd="eb__pipeline__man" ;;
             eb__pipeline,metrics) cmd="eb__pipeline__metrics" ;;
             eb__pipeline,plan) cmd="eb__pipeline__plan" ;;
@@ -34,12 +35,17 @@ _eb__pipeline() {
 
     case "${cmd}" in
         eb__pipeline)
-            opts="-h -V --help --version check schema init explain targets status metrics plan run verify watch audit closure completions man help"
+            opts="-h -V --help --version check schema init explain targets status metrics plan run verify watch audit closure install completions man help"
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
         eb__pipeline__check)
-            opts="-h --help --site --lists-dir --list --target --stack-checks --probe-tools --check-from-commit --easyconfigs-repo --easyblocks-repo --easybuild-version --gap-out --generation --shadow"
+            opts="-h --help --site --lists-dir --list --target --stack-checks --probe-tools --check-from-commit --easyconfigs-repo --easyblocks-repo --easybuild-version --gap-out --generation --shadow --licences --installed --built-sources --write-built-sources"
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        eb__pipeline__install)
+            opts="-h --help --site --verify --tool"
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
@@ -69,12 +75,12 @@ _eb__pipeline() {
             return 0
             ;;
         eb__pipeline__plan)
-            opts="-h --help --site --target --list --package-plan --verify-package-plan --build-type --run-id --log-stamp --offline-bundle --require-offline --shard-plan --out"
+            opts="-h --help --site --target --list --package-plan --verify-package-plan --build-type --run-id --log-stamp --offline-bundle --require-offline --force --shard-plan --out"
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
         eb__pipeline__run)
-            opts="-h --help --site --target --list --package-plan --verify-package-plan --build-type --run-id --log-stamp --offline-bundle --require-offline --shard-plan --dry-run --result --plan-out --metrics-file --node --resume-result"
+            opts="-h --help --site --target --list --package-plan --verify-package-plan --build-type --run-id --log-stamp --offline-bundle --require-offline --force --shard-plan --dry-run --result --plan-out --metrics-file --oom-preflight --node --summary --resume-result --verify-install --check-licences --check-built-sources"
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;

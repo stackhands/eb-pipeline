@@ -71,17 +71,6 @@ PHASES: tuple[str, ...] = (
     "logs",
 )
 
-MODULE_SHELLS: tuple[str, ...] = (
-    "sh",
-    "bash",
-    "dash",
-    "ash",
-    "ksh",
-    "ksh93",
-    "mksh",
-    "yash",
-)
-
 RUN_LIST = "Foo-1.0-foss-2025a.eb\nBar-2.0-foss-2025a.eb\n"
 SUMMARY_LIST = RUN_LIST
 SINGLE_LIST = "Foo-1.0-foss-2025a.eb\n"
@@ -243,6 +232,11 @@ case "$sub" in
     exit 0;;
   admit)
     n=$(cat "$D/admit.count" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$D/admit.count"
+    if [ -n "${STUB_ADMIT_FAIL_EXIT:-}" ] && [ "$n" -le "${STUB_ADMIT_FAIL_UNTIL:-1000}" ]; then
+      echo "srun: error: Unable to create step for job 1: Job/step already completing or completed" >&2
+      [ -n "${STUB_ADMIT_FAIL_JSON:-}" ] && printf '%s\n' "$STUB_ADMIT_FAIL_JSON"
+      exit "$STUB_ADMIT_FAIL_EXIT"
+    fi
     ok="${STUB_ADMIT_OK_AT:-1}"
     if [ "$ok" -gt 0 ] && [ "$n" -ge "$ok" ]; then
       res=""; job=""
@@ -415,15 +409,15 @@ echo "$id" >> "$D/staged.runs"
 exit "${STUB_STAGED_CODE:-0}"
 """
 
-RUN_MODULE_FN = r"""module() {
-    echo "$*" >> "$STUB_DIR/module.calls"
-    [ "$*" != "load Missing/1.0" ]
-}
+RUN_LMOD_STUB = r"""shift
+echo "$*" >> "$STUB_DIR/module.calls"
+if [ "$*" = "load Missing/1.0" ]; then echo '{"_mlstatus":false}'; exit 1; fi
+echo '{"alias":{},"shellFunc":{},"env":{},"unset":{},"_mlstatus":true}'
 """
 
 RUN_ADMISSION = """
 [admission]
-quota_cmd = "/opt/q"
+quota_json = "/opt/q.json"
 reservations = "/scratch/res"
 default_footprint = 500
 attempts = 3
@@ -431,14 +425,18 @@ wait_seconds = 0
 max_wait_seconds = 0
 """
 
-RUN_MODULE_INIT = r"""module() {
-  case "$1" in
-    purge) unset EASYBUILD_FILTER_DEPS ;;
-    load)
-      echo "$2" >> "$STUB_DIR/module.loads"
-      if [ "$2" = EESSI-extend ]; then EASYBUILD_FILTER_DEPS=M4,Bison; export EASYBUILD_FILTER_DEPS; fi ;;
-  esac
-}
+RUN_MODULE_INIT = r"""#!/bin/sh
+shift
+case "$1" in
+  purge) echo '{"env":{},"unset":["EASYBUILD_FILTER_DEPS"],"_mlstatus":true}' ;;
+  load)
+    echo "$2" >> "$STUB_DIR/module.loads"
+    if [ "$2" = EESSI-extend ]; then
+      echo '{"env":{"EASYBUILD_FILTER_DEPS":"M4,Bison"},"unset":{},"_mlstatus":true}'
+    else
+      echo '{"env":{},"unset":{},"_mlstatus":true}'
+    fi ;;
+esac
 """
 
 RUN_ROTATE = "[logs.rotate]\ncompress_after_days = 3\n"
@@ -588,12 +586,12 @@ keep_failed = true
         text = self.site.read_text(encoding="utf-8").replace(configured, "")
         self.site.write_text(text, encoding="utf-8")
 
-    def with_modules(self, init: str, modules: Sequence[str]) -> None:
-        path = self.root / "init.sh"
-        path.write_text(init, encoding="utf-8")
+    def with_modules(self, checks: str, modules: Sequence[str]) -> None:
+        path = self.root / "lmod"
+        write_exec(path, f"#!/bin/sh\n{checks}\n{RUN_LMOD_STUB}")
         mod_list = ", ".join(json.dumps(m) for m in modules)
         replacement = (
-            f"[modules]\nshell_init = {json.dumps(str(path))}\ninit = [{mod_list}]"
+            f"[modules]\nlmod_cmd = {json.dumps(str(path))}\ninit = [{mod_list}]"
         )
         text = self.site.read_text(encoding="utf-8").replace(
             "[modules]\ninit = []", replacement
@@ -1165,10 +1163,9 @@ def test_one_failed_line_exits_one_never_a_sum(tmp_path: Path) -> None:
     assert k[0].startswith("failed 1 Foo-1.0-foss-2025a "), k
 
 
-def test_the_module_wrapper_sources_an_init_that_reads_unset_variables(tmp_path: Path) -> None:
+def test_the_module_wrapper_purges_then_loads_each_init_module_in_order(tmp_path: Path) -> None:
     env = RunEnv.create(tmp_path)
-    init = f'if [ -z "$EESSI_NO_MODULE_PURGE_ON_INIT" ]; then :; fi\n{RUN_MODULE_FN}'
-    env.with_modules(init, ["EESSI/2026.06", "EESSI-extend/2026.06-easybuild"])
+    env.with_modules("", ["EESSI/2026.06", "EESSI-extend/2026.06-easybuild"])
     out = env.go(RUN_LIST)
     assert out.code == 0, out.stderr
     assert len(env.calls("eb.calls")) == 2
@@ -1187,7 +1184,6 @@ def test_eessi_commands_do_not_inherit_another_install_mode_or_cpu_override(
         '[ -z "${EESSI_CVMFS_INSTALL+x}" ] || exit 17\n'
         '[ -z "${EESSI_SOFTWARE_SUBDIR_OVERRIDE+x}" ] || exit 18\n'
         '[ "${EESSI_SITE_INSTALL:-}" = 1 ] || exit 19\n'
-        f"{RUN_MODULE_FN}"
     )
     env.with_modules(init, ["EESSI/2026.06", "EESSI-extend/2026.06-easybuild"])
     out = env.go(
@@ -1215,7 +1211,6 @@ def test_eessi_commands_do_not_inherit_default_or_custom_target_overrides(
         '[ -z "${EESSI_ACCELERATOR_TARGET_OVERRIDE+x}" ] || exit 18\n'
         '[ -z "${SITE_CPU_OVERRIDE+x}" ] || exit 19\n'
         '[ -z "${SITE_ACCEL_OVERRIDE+x}" ] || exit 20\n'
-        f"{RUN_MODULE_FN}"
     )
     env.with_modules(init, ["EESSI/2026.06"])
     out = env.go(
@@ -1231,15 +1226,6 @@ def test_eessi_commands_do_not_inherit_default_or_custom_target_overrides(
     assert len(env.calls("eb.calls")) == 1
 
 
-def test_the_module_wrapper_sources_an_init_whose_last_test_is_false(tmp_path: Path) -> None:
-    env = RunEnv.create(tmp_path)
-    init = f'{RUN_MODULE_FN}[ -n "${{EESSI_MODULE_DEBUG_INIT:-}}" ] && echo debug\n'
-    env.with_modules(init, ["EESSI/2026.06"])
-    out = env.go(RUN_LIST)
-    assert out.code == 0, out.stderr
-    assert len(env.calls("eb.calls")) == 2
-
-
 def test_the_module_wrapper_uses_the_bootstrap_modulepath_before_the_init_modules(
     tmp_path: Path,
 ) -> None:
@@ -1247,7 +1233,7 @@ def test_the_module_wrapper_uses_the_bootstrap_modulepath_before_the_init_module
         tmp_path,
         '\n[modules.eessi]\nbootstrap_modulepath = "/sw/noarch/modulefiles/all"\n',
     )
-    env.with_modules(RUN_MODULE_FN, ["EESSI/2026.06", "EasyBuild/5.4.2"])
+    env.with_modules("", ["EESSI/2026.06", "EasyBuild/5.4.2"])
     out = env.go(RUN_LIST)
     assert out.code == 0, out.stderr
     assert env.calls("module.calls")[:4] == [
@@ -1260,7 +1246,7 @@ def test_the_module_wrapper_uses_the_bootstrap_modulepath_before_the_init_module
 
 def test_a_module_that_does_not_load_fails_the_line(tmp_path: Path) -> None:
     env = RunEnv.create(tmp_path)
-    env.with_modules(RUN_MODULE_FN, ["Missing/1.0"])
+    env.with_modules("", ["Missing/1.0"])
     out = env.go(SINGLE_LIST)
     assert out.code == 1, out.stderr
     assert env.calls("eb.calls") == []
@@ -1308,6 +1294,68 @@ def test_admission_admitted_on_second_attempt(tmp_path: Path) -> None:
     assert out.result["admission"][0]["attempts"] == 2
     assert out.result["admission"][0]["outcome"] == "admitted"
     assert len(env.calls("eb.calls")) == 2
+
+
+def test_an_admission_step_that_never_started_is_retried(tmp_path: Path) -> None:
+    env = RunEnv.create(tmp_path, RUN_ADMISSION)
+    out = env.go(RUN_LIST, {"STUB_ADMIT_FAIL_EXIT": "1", "STUB_ADMIT_FAIL_UNTIL": "1"})
+    assert out.code == 0, out.stderr
+    assert "the admission step did not start (exit 1) on attempt 1 of 3" in out.stderr
+    assert out.result is not None
+    assert out.result["admission"][0]["attempts"] == 2
+    assert out.result["admission"][0]["outcome"] == "admitted"
+    assert len(env.calls("eb.calls")) == 2
+
+
+def test_an_admission_step_that_never_starts_fails_after_the_last_attempt(
+    tmp_path: Path,
+) -> None:
+    env = RunEnv.create(tmp_path, RUN_ADMISSION)
+    out = env.go(RUN_LIST, {"STUB_ADMIT_FAIL_EXIT": "1"})
+    assert out.code == 1, out.stderr
+    assert (
+        "admission failed: the admission step never started (exit 1) in 3 attempts"
+        in out.stderr
+    )
+    assert env.calls("admit.count") == ["3"]
+    assert env.calls("eb.calls") == []
+    assert out.result is not None
+    assert out.result["admission"][0]["attempts"] == 3
+    assert out.result["admission"][0]["outcome"] == "failed"
+    assert "last_json" not in out.result["admission"][0]
+    admission = next(item for item in out.result["phases"] if item["name"] == "admission")
+    assert admission["status"] == "failed"
+
+
+def test_a_failed_stack_admit_that_reported_json_ends_the_run_at_once(
+    tmp_path: Path,
+) -> None:
+    env = RunEnv.create(tmp_path, RUN_ADMISSION)
+    out = env.go(
+        RUN_LIST,
+        {
+            "STUB_ADMIT_FAIL_EXIT": "1",
+            "STUB_ADMIT_FAIL_JSON": '{"error":"quota source unreadable"}',
+        },
+    )
+    assert out.code == 1, out.stderr
+    assert "admission failed: stack admit exited 1" in out.stderr
+    assert env.calls("admit.count") == ["1"]
+    assert out.result is not None
+    assert out.result["admission"][0]["attempts"] == 1
+    assert out.result["admission"][0]["outcome"] == "failed"
+    assert out.result["admission"][0]["last_json"] == '{"error":"quota source unreadable"}'
+
+
+def test_a_stack_admit_usage_error_ends_the_run_with_usage(tmp_path: Path) -> None:
+    env = RunEnv.create(tmp_path, RUN_ADMISSION)
+    out = env.go(RUN_LIST, {"STUB_ADMIT_FAIL_EXIT": "2"})
+    assert out.code == 2, out.stderr
+    assert "admission failed: stack admit exited 2" in out.stderr
+    assert env.calls("admit.count") == ["1"]
+    assert out.result is not None
+    assert out.result["admission"][0]["attempts"] == 1
+    assert out.result["admission"][0]["outcome"] == "failed"
 
 
 def test_each_unit_releases_its_reservation_when_it_ends(tmp_path: Path) -> None:
@@ -1496,10 +1544,13 @@ def test_a_held_lock_at_a_state_root_a_module_sets_names_lock_timeout(
     env.install_module("Foo/1.0-foss-2025a.lua")
     mod_root = f"{r}/module-state"
     init = (
-        "module() {\n"
-        '    echo "$*" >> "$STUB_DIR/module.calls"\n'
-        f'    [ "$*" != "load StateRoot/1.0" ] || export EB_STAGED_REBUILD_STATE_ROOT="{mod_root}"\n'
-        "}\n"
+        'if [ "$2 $3" = "load StateRoot/1.0" ]; then\n'
+        '    echo "load StateRoot/1.0" >> "$STUB_DIR/module.calls"\n'
+        '    echo \'{"env":{"EB_STAGED_REBUILD_STATE_ROOT":"'
+        f'{mod_root}'
+        '"},"unset":{},"_mlstatus":true}\'\n'
+        "    exit 0\n"
+        "fi\n"
     )
     env.with_modules(init, ["StateRoot/1.0"])
     Path(mod_root).mkdir()
@@ -1539,10 +1590,13 @@ def test_each_staged_line_passes_its_own_run_id(tmp_path: Path) -> None:
     assert out.code == 0, out.stderr
     assert out.result is not None
     assert out.result["counts"]["success"] == 3
+    def ebp(label: str) -> str:
+        return "ebp-" + hashlib.sha256(f"r1-{label}".encode()).hexdigest()[:16]
+
     assert env.calls("staged.runs") == [
-        "r1-Foo-1.0-foss-2025a",
-        "r1-Bar-2.0-foss-2025a",
-        "r1-Foo-1.0-foss-2025a.2",
+        ebp("Foo-1.0-foss-2025a"),
+        ebp("Bar-2.0-foss-2025a"),
+        ebp("Foo-1.0-foss-2025a.2"),
     ]
     assert env.calls("eb.calls") == []
 
@@ -1625,11 +1679,11 @@ def test_sharded_plan_admits_each_unit_with_its_footprint(tmp_path: Path) -> Non
 
 def test_shard_planner_runs_inside_the_module_wrapper(tmp_path: Path) -> None:
     env = RunEnv.create(tmp_path, '[shards]\ncount = 2\neasyconfigs = ["/opt/ec"]\n')
-    init = env.root / "module-init.sh"
-    init.write_text(RUN_MODULE_INIT, encoding="utf-8")
+    lmod = env.root / "lmod"
+    write_exec(lmod, RUN_MODULE_INIT)
     text = env.site.read_text(encoding="utf-8").replace(
         "init = []",
-        f'init = ["EESSI/2026.06", "EESSI-extend"]\nshell_init = "{init}"',
+        f'init = ["EESSI/2026.06", "EESSI-extend"]\nlmod_cmd = "{lmod}"',
     )
     env.site.write_text(text, encoding="utf-8")
     out = env.go(RUN_LIST)
@@ -2615,25 +2669,29 @@ def test_an_easystack_reaches_the_shard_planner_as_build_list_lines(
 def test_each_job_builds_in_its_own_directory(tmp_path: Path) -> None:
     env = RunEnv.create(tmp_path)
     local = env.with_job_dirs()
-    current_user = subprocess.check_output(["id", "-un"], text=True).strip()
-    for stem, job_user, owner in (
-        ("Foo-1.0-foss-2025a", None, "alice"),
-        ("Baz-3.0-foss-2025a", "", current_user),
+    jdir = local / "alice.4242"
+    jdir.mkdir(parents=True, exist_ok=True)
+    out = env.go("Foo-1.0-foss-2025a.eb\n")
+    assert out.code == 0, out.stderr
+    env_lines = env.file_text("env.build.Foo-1.0-foss-2025a").splitlines()
+    for want in (
+        f"EASYBUILD_BUILDPATH={jdir}/build",
+        f"EASYBUILD_TMPDIR={jdir}/tmp",
+        f"EB_PIPELINE_JOB_DIR={jdir}",
     ):
-        jdir = local / f"{owner}.4242"
-        jdir.mkdir(parents=True, exist_ok=True)
-        vars_map: dict[str, str | None] = {}
-        if job_user is not None:
-            vars_map["STUB_JOB_USER"] = job_user
-        out = env.go(f"{stem}.eb\n", vars_map)
-        assert out.code == 0, out.stderr
-        env_lines = env.file_text(f"env.build.{stem}").splitlines()
-        for want in (
-            f"EASYBUILD_BUILDPATH={jdir}/build",
-            f"EASYBUILD_TMPDIR={jdir}/tmp",
-            f"EB_PIPELINE_JOB_DIR={jdir}",
-        ):
-            assert want in env_lines, f"{want} not in {env_lines}"
+        assert want in env_lines, f"{want} not in {env_lines}"
+
+    out = env.go("Baz-3.0-foss-2025a.eb\n", {"STUB_JOB_USER": ""})
+    assert out.code == 1, out.stderr
+    assert env.file_text("env.build.Baz-3.0-foss-2025a") == ""
+    log_lines = env.file_text(
+        f"logs/{STAMP}/cpu/Baz-3.0-foss-2025a.stdout.log"
+    ).splitlines()
+    want = (
+        "eb-pipeline: filesystems.job_dir names {user}, and SLURM_JOB_USER "
+        "does not give the user of job 4242"
+    )
+    assert want in log_lines, log_lines
 
     out = env.go("Bar-2.0-foss-2025a.eb\n", {"STUB_JOB_ID": "4343"})
     assert out.code == 1, out.stderr
@@ -2817,30 +2875,20 @@ def test_a_command_that_runs_eb_pipeline_reads_the_site_file_of_the_run(
 
 
 def test_the_module_wrapper_loads_each_name_as_written(tmp_path: Path) -> None:
-    shells = [s for s in MODULE_SHELLS if shutil.which(s) is not None]
-    assert "bash" in shells and "sh" in shells, shells
-    for shell in shells:
-        env = RunEnv.create(tmp_path / shell)
-        r = str(env.root)
-        (env.root / "mods").mkdir()
-        (env.root / "mods" / "Example-1.0.lua").write_text("", encoding="utf-8")
-        (env.root / "module.sh").write_text(
-            'module() { echo "$*" >> "$STUB_DIR/module.calls"; }\n', encoding="utf-8"
-        )
-        text = env.site.read_text(encoding="utf-8").replace(
-            "[modules]\ninit = []",
-            f'[modules]\ninit = ["{r}/mods/Example*", "Other/2.0"]\n'
-            f'shell = "{shell}"\nshell_init = "{r}/module.sh"',
-        )
-        env.site.write_text(text, encoding="utf-8")
-        out = env.go(SINGLE_LIST)
-        assert out.code == 0, f"{shell}: {out.stderr}"
-        assert env.calls("module.calls") == [
-            "purge",
-            f"load {r}/mods/Example*",
-            "load Other/2.0",
-        ], shell
-        assert len(env.calls("eb.calls")) == 1, shell
+    env = RunEnv.create(tmp_path)
+    r = str(env.root)
+    (env.root / "mods").mkdir()
+    (env.root / "mods" / "Example-1.0.lua").write_text("", encoding="utf-8")
+    pattern = f"{r}/mods/Example*"
+    env.with_modules("", [pattern, "Other/2.0"])
+    out = env.go(SINGLE_LIST)
+    assert out.code == 0, out.stderr
+    assert env.calls("module.calls") == [
+        "purge",
+        f"load {pattern}",
+        "load Other/2.0",
+    ]
+    assert len(env.calls("eb.calls")) == 1
 
 
 def test_installed_modules_dirs_come_from_the_environment_at_run_time(
@@ -3271,6 +3319,408 @@ exec "$@"
     assert out.returncode == 0, out.stderr
     build_sruns = [c for c in env.calls("srun.calls") if "-build" in c]
     assert len(build_sruns) == 5, build_sruns
+
+
+def _anchor_stubs(env: RunEnv, state: str) -> Path:
+    calls = env.root / "slurm.calls"
+    write_exec(
+        env.stubs / "sbatch",
+        f'#!/bin/sh\necho "sbatch $*" >> {calls}\ncat > {env.root}/anchor.script\necho "77;cluster"\n',
+    )
+    write_exec(
+        env.stubs / "squeue",
+        f'#!/bin/sh\necho "squeue $*" >> {calls}\necho {state}\n',
+    )
+    write_exec(env.stubs / "scancel", f'#!/bin/sh\necho "scancel $*" >> {calls}\n')
+    named = (
+        "[scheduler]\n"
+        f'sbatch = "{env.stubs}/sbatch"\n'
+        f'squeue = "{env.stubs}/squeue"\n'
+        f'scancel = "{env.stubs}/scancel"\n'
+    )
+    text = env.site.read_text(encoding="utf-8")
+    if named not in text:
+        env.site.write_text(text.replace("[scheduler]\n", named, 1), encoding="utf-8")
+    return calls
+
+
+def test_the_environment_table_refuses_or_drops_before_anything_starts(
+    tmp_path: Path,
+) -> None:
+    env = RunEnv.create(
+        tmp_path,
+        '[environment]\nrefuse = ["EBP_TEST_INJECT"]\ndrop = ["EBP_TEST_DROP"]\n',
+    )
+    out = env.go(RUN_LIST, {"EBP_TEST_INJECT": "1"})
+    assert out.code == 78, out.stderr
+    assert "EBP_TEST_INJECT is set" in out.stderr
+    assert out.result is None
+    assert env.calls("eb.calls") == []
+    out = env.go(RUN_LIST, {"EBP_TEST_INJECT": "", "EBP_TEST_DROP": "x"})
+    assert out.code == 0, out.stderr
+    assert "dropping the inherited EBP_TEST_DROP (x)" in out.stderr
+
+
+def test_a_named_environment_is_all_the_commands_of_a_run_see(tmp_path: Path) -> None:
+    env = RunEnv.create(
+        tmp_path,
+        '[environment]\nkeep = ["PATH", "STUB_DIR", "SLURM_JOB_ID"]\n'
+        '[environment.set]\nMODULEPATH = "/site/modules"\n',
+    )
+    dump = env.root / "eb.env"
+    text = (env.stubs / "eb").read_text(encoding="utf-8")
+    write_exec(env.stubs / "eb", text.replace("\n", f"\nenv >> {dump}\n", 1))
+    out = env.go(RUN_LIST, {"EBP_TEST_LEAK": "1", "MODULEPATH": "/inherited"})
+    assert out.code == 0, out.stderr
+    assert "environment named by the site file: 3 kept, 1 set" in out.stderr
+    seen = dump.read_text(encoding="utf-8")
+    names = [line.split("=", 1)[0] for line in seen.splitlines()]
+    assert "MODULEPATH=/site/modules" in seen.splitlines(), seen
+    assert "/inherited" not in seen
+    assert "EBP_TEST_LEAK" not in names
+    assert "STUB_DIR" in names
+
+
+def test_a_kept_variable_the_site_also_refuses_is_invalid_input(tmp_path: Path) -> None:
+    env = RunEnv.create(
+        tmp_path, '[environment]\nrefuse = ["LD_PRELOAD"]\nkeep = ["LD_PRELOAD"]\n'
+    )
+    out = env.go(RUN_LIST)
+    assert out.code == 2, out.stderr
+    assert "environment.keep: `LD_PRELOAD` is in environment.refuse" in out.stderr
+
+
+def test_the_summary_gets_one_row_per_line_of_the_result(tmp_path: Path) -> None:
+    env = RunEnv.create(tmp_path)
+    summary = env.root / "summary.log"
+    summary.write_text("earlier\n", encoding="utf-8")
+    out = env.go(RUN_LIST, extra=["--summary", str(summary)])
+    assert out.code == 0, out.stderr
+    rows = summary.read_text(encoding="utf-8").splitlines()
+    assert len(rows) == 3, rows
+    assert rows[0] == "earlier"
+    for row in rows[1:]:
+        assert row.endswith(" SUCCESS"), row
+        assert row.find(" SUCCESS") == 60, row
+
+
+def test_a_run_refused_before_it_writes_a_result_appends_no_earlier_rows(
+    tmp_path: Path,
+) -> None:
+    env = RunEnv.create(tmp_path, '[environment]\nrefuse = ["EBP_TEST_INJECT"]\n')
+    summary = env.root / "summary.log"
+    out = env.go(RUN_LIST, extra=["--summary", str(summary)])
+    assert out.code == 0, out.stderr
+    first = summary.read_text(encoding="utf-8")
+    assert len(first.splitlines()) == 2, first
+    out = env.go(RUN_LIST, {"EBP_TEST_INJECT": "1"}, extra=["--summary", str(summary)])
+    assert out.code == 78, out.stderr
+    assert out.result is not None
+    assert summary.read_text(encoding="utf-8") == first
+
+
+def test_a_failed_gate_refuses_the_run_with_78_before_anything_starts(
+    tmp_path: Path,
+) -> None:
+    env = RunEnv.create(tmp_path)
+    summary = env.root / "summary.log"
+    for gate in ("--check-built-sources", "--check-licences"):
+        out = env.go(RUN_LIST, extra=[gate, "--summary", str(summary)])
+        assert out.code == 78, f"{gate}: {out.stderr}"
+        assert "the run is refused" in out.stderr, gate
+        assert out.result is None, gate
+        assert env.calls("eb.calls") == [], gate
+    assert not summary.exists()
+
+
+def test_the_admission_anchor_is_held_for_the_run_and_cancelled_after(
+    tmp_path: Path,
+) -> None:
+    env = RunEnv.create(tmp_path, RUN_ADMISSION + 'anchor = ["-p", "short", "-t", "1:00:00"]\n')
+    calls = _anchor_stubs(env, "RUNNING")
+    out = env.go(RUN_LIST)
+    lines = calls.read_text(encoding="utf-8").splitlines()
+    assert lines[0] == (
+        "sbatch --parsable -p short -t 1:00:00 --job-name=r1-cpu-admission --output=/dev/null"
+    ), out.stderr
+    assert lines[-1] == "scancel 77"
+    script = (env.root / "anchor.script").read_text(encoding="utf-8")
+    assert script == f"#!{os.path.realpath(bin_path('eb-pipeline'))} anchor-hold\n", script
+    assert "anchor job 77 holds" in out.stderr
+
+
+def test_an_anchor_job_that_ends_before_it_runs_refuses_the_run_and_is_cancelled(
+    tmp_path: Path,
+) -> None:
+    env = RunEnv.create(tmp_path, RUN_ADMISSION + 'anchor = ["-p", "short"]\n')
+    for state, why in (("", "is gone, not running"), ("FAILED", "is FAILED, not running")):
+        slurm = _anchor_stubs(env, state)
+        slurm.unlink(missing_ok=True)
+        out = env.go(RUN_LIST)
+        assert out.code == 78, f"{state}: {out.stderr}"
+        assert why in out.stderr, state
+        assert slurm.read_text(encoding="utf-8").splitlines()[-1] == "scancel 77"
+        assert env.calls("eb.calls") == []
+
+
+def test_an_anchor_job_that_does_not_start_in_time_refuses_the_run_and_is_cancelled(
+    tmp_path: Path,
+) -> None:
+    env = RunEnv.create(
+        tmp_path,
+        RUN_ADMISSION + 'anchor = ["-p", "short"]\nanchor_wait_seconds = 0\n',
+    )
+    slurm = _anchor_stubs(env, "PENDING")
+    out = env.go(RUN_LIST)
+    assert out.code == 78, out.stderr
+    assert "job 77 did not start within 0 seconds" in out.stderr
+    assert slurm.read_text(encoding="utf-8").splitlines()[-1] == "scancel 77"
+    assert env.calls("eb.calls") == []
+
+
+def test_a_signalled_run_cancels_its_anchor_job(tmp_path: Path) -> None:
+    env = RunEnv.create(tmp_path, RUN_ADMISSION + 'anchor = ["-p", "short"]\n')
+    slurm = _anchor_stubs(env, "RUNNING")
+    ready = ReadyFifo(env.root / "ready.fifo")
+    proc = env.driver(
+        RUN_LIST, {"STUB_EB_SLEEP": "1", "STUB_READY_FIFO": str(ready.path)}
+    )
+    try:
+        ready.wait()
+        proc.send_signal(signal.SIGTERM)
+        out = env.finish(proc)
+    finally:
+        ready.close()
+        _kill_and_reap(proc)
+    assert out.code == 143
+    assert slurm.read_text(encoding="utf-8").splitlines()[-1] == "scancel 77"
+
+
+def test_an_eessi_site_install_stages_into_the_tree_eessi_extend_names(
+    tmp_path: Path,
+) -> None:
+    env = RunEnv.create(
+        tmp_path, "[rebuild]\nstaged = true\n\n[modules.eessi]\nsite_install = true\n"
+    )
+    eessi = f"{env.root}/eessi/versions/2026.06/software/linux/x86_64/amd/zen4"
+    lmod = env.root / "lmod"
+    write_exec(
+        lmod,
+        "#!/bin/sh\n"
+        'shift\n'
+        'echo "$*" >> "$STUB_DIR/module.calls"\n'
+        'case "$*" in\n'
+        '  "load EESSI-extend/2026.06-easybuild") '
+        f"echo '{{\"env\":{{\"EASYBUILD_INSTALLPATH\":\"{eessi}\"}},\"unset\":{{}},\"_mlstatus\":true}}' ;;\n"
+        "  *) echo '{\"env\":{},\"unset\":{},\"_mlstatus\":true}' ;;\n"
+        "esac\n",
+    )
+    text = env.site.read_text(encoding="utf-8").replace(
+        "[modules]\ninit = []",
+        "[modules]\n"
+        f'lmod_cmd = "{lmod}"\n'
+        'init = ["EESSI/2026.06", "EESSI-extend/2026.06-easybuild"]',
+    )
+    env.site.write_text(text, encoding="utf-8")
+    env.install_module("Foo/1.0-foss-2025a.lua")
+    out = env.go("Foo-1.0-foss-2025a.eb --rebuild\n")
+    assert out.code == 0, out.stderr
+    assert env.calls("staged.calls") == []
+    assert "<EASYBUILD_INSTALLPATH>/modules/all/Foo/1.0-foss-2025a" in out.stderr
+    module = Path(eessi) / "modules" / "all" / "Foo"
+    module.mkdir(parents=True)
+    Path(eessi, "software").mkdir(parents=True)
+    (module / "1.0-foss-2025a.lua").write_text("-- module\n", encoding="utf-8")
+    out = env.go("Foo-1.0-foss-2025a.eb --rebuild\n")
+    assert out.code == 0, out.stderr
+    calls = env.calls("staged.calls")
+    assert len(calls) == 1, calls
+    phys = os.path.realpath(eessi)
+    assert f"--software {phys}/software " in calls[0], calls
+    assert f"--modules {phys}/modules " in calls[0], calls
+
+
+def test_exec_cache_runs_the_cache_command_as_a_run_does(tmp_path: Path) -> None:
+    env = RunEnv.create(
+        tmp_path,
+        '[caches]\ncommand = "CACHEBIN"\n[[caches.targets]]\ntarget = "cpu"\nconfig = "/opt/c"\n',
+    )
+    cache = write_exec(
+        env.stubs / "cache",
+        '#!/bin/sh\n'
+        'echo "$EB_PIPELINE_CACHE_CONFIG $EB_PIPELINE_RUN_ID $EB_PIPELINE_TARGET" '
+        '>> "${STUB_DIR:?}/cache.calls"\n'
+        "echo cache-output\n",
+    )
+    text = env.site.read_text(encoding="utf-8").replace("CACHEBIN", str(cache))
+    env.site.write_text(text, encoding="utf-8")
+    log = env.root / "reconcile.log"
+
+    def exec_cache() -> subprocess.CompletedProcess[str]:
+        return run_bin(
+            "eb-pipeline",
+            [
+                "exec",
+                "cache",
+                "--site",
+                str(env.site),
+                "--target",
+                "cpu",
+                "--build-type",
+                "production",
+                "--run-id",
+                "r1-reconcile",
+                "--log",
+                str(log),
+            ],
+            env={"PATH": f"{env.stubs}:{os.environ.get('PATH', '')}", "STUB_DIR": str(env.root)},
+        )
+
+    out = exec_cache()
+    assert out.returncode == 0, out.stderr
+    assert env.calls("cache.calls") == ["/opt/c r1-reconcile cpu"]
+    assert "cache-output" in log.read_text(encoding="utf-8")
+    write_exec(cache, "#!/bin/sh\nexit 4\n")
+    failed = exec_cache()
+    assert failed.returncode == 4
+    assert "cache command exited 4" in failed.stderr
+
+
+def test_exec_cache_without_a_cache_entry_runs_nothing(tmp_path: Path) -> None:
+    env = RunEnv.create(tmp_path)
+    log = env.root / "reconcile.log"
+    out = run_bin(
+        "eb-pipeline",
+        [
+            "exec",
+            "cache",
+            "--site",
+            str(env.site),
+            "--target",
+            "cpu",
+            "--build-type",
+            "production",
+            "--run-id",
+            "r1-reconcile",
+            "--log",
+            str(log),
+        ],
+        env={"PATH": f"{env.stubs}:{os.environ.get('PATH', '')}", "STUB_DIR": str(env.root)},
+    )
+    assert out.returncode == 0, out.stderr
+    assert not log.exists()
+
+
+def test_a_build_type_refuses_a_line_that_names_its_own_destination(tmp_path: Path) -> None:
+    env = RunEnv.create(
+        tmp_path,
+        '[build_types.production]\nrefuse_options = ["--installp*"]\n'
+        'refuse_easyconfigs = ["Bar-*.eb"]\n',
+    )
+    for list_text in (
+        "Foo-1.0-foss-2025a.eb --installpath=/elsewhere\n",
+        "Foo-1.0-foss-2025a.eb --installp /elsewhere\n",
+        "Bar-2.0.eb\n",
+    ):
+        (env.root / "eb.calls").unlink(missing_ok=True)
+        out = env.go(list_text)
+        assert out.code == 78, f"{list_text}: {out.stderr}"
+        assert "a production build refuses this line" in out.stderr
+        assert env.calls("eb.calls") == []
+    out = env.go(SINGLE_LIST)
+    assert out.code == 0, out.stderr
+
+
+def test_the_anchor_program_waits_until_it_is_signalled() -> None:
+    proc = subprocess.Popen(
+        [bin_path("eb-pipeline"), "anchor-hold", "/nonexistent/script"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        time.sleep(0.3)
+        assert proc.poll() is None, "anchor-hold ended by itself"
+        proc.send_signal(signal.SIGTERM)
+        code = proc.wait(timeout=10)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=10)
+    assert code != 0
+
+
+def test_an_anchor_without_its_slurm_programs_is_refused_by_check(tmp_path: Path) -> None:
+    env = RunEnv.create(tmp_path, RUN_ADMISSION + 'anchor = ["-p", "short"]\n')
+    out = run_bin("eb-pipeline", ["check", "--site", str(env.site)])
+    assert out.returncode == 2, out.stderr
+    for key in ("scheduler.sbatch", "scheduler.squeue", "scheduler.scancel"):
+        assert key in out.stderr, f"{key}: {out.stderr}"
+
+
+def test_a_build_wrapper_wraps_a_line_built_in_a_grouped_allocation(tmp_path: Path) -> None:
+    env = RunEnv.create(tmp_path)
+    wrap = write_exec(
+        env.stubs / "wrap",
+        '#!/bin/sh\necho "$*" >> "${STUB_DIR:?}/wrap.calls"\nshift\nexec "$@"\n',
+    )
+    sp = env.root / "shard-plan"
+    sp.mkdir()
+    (sp / "cpu-prerequisites.list").write_text(
+        "Alpha-1.0-foss-2025a.eb\nBeta-1.0-foss-2025a.eb\n", encoding="utf-8"
+    )
+    (sp / "shard-01.list").write_text("App-1.0-foss-2025a.eb\n", encoding="utf-8")
+    (sp / "plan.json").write_text(
+        '{"cpu_prerequisites":{"file":"cpu-prerequisites.list",'
+        '"waves":[{"index":0,"line_indices":[0,1]}]},'
+        '"prelude":{"file":null},'
+        '"shards":[{"name":"shard-01","file":"shard-01.list"}]}',
+        encoding="utf-8",
+    )
+    text = env.site.read_text(encoding="utf-8")
+    text += (
+        f'\n[shards]\ncount = 2\neasyconfigs = ["{env.root}/ec"]\n'
+        "lift_cpu_prerequisites = true\n\n"
+        f'[build_wrappers]\n"Beta-1.0-foss-2025a.eb" = ["{wrap}", "--tag"]\n'
+    )
+    env.site.write_text(text, encoding="utf-8")
+    listing = env.root / "list.txt"
+    listing.write_text("App-1.0-foss-2025a.eb\n", encoding="utf-8")
+    result_path = env.root / "result.json"
+    out = run_bin(
+        "eb-pipeline",
+        [
+            "run",
+            "--site",
+            str(env.site),
+            "--list",
+            str(listing),
+            "--target",
+            "cpu",
+            "--build-type",
+            "production",
+            "--run-id",
+            "rwrap",
+            "--log-stamp",
+            "20260101_000005",
+            "--shard-plan",
+            str(sp),
+            "--result",
+            str(result_path),
+        ],
+        env={
+            "STUB_DIR": str(env.root),
+            "PATH": f"{env.stubs}:{os.environ.get('PATH', '')}",
+        },
+    )
+    assert out.returncode == 0, out.stderr
+    wrapped = env.calls("wrap.calls")
+    assert len(wrapped) == 1, wrapped
+    assert wrapped[0].startswith("--tag eb Beta-1.0-foss-2025a.eb"), wrapped
+    body = json.loads(result_path.read_text(encoding="utf-8"))
+    assert Path(body["log_dir"], "build-batch-cpu-prerequisites-0.stdout.log").is_file()
+    assert len(body["lines"]) == 3
+    assert all(line["status"] == "success" for line in body["lines"])
 
 
 # =============================================================================
@@ -4066,6 +4516,7 @@ kind = "site"
 name = "example"
 [scheduler]
 kind = "slurm"
+launch = "/opt/slurm/bin/srun"
 [[targets]]
 name = "cpu"
 [filesystems]
@@ -4098,9 +4549,7 @@ easyconfigs = ["{r}/easyconfigs"]
     assert plan.code == 0, plan.stderr
     assert plan.result is not None
     compact = json.dumps(plan.result, separators=(",", ":"))
-    assert '"__job-dir","--resume"' in compact or "SLURM_RESTART_COUNT" in compact, (
-        compact
-    )
+    assert '"exec","job-dir","--resume","--"' in compact, compact
     assert _workspace_key(f"{r}/easyconfigs") in compact, compact
 
 

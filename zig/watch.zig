@@ -669,8 +669,8 @@ pub fn probe(
     work: []const u8,
     env_map: zc.env.Env,
 ) !union(enum) { ok: struct { probe: eessi.Probe, env: resolve.EnvMap }, err: Fail } {
-    const self_bin = (try eb.selfExePath(a)) orelse "eb-pipeline";
-    const inner = [_][]const u8{ self_bin, "__env0" };
+    const self_bin = try eb.selfExeOrDefault(a);
+    const inner = [_][]const u8{ self_bin, "exec", "env-dump", "-" };
     const cmd = switch (try p.planRoleCmd(a, "watch", &inner)) {
         .ok => |c| c,
         .err => |f| return .{ .err = f },
@@ -1729,15 +1729,18 @@ pub fn abiBaseline(
     var fields: std.StringArrayHashMapUnmanaged([]const u8) = .{};
     const env = try p.scope.env(a);
     const unset = try p.scope.eessiUnsetEnv(a);
+    const self_bin = try eb.selfExeOrDefault(a);
     for (conf.probe.entries) |ent| {
         const out_path = try std.fs.path.join(a, &.{ work, try std.fmt.allocPrint(a, "abi-{s}.txt", .{ent.key}) });
         const log_path = try std.fs.path.join(a, &.{ work, try std.fmt.allocPrint(a, "abi-{s}.log", .{ent.key}) });
-        const inner = [_][]const u8{ "sh", "-c", ent.value };
-        const cmd = switch (try p.planRoleCmd(a, "watch", &inner)) {
+        var inner_list: std.ArrayList([]const u8) = .empty;
+        try inner_list.appendSlice(a, &.{ self_bin, "exec", "capture", out_path, "--" });
+        try inner_list.appendSlice(a, ent.value.argvOf());
+        const cmd = switch (try p.planRoleCmd(a, "watch", inner_list.items)) {
             .ok => |c| c,
             .err => |f| return .{ .err = f },
         };
-        const code = switch (try run_mod.execLoggedSplit(a, &cmd, &env, unset, out_path, log_path, env_map)) {
+        const code = switch (try run_mod.execLogged(a, &cmd, &env, unset, log_path, env_map)) {
             .ok => |c| c,
             .err => |f| return .{ .err = f },
         };

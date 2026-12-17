@@ -37,18 +37,13 @@ const Args = struct {
     }
 };
 
-const VerifyCommand = union(enum) {
-    direct: [][]u8,
-    shell: []const u8,
+/// The verifier: a program and its arguments, started with no shell.
+const VerifyCommand = struct {
+    words: [][]u8,
 
     fn deinit(self: VerifyCommand, gpa: Allocator) void {
-        switch (self) {
-            .direct => |words| {
-                for (words) |w| gpa.free(w);
-                gpa.free(words);
-            },
-            .shell => {},
-        }
+        for (self.words) |w| gpa.free(w);
+        gpa.free(self.words);
     }
 };
 
@@ -729,11 +724,7 @@ fn run(gpa: Allocator, args: *const Args, facts: *Facts, env: ExecEnv) !RunResul
     if (verify_opt) |vc| {
         const verify_name = try displayVerifyCommand(gpa, vc);
         defer gpa.free(verify_name);
-        const v_argv: []const []const u8 = switch (vc) {
-            .direct => |w| w,
-            .shell => |script| &.{ "sh", "-c", script },
-        };
-        switch (try runInherited(gpa, v_argv, args.verify_timeout_secs, env)) {
+        switch (try runInherited(gpa, vc.words, args.verify_timeout_secs, env)) {
             .exited => |st| {
                 if (!st.success()) {
                     if (try runAbort(gpa, args.repository, facts, env)) {
@@ -1122,36 +1113,38 @@ fn pidfdOpen(pid: linux.pid_t) ?sys.fd_t {
 }
 
 fn pidfdWaitExit(pfd: sys.fd_t, timeout_ns: i128) bool {
-    const ms_128 = @divFloor(timeout_ns + 999_999, 1_000_000);
-    const ms: i32 = if (ms_128 <= 0)
-        0
-    else if (ms_128 > std.math.maxInt(i32))
-        std.math.maxInt(i32)
-    else
-        @intCast(ms_128);
+    const deadline = eb.monotonicNs() + timeout_ns;
     var entry: [1]linux.pollfd = .{.{
         .fd = pfd,
         .events = linux.POLL.IN,
         .revents = 0,
     }};
     while (true) {
+        const remaining = deadline - eb.monotonicNs();
+        const ms: i32 = if (remaining <= 0) 0 else blk: {
+            var ms_128 = @divFloor(remaining, 1_000_000);
+            if (ms_128 < 1) ms_128 = 1;
+            if (ms_128 > std.math.maxInt(i32)) break :blk std.math.maxInt(i32);
+            break :blk @intCast(ms_128);
+        };
         const rc = linux.poll(&entry, 1, ms);
         const e = linux.errno(rc);
-        if (e == .INTR) continue;
-        if (e != .SUCCESS) return true;
-        return rc > 0;
+        if (e == .SUCCESS and rc > 0) return true;
+        if (e == .SUCCESS) return false;
+        if (e != .INTR) return true;
+        if (eb.monotonicNs() >= deadline) return false;
     }
 }
 
 fn terminateGroup(pid: linux.pid_t, pidfd: ?sys.fd_t) void {
     _ = linux.kill(-pid, linux.SIG.TERM);
     if (pidfd) |pfd| {
-        if (pidfdWaitExit(pfd, termination_grace_ns)) {
-            if (tryWaitpid(pid) != null) return;
-        }
+        _ = pidfdWaitExit(pfd, termination_grace_ns);
     } else {
         sleepNs(termination_grace_ns);
     }
+    // SIGKILL the group before reaping the leader, so descendants die while
+    // the process-group id cannot be reused.
     _ = linux.kill(-pid, linux.SIG.KILL);
     _ = waitpidBlocking(pid);
 }
@@ -1258,12 +1251,18 @@ const VerifyParse = union(enum) {
     err: []u8,
 };
 
+fn noShell(gpa: Allocator, command: []const u8) ![]u8 {
+    const shown = try displayCommand(gpa, &.{command});
+    defer gpa.free(shown);
+    return std.fmt.allocPrint(gpa, "`--verify-cmd` {s} needs a shell, and eb-cvmfs runs none: give a program and its arguments, and put the logic in a program of its own", .{shown});
+}
+
 fn parseVerifyCommand(gpa: Allocator, command: []const u8) !VerifyParse {
     if (std.mem.trim(u8, command, " \t\r\n").len == 0) {
         return .{ .err = try gpa.dupe(u8, "`--verify-cmd` must not be empty") };
     }
     if (requiresShell(command)) {
-        return .{ .ok = .{ .shell = command } };
+        return .{ .err = try noShell(gpa, command) };
     }
     const words = shellWordsSplit(gpa, command) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -1278,9 +1277,9 @@ fn parseVerifyCommand(gpa: Allocator, command: []const u8) !VerifyParse {
     if (isAssignment(words[0]) or isShellWord(words[0])) {
         for (words) |w| gpa.free(w);
         gpa.free(words);
-        return .{ .ok = .{ .shell = command } };
+        return .{ .err = try noShell(gpa, command) };
     }
-    return .{ .ok = .{ .direct = words } };
+    return .{ .ok = .{ .words = words } };
 }
 
 /// POSIX shell word splitter matching Rust's `shell_words::split`.
@@ -1441,10 +1440,7 @@ fn displayPublishCommand(gpa: Allocator, args: *const Args) ![]u8 {
 }
 
 fn displayVerifyCommand(gpa: Allocator, command: VerifyCommand) ![]u8 {
-    return switch (command) {
-        .direct => |words| displayCommand(gpa, words),
-        .shell => |script| displayCommand(gpa, &.{ "sh", "-c", script }),
-    };
+    return displayCommand(gpa, command.words);
 }
 
 fn displayCommand(gpa: Allocator, words: []const []const u8) ![]u8 {
@@ -1498,7 +1494,7 @@ test "prometheus escapes repository label" {
     try std.testing.expect(std.mem.indexOf(u8, text, "repository=\"repo\\\"with\\\\newline\\n\"") != null);
 }
 
-test "verification uses a shell only for shell syntax" {
+test "verification runs a program and refuses shell syntax" {
     const gpa = std.testing.allocator;
     const direct = (try parseVerifyCommand(gpa, "check --path 'two words'")).ok;
     defer direct.deinit(gpa);
@@ -1506,15 +1502,23 @@ test "verification uses a shell only for shell syntax" {
     defer gpa.free(d_str);
     try std.testing.expectEqualStrings("check --path 'two words'", d_str);
 
-    const shell = (try parseVerifyCommand(gpa, "test -s \"$CACHE\" && check")).ok;
-    defer shell.deinit(gpa);
-    const s_str = try displayVerifyCommand(gpa, shell);
-    defer gpa.free(s_str);
-    try std.testing.expectEqualStrings("sh -c 'test -s \"$CACHE\" && check'", s_str);
-
-    const builtin = (try parseVerifyCommand(gpa, "command -v check")).ok;
-    defer builtin.deinit(gpa);
-    const b_str = try displayVerifyCommand(gpa, builtin);
-    defer gpa.free(b_str);
-    try std.testing.expectEqualStrings("sh -c 'command -v check'", b_str);
+    const shells = [_][]const u8{
+        "test -s \"$CACHE\" && check",
+        "command -v check",
+        "A=1 check",
+        "cat <<'EOF'\n'\nEOF",
+    };
+    for (shells) |shell| {
+        const parsed = try parseVerifyCommand(gpa, shell);
+        switch (parsed) {
+            .ok => |v| {
+                v.deinit(gpa);
+                return error.TestUnexpectedResult;
+            },
+            .err => |msg| {
+                defer gpa.free(msg);
+                try std.testing.expect(std.mem.indexOf(u8, msg, "needs a shell, and eb-cvmfs runs none") != null);
+            },
+        }
+    }
 }

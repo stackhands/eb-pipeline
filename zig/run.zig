@@ -476,34 +476,6 @@ pub fn execLogged(
     return .{ .ok = r.code };
 }
 
-pub fn execLoggedSplit(
-    a: Allocator,
-    cmd: *const Cmd,
-    env: *const resolve.EnvMap,
-    unset: []const []const u8,
-    stdout_path: []const u8,
-    stderr_path: []const u8,
-    env_map: zc.env.Env,
-) !union(enum) { ok: i32, err: Fail } {
-    if (cmd.argv.len == 0) return .{ .err = Fail.failed("empty command") };
-    const out_fd = switch (try openLogFile(a, stdout_path)) {
-        .ok => |fd| fd,
-        .err => |f| return .{ .err = f },
-    };
-    defer zc.sys.close(out_fd);
-    const err_fd = switch (try openLogFile(a, stderr_path)) {
-        .ok => |fd| fd,
-        .err => |f| return .{ .err = f },
-    };
-    defer zc.sys.close(err_fd);
-
-    var env_b = try buildChildEnv(a, env_map, env, &cmd.env, unset);
-    defer env_b.deinit();
-
-    const r = try spawnAndWait(a, cmd.argv, &env_b, out_fd, err_fd, false);
-    return .{ .ok = r.code };
-}
-
 pub fn execCaptureStdout(
     a: Allocator,
     cmd: *const Cmd,
@@ -1199,6 +1171,7 @@ fn applyLicence(
     st: *State,
     p: *const Planner,
     l: list_mod.ListLine,
+    exec_line: list_mod.ListLine,
     s: []const u8,
     lr: *LineResult,
     env: *const resolve.EnvMap,
@@ -1208,7 +1181,7 @@ fn applyLicence(
     env_map: zc.env.Env,
 ) !void {
     const code_str = if (lr.exit_code) |c| try std.fmt.allocPrint(a, "{d}", .{c}) else "";
-    const cmd = switch (try p.licenceApplyCmd(a, l, s, lr.status, code_str)) {
+    const cmd = switch (try p.licenceApplyCmd(a, l, exec_line, s, lr.status, code_str)) {
         .ok => |maybe| maybe orelse return,
         .err => |f| {
             try failLicence(a, st, lr, target, s, f.msg);
@@ -1232,6 +1205,7 @@ const LineFinalize = struct {
     p: *const Planner,
     unit_name: []const u8,
     line: list_mod.ListLine,
+    run: list_mod.ListLine,
     stem: []const u8,
     cmd: *const Cmd,
     env: *const resolve.EnvMap,
@@ -1336,7 +1310,7 @@ fn finalizeBuiltLine(a: Allocator, st: *State, ctx: *const LineFinalize) !void {
     }
 
     if (interrupted() == null) {
-        try applyLicence(a, st, p, l, s, &lr, ctx.env, ctx.unset, ctx.log_dir, ctx.target, ctx.env_map);
+        try applyLicence(a, st, p, l, ctx.run, s, &lr, ctx.env, ctx.unset, ctx.log_dir, ctx.target, ctx.env_map);
     }
     try st.lines.append(a, lr);
 }
@@ -1496,7 +1470,7 @@ pub fn run(
 
     // 7. Admission job_id_env preflight
     if (site.admissionOn()) |adm_conf| {
-        if (adm_conf.quota_cmd != null and adm_conf.reservations != null) {
+        if (adm_conf.observesQuota() and adm_conf.reservations != null) {
             const v = env_map.get(adm_conf.job_id_env);
             if (v != null and plan_mod.validJobId(v.?)) {
                 p.job_id = v.?;
@@ -2099,7 +2073,7 @@ pub fn run(
 
     // 18. Admission and builds, unit by unit
     const adm_active: ?*const schema.Admission = if (site.admissionOn()) |a_conf|
-        (if (a_conf.quota_cmd != null and a_conf.reservations != null) a_conf else null)
+        (if (a_conf.observesQuota() and a_conf.reservations != null) a_conf else null)
     else
         null;
     const keep_failed = if (site.logsOn()) |lc| lc.keep_failed else false;
@@ -2183,6 +2157,21 @@ pub fn run(
                         if (try stopIfSignalled(a, &st, "admission")) |c| return finishState(a, &st, c);
                     }
                     wait = doubledWait(wait, adm.max_wait_seconds);
+                } else if (ex.code != 2 and last == null) {
+                    // A step that exits without the JSON line `stack admit`
+                    // always prints never ran it: retry it like a refusal.
+                    if (attempt >= adm.attempts) {
+                        kind = "failed";
+                        code = eb.Exit.failed;
+                        adm_note = try std.fmt.allocPrint(a, "the admission step never started (exit {d}) in {d} attempts", .{ ex.code, attempt });
+                        last = null;
+                        break;
+                    }
+                    logPhase("WARN", "admission", target, try std.fmt.allocPrint(a, "{s}: the admission step did not start (exit {d}) on attempt {d} of {d}; waiting {d}s", .{ u.name, ex.code, attempt, adm.attempts, wait }));
+                    if (sleepInterruptible(wait)) {
+                        if (try stopIfSignalled(a, &st, "admission")) |c| return finishState(a, &st, c);
+                    }
+                    wait = doubledWait(wait, adm.max_wait_seconds);
                 } else {
                     kind = "failed";
                     code = if (ex.code == 2) eb.Exit.usage else eb.Exit.failed;
@@ -2258,7 +2247,8 @@ pub fn run(
                 const dispatched = try p.isStaged(a, l);
                 const mode_file = try p.rebuildModeFile(a, s);
                 if (dispatched) zc.sys.unlinkat(zc.fsx.cwd, mode_file, 0) catch {};
-                const cmd = switch (try p.buildCmd(a, u.role, l, s)) {
+                const run_line = u.execLine(li);
+                const cmd = switch (try p.buildCmd(a, u.role, l, run_line, s)) {
                     .ok => |c| c,
                     .err => |f| {
                         st.res.message = f.msg;
@@ -2280,6 +2270,7 @@ pub fn run(
                     .p = p,
                     .unit_name = u.name,
                     .line = l,
+                    .run = run_line,
                     .stem = s,
                     .cmd = &cmd,
                     .env = &env,
@@ -2314,7 +2305,7 @@ pub fn run(
                     }
                     dispatched_flags[idx] = dispatched;
                 }
-                const spec = switch (try p.buildBatchSpec(a, u.name, &batch, u.lines, ss)) {
+                const spec = switch (try p.buildBatchSpec(a, &u, &batch, ss)) {
                     .ok => |v| v,
                     .err => |f| {
                         st.res.message = f.msg;
@@ -2330,7 +2321,7 @@ pub fn run(
                     return finishState(a, &st, eb.Exit.failed);
                 }
                 const runner_bin = (try eb.selfExePath(a)) orelse "eb-pipeline";
-                const cmd = switch (try p.buildBatchCmd(a, u.role, u.name, &batch, u.lines, ss, runner_bin)) {
+                const cmd = switch (try p.buildBatchCmd(a, &u, &batch, ss, runner_bin)) {
                     .ok => |c| c,
                     .err => |f| {
                         st.res.message = f.msg;
@@ -2361,13 +2352,26 @@ pub fn run(
                     const src_log = try std.fs.path.join(a, &.{ batch_dir, try std.fmt.allocPrint(a, "{s}.stdout.log", .{s}) });
                     const dst_log = try p.logStdout(a, s);
                     const moved_log = moveOrCopyLog(a, src_log, dst_log);
+                    var line_cmd = cmd;
+                    for (spec.waves) |wave| {
+                        for (wave) |item| {
+                            if (std.mem.eql(u8, item.stem, s)) {
+                                line_cmd = .{
+                                    .name = try std.fmt.allocPrint(a, "build:{s}", .{s}),
+                                    .argv = item.argv,
+                                    .env = item.env,
+                                };
+                            }
+                        }
+                    }
                     if (report_by_stem.get(s)) |rep| {
                         try finalizeBuiltLine(a, &st, &.{
                             .p = p,
                             .unit_name = u.name,
                             .line = l,
+                            .run = u.execLine(li),
                             .stem = s,
-                            .cmd = &cmd,
+                            .cmd = &line_cmd,
                             .env = &env,
                             .unset = unset_env,
                             .log_dir = log_dir,
@@ -2396,8 +2400,9 @@ pub fn run(
                             .p = p,
                             .unit_name = u.name,
                             .line = l,
+                            .run = u.execLine(li),
                             .stem = s,
-                            .cmd = &cmd,
+                            .cmd = &line_cmd,
                             .env = &env,
                             .unset = unset_env,
                             .log_dir = log_dir,

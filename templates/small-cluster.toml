@@ -11,7 +11,7 @@ stack_generation = "2026a"
 
 [scheduler]
 kind = "slurm"
-launch = "srun"
+launch = "/opt/slurm/bin/srun"
 job_name_template = "{project}-{build}-{phase}"
 
 # Inside an allocation, srun without a task count starts one task per

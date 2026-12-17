@@ -1,9 +1,10 @@
 name: release
 # On a tag vX.Y.Z: refuse a tag whose commit is not on main, a tag that
 # differs from the build.zig.zon version or has no CHANGELOG.md section, build
-# static musl archives with Zig 0.17.1 on each architecture, attest every
-# archive, and open a DRAFT release with the archives, their checksums and the
-# tag's changelog notes. Publishing the draft stays manual.
+# static musl archives on each architecture and a glibc 2.34 archive (with the
+# static musl eb-pipeline bundled as eb-pipeline-guest-init) with Zig 0.17.1,
+# attest every archive, and open a DRAFT release with the archives, their
+# checksums and the tag's changelog notes. Publishing the draft stays manual.
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
@@ -151,9 +152,100 @@ jobs:
           name: artifacts-build-local-${{ matrix.target }}
           path: dist/
 
+  # A static musl binary reads only /etc/passwd and /etc/group, so a site
+  # whose users and groups live in a directory service (SSSD, LDAP) cannot
+  # resolve them: this archive links glibc, at the RHEL 9 baseline (2.34),
+  # so NSS answers.
+  build-glibc:
+    name: build x86_64-unknown-linux-gnu (glibc 2.34)
+    needs: [guard, build-local]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    env:
+      TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The KVM guest initramfs has no dynamic loader, so the glibc archive
+      # carries the same commit's static musl binary as eb-pipeline-guest-init
+      # for `exec kvm --guest-init`.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: artifacts-build-local-x86_64-unknown-linux-musl
+          path: musl-artifacts
+      - name: extract static guest init
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p musl-bin
+          tar -C musl-bin --strip-components=1 -xJf musl-artifacts/eb-pipeline-x86_64-unknown-linux-musl.tar.xz --wildcards '*/eb-pipeline'
+          test -x musl-bin/eb-pipeline
+          if readelf -l musl-bin/eb-pipeline | grep -q 'INTERP'; then
+            echo "eb-pipeline-guest-init must be a static ELF (found PT_INTERP)"
+            exit 1
+          fi
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+          use-cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: install pytest
+        run: python -m pip install --disable-pip-version-check pytest
+      - name: build glibc 2.34 archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          zig build -Drelease=true -Dcommit="${GITHUB_SHA::7}" -Dtarget=x86_64-linux-gnu.2.34 --prefix out --summary all
+          got=$(out/bin/eb-pipeline --version)
+          want="eb-pipeline ${GITHUB_REF_NAME#v}"
+          if [ "${got}" != "${want}" ]; then
+            echo "version '${got}' does not match expected '${want}'"; exit 1
+          fi
+          EB_PIPELINE_TEST_BIN_DIR="$PWD/out/bin" pytest -q tests/
+      - name: no glibc symbol newer than 2.34
+        shell: bash
+        run: |
+          set -euo pipefail
+          bins=$(grep -v '^#' .github/release-binaries.txt)
+          for b in $bins; do
+            f="out/bin/${b}"
+            newest=$(objdump -T "$f" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n1 || true)
+            echo "${b}: ${newest:-none}"
+            if [ -n "${newest}" ]; then
+              test "$(printf '%s\nGLIBC_2.34\n' "$newest" | sort -V | tail -n1)" = GLIBC_2.34
+            fi
+          done
+      - name: archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          d="eb-pipeline-${TARGET}"
+          mkdir -p "stage/${d}" dist
+          for b in $(grep -v '^#' .github/release-binaries.txt); do
+            install -m 0755 "out/bin/${b}" "stage/${d}/${b}"
+          done
+          install -m 0755 musl-bin/eb-pipeline "stage/${d}/eb-pipeline-guest-init"
+          cp CHANGELOG.md LICENSE README.md "stage/${d}/"
+          tar -C stage --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 \
+            -cJf "dist/${d}.tar.xz" "${d}"
+          (cd dist && sha256sum --binary "${d}.tar.xz" > "${d}.tar.xz.sha256")
+      - name: archive has every declared workspace binary
+        shell: bash
+        run: |
+          python3 .github/scripts/check-release-archive.py \
+            --declared .github/release-binaries.txt \
+            --archive "dist/eb-pipeline-${TARGET}.tar.xz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: artifacts-build-local-${{ env.TARGET }}
+          path: dist/
+
   publish:
     name: attest and draft release
-    needs: [guard, build-local]
+    needs: [guard, build-local, build-glibc]
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     # The only job with write permissions runs in the `release` environment:
@@ -189,14 +281,14 @@ jobs:
         working-directory: artifacts
         run: |
           ls -l
-          for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
+          for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-unknown-linux-gnu; do
             test -f "eb-pipeline-${t}.tar.xz" || { echo "missing archive for ${t}"; exit 1; }
           done
           for f in *.sha256; do sha256sum --check "$f"; done
           rm -f sha256.sum
           sha256sum --binary eb-pipeline-*.tar.xz eb-pipeline-cli-assets.tar.gz source.tar.gz > sha256.sum
           cat sha256.sum
-          test "$(wc -l < sha256.sum)" -eq 4
+          test "$(wc -l < sha256.sum)" -eq 5
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |

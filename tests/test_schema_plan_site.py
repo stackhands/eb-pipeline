@@ -31,7 +31,7 @@ from helpers import (
 TEMPLATES = ("workstation", "small-cluster", "eessi-site")
 TEMPLATE_DIR = REPO_ROOT / "templates"
 EB_STACK_FIXTURES = REPO_ROOT / "tests" / "fixtures" / "eb-stack"
-NATIVE_LIST_PLAN_SHA256 = "3e80897db78f58bcf24bebb92bd96b09425dd1e108c5ed0cef14712bf9529e7f"
+NATIVE_LIST_PLAN_SHA256 = "9ea95fec712eeeac9ac07758976f918e8a61cc945c0ba5f878fe2d458661fc64"
 
 TEMPLATE_SUMMARIES = {
     "workstation": (
@@ -81,6 +81,7 @@ SCHEMA_SECTIONS = (
     "sources.foreign[]",
     "modules",
     "modules.eessi",
+    "modules.env[]",
     "caches",
     "caches.targets[]",
     "checks",
@@ -88,12 +89,18 @@ SCHEMA_SECTIONS = (
     "logs.rotate",
     "rebuild",
     "licences",
+    "easyblocks_pins",
     "licences.required",
+    "environment",
     "notify",
     "sbom",
     "watch",
     "watch.abi_drift",
     "closure",
+    "install",
+    "install.tools[]",
+    "build_types.<name>",
+    "built_sources[]",
     "inventory",
 )
 
@@ -161,6 +168,23 @@ REQUIRED_SCHEMA_KEYS = {
     "init",
     "shell",
     "shell_init",
+    "lmod_cmd",
+    "quota_gpfs",
+    "quota_json",
+    "quota_user",
+    "live_jobs_user",
+    "live_jobs_skip",
+    "mmlsquota",
+    "sbatch",
+    "squeue",
+    "scancel",
+    "anchor",
+    "finalize",
+    "gids",
+    "easyconfigs_url",
+    "planning_robot_paths",
+    "planning_module_dirs",
+    "planning_modulepath_match",
     "unuse_path",
     "keep_failed",
     "compress_after_days",
@@ -181,6 +205,7 @@ kind = "site"
 name = "t"
 [scheduler]
 kind = "slurm"
+launch = "/opt/slurm/bin/srun"
 [phase_defaults]
 build = "-p batch -c 4"
 short = "-p batch -c 1"
@@ -905,7 +930,14 @@ def test_explain_applies_target_and_build_type_overrides(tmp_path):
         ]
     )
     launch = json.loads(other.stdout)["targets"][0]["phases"]["build"]["launch"]
-    assert launch == ["srun", "--job-name=t-production-build", "-p", "batch", "-c", "4"]
+    assert launch == [
+        "/opt/slurm/bin/srun",
+        "--job-name=t-production-build",
+        "-p",
+        "batch",
+        "-c",
+        "4",
+    ]
     missing = cli(["explain", "--format", "json", "--site", site, "--target", "nope"])
     assert_usage(missing, "unknown target `nope`")
 
@@ -1074,7 +1106,7 @@ def test_check_rejects_unknown_keys(tmp_path, needle, replacement):
 
 
 def test_check_requires_scheduler_and_allows_a_site_without_modules(tmp_path):
-    cut = '[scheduler]\nkind = "slurm"\n'
+    cut = '[scheduler]\nkind = "slurm"\nlaunch = "/opt/slurm/bin/srun"\n'
     assert cut in MINIMAL
     missing, _listing = materialize(tmp_path, MINIMAL.replace(cut, "", 1), "")
     refused = cli(["check", "--site", missing])
@@ -1109,8 +1141,7 @@ def test_check_rejects_a_bad_scheduler_duplicate_targets_and_module_fields(tmp_p
     shell.write_text(MINIMAL.replace("init = []", 'init = []\nshell = "zsh"', 1))
     bad_shell = cli(["check", "--site", shell])
     assert bad_shell.returncode == 2
-    assert "modules.shell:" in bad_shell.stderr
-    assert "zsh" in bad_shell.stderr
+    assert "modules.shell: removed in 0.11.0" in bad_shell.stderr
 
 
 def test_check_log_rotation_bounds_and_plan_rotate_argv(tmp_path):
@@ -1177,16 +1208,16 @@ def test_check_lists_dir_and_probe_tools(tmp_path, site_factory):
     assert "eb_keep_logs" in low.stderr
 
 
-def test_check_warns_when_admission_has_no_live_jobs_cmd(tmp_path):
+def test_check_warns_when_admission_has_no_live_jobs_user(tmp_path):
     text = template_path("eessi-site").read_text(encoding="utf-8")
-    without = text.replace('live_jobs_cmd = "/opt/eb-tools/bin/live-jobs"\n', "")
+    without = text.replace('live_jobs_user = "build-user"\n', "")
     assert without != text
     path = tmp_path / "site.toml"
     for body, warns in ((without, True), (text, False)):
         path.write_text(body)
         result = cli(["check", "--site", path])
         assert result.returncode == 0, result.stderr
-        assert ("admission.live_jobs_cmd is unset" in result.stderr) is warns
+        assert ("admission.live_jobs_user is unset" in result.stderr) is warns
 
 
 def test_check_licence_gate_and_shared_ledger_fail_closed(tmp_path):
@@ -1743,7 +1774,9 @@ def test_workstation_plan_has_no_scheduler_command(tmp_path):
     assert "build" in phase_names(plan)
     for item in plan["phases"]:
         for command in item["commands"]:
-            assert not any(word in {"srun", "sbatch", "salloc"} for word in argv_of(command))
+            assert not any(
+                word.endswith("srun") or word in {"sbatch", "salloc"} for word in argv_of(command)
+            )
 
 
 def test_plan_zero_one_site_keeps_install_path_and_rebuild(tmp_path):
@@ -2027,35 +2060,42 @@ def test_plan_native_job_dir_module_exec_and_inventory(tmp_path):
     assert env["EASYBUILD_BUILDPATH"] == "{job_dir}/build/other"
     assert env["EASYBUILD_TMPDIR"] == "{job_dir}/tmp"
     assert env["EB_PIPELINE_JOB_DIR"] == "/local/{user}.{job}"
-    argv = argv_of(phase(plan, "build")["commands"][0])
-    index = argv.index("__job-dir")
-    assert argv[:2] == ["srun", "--job-name=t-production-build"]
-    assert argv[index - 1] == "eb-pipeline"
-    assert argv[index + 1 : index + 4] == ["--", "eb-pipeline", "__module-exec"]
-    assert "bash" not in argv
-    assert "-c" not in argv[index:]
+    for command in phase(plan, "build")["commands"]:
+        argv = argv_of(command)
+        index = next(i for i in range(len(argv) - 1) if argv[i : i + 2] == ["exec", "job-dir"])
+        assert argv[:2] == ["/opt/slurm/bin/srun", "--job-name=t-production-build"], argv
+        assert argv[index + 2] == "--", argv
+        assert argv[index + 4 : index + 7] == ["exec", "modules", "--"], argv
+        assert "bash" not in argv
+        assert "-c" not in argv[index:]
+    plain_site, plain_list = materialize(
+        tmp_path / "plain", MINIMAL, "Foo-1.0-foss-2025a.eb\n"
+    )
+    plain = plan_ok(plain_site, plain_list, "other")
+    assert "job-dir" not in argv_of(phase(plain, "build")["commands"][0])
     inventory = MINIMAL + '[inventory]\nenabled = true\nout_dir = "/opt/eb/inventory"\n'
     site.write_text(inventory)
     inventoried = plan_ok(site, listing, "other")
     assert "inventory" in phase_names(inventoried)
     inventory_argv = argv_of(phase(inventoried, "inventory")["commands"][0])
-    assert inventory_argv[inventory_argv.index("__inventory-emit") - 1] == "eb-pipeline"
+    assert "eb-where" in inventory_argv
+    assert "emit" in inventory_argv
     assert "--out-dir" in inventory_argv
     assert "/opt/eb/inventory" in inventory_argv
 
 
 def test_native_commands_dispatch_env_and_usage():
-    missing_job = cli(["__job-dir", "--", "true"], env={"SLURM_JOB_ID": None})
+    missing_job = cli(["exec", "job-dir", "--", "true"], env={"SLURM_JOB_ID": None})
     assert missing_job.returncode == 1
     assert (
         "SLURM_JOB_ID is not set, so filesystems.job_dir names no directory" in missing_job.stderr
     )
-    module = cli(["__module-exec"])
+    module = cli(["exec", "modules"])
     assert module.returncode == 2
-    assert " __module-exec requires a command after `--`" in module.stderr
-    short = cli(["__rebuild-dispatch", "mod", "mode"])
-    assert short.returncode == 70
-    assert "requires MODULE MODE N" in short.stderr
+    assert module.stdout == ""
+    short = cli(["exec", "rebuild"])
+    assert short.returncode == 2
+    assert short.stdout == ""
     env0 = run_bin_bytes(
         "eb-pipeline",
         ["__env0"],
@@ -2068,14 +2108,19 @@ def test_native_commands_dispatch_env_and_usage():
     assert "invalid --scope `sideways`" in inventory.stderr
 
 
-def test_rebuild_dispatch_picks_staged_or_plain_from_the_module_file(tmp_path):
+def test_exec_rebuild_picks_staged_or_plain_from_the_module_file(tmp_path):
     base = tmp_path / "all" / "Foo" / "1.0"
     mode = tmp_path / "Foo-1.0.rebuild-mode"
     args = [
-        "__rebuild-dispatch",
-        base,
-        mode,
+        "exec",
+        "rebuild",
+        "--module",
+        str(base),
+        "--mode-file",
+        str(mode),
+        "--staged",
         "3",
+        "--",
         "printf",
         "%s|",
         "staged arg",
@@ -2106,8 +2151,9 @@ def test_plan_rebuild_dispatch_is_native_for_an_easystack(tmp_path):
         ("build:pigz-2.8-GCCcore-15.2.0", ["pigz-2.8-GCCcore-15.2.0.eb", "--rebuild"])
     ]
     argv = argv_of(phase(plan, "build")["commands"][0])
-    assert argv[:2] == ["eb-pipeline", "__rebuild-dispatch"]
-    assert argv[5:7] == ["eb-staged-rebuild", "run"]
+    assert argv[1:3] == ["exec", "rebuild"], argv
+    assert argv[9] == "--", argv
+    assert argv[10:12] == ["eb-staged-rebuild", "run"], argv
 
 
 def test_easystack_options_keep_order_and_easybuild_bare_flags(tmp_path):
@@ -2128,7 +2174,7 @@ def test_easystack_options_keep_order_and_easybuild_bare_flags(tmp_path):
             expected.append(option)
         assert words == expected
     pigz = command_named(ordered, "build", "build:pigz-2.8-GCCcore-15.2.0")
-    assert argv_of(pigz)[:2] == ["eb-pipeline", "__rebuild-dispatch"]
+    assert argv_of(pigz)[1:3] == ["exec", "rebuild"], argv_of(pigz)
     assert "eb" in argv_of(pigz)
     options = plan_ok(site, EB_STACK_FIXTURES / "stack-easystack-options.yml", "cpu")
     rendered = [" ".join(words) for _name, words in build_tails(options)]
@@ -2143,7 +2189,7 @@ def test_easystack_options_keep_order_and_easybuild_bare_flags(tmp_path):
     module.write_text("-- module\n")
     one = plan_ok(site, EB_STACK_FIXTURES / "stack-easystack-one.yml", "cpu")
     one_argv = argv_of(command_named(one, "build", "build:pigz-2.8-GCCcore-15.2.0"))
-    assert one_argv[5:7] == ["eb-staged-rebuild", "run"]
+    assert one_argv[10:12] == ["eb-staged-rebuild", "run"], one_argv
     assert one_argv[-3:] == ["pigz-2.8-GCCcore-15.2.0.eb", "--parallel", "--rebuild"]
 
 
@@ -2180,6 +2226,55 @@ def test_stack_shard_reads_easystack_lines(tmp_path):
     selected_argv = argv_of(phase(selected, "shard")["commands"][0])
     selected_list = selected_argv[selected_argv.index("--build-list") + 1]
     assert selected_list.endswith("/selected-cpu.list")
+
+
+def test_shard_phase_reads_planning_paths_through_shard_paths(tmp_path):
+    site = easystack_site(tmp_path)
+    site.write_text(
+        site.read_text(encoding="utf-8")
+        + "[shards]\ncount = 2\nplanning_robot_paths = true\n"
+        'planning_module_dirs = ["${SW}/modules/all"]\n'
+        'planning_modulepath_match = ["*/2026.06/*"]\n'
+    )
+    plan = plan_ok(site, EB_STACK_FIXTURES / "stack-easystack.yml", "cpu")
+    argv = argv_of(phase(plan, "shard")["commands"][0])
+    at = argv.index("shard-paths")
+    assert argv[at - 1] == "exec"
+    end = argv.index("--")
+    assert argv[at + 1 : end] == [
+        "--modulepath-match=*/2026.06/*",
+        "--module-dir=${SW}/modules/all",
+        "--robot-paths",
+    ]
+    assert argv[end + 2 : end + 4] == ["stack", "shard"]
+
+
+def test_shard_phase_prepares_commit_pins_first(tmp_path):
+    site = easystack_site(tmp_path)
+    site.write_text(
+        site.read_text(encoding="utf-8")
+        + "[shards]\ncount = 2\n"
+        'easyconfigs = ["/opt/ec"]\n'
+        'easyconfigs_repo = "/c/ec.git"\n'
+        'easyconfigs_url = "https://mirror/ec.git"\n'
+        'git = "/usr/bin/git"\n'
+        'easyconfigs_fallback_urls = ["https://up/ec.git"]\n'
+        "planning_robot_paths = true\n"
+    )
+    plan = plan_ok(site, EB_STACK_FIXTURES / "stack-easystack.yml", "cpu")
+    argv = argv_of(phase(plan, "shard")["commands"][0])
+    at = argv.index("commit-pins")
+    end = at + argv[at:].index("--")
+    assert argv[at + 1 : end - 1] == [
+        "--git=/usr/bin/git",
+        "--repo=/c/ec.git",
+        "--url=https://mirror/ec.git",
+        "--fallback-url=https://up/ec.git",
+        "--branch=develop",
+    ]
+    assert argv[end - 1].startswith("--list=") and argv[end - 1].endswith("easystack-cpu.list")
+    assert argv[end + 2 : end + 4] == ["exec", "shard-paths"]
+    assert "--build-robot-paths" in argv
 
 
 def test_easystack_parse_errors_name_the_file_line_and_column(tmp_path):
@@ -2250,8 +2345,14 @@ def _package_fixture(root: Path, origin: str, package: str, recipe: str):
     write_exec(stubs / "eb", '#!/bin/sh\necho "$*" >> "$STUB_DIR/eb.calls"\n')
     write_exec(stubs / "pip", '#!/bin/sh\necho "$*" >> "$STUB_DIR/pip.calls"\n')
     write_exec(stubs / "Rscript", '#!/bin/sh\necho "$*" >> "$STUB_DIR/r.calls"\n')
-    shell_init = root / "modules.sh"
-    shell_init.write_text('module() { printf \'%s\\n\' "$*" >> "$STUB_DIR/module.calls"; }\n')
+    lmod = root / "lmod"
+    write_exec(
+        lmod,
+        "#!/bin/sh\n"
+        "shift\n"
+        "printf '%s\\n' \"$*\" >> \"$STUB_DIR/module.calls\"\n"
+        "echo '{\"env\":{},\"unset\":{},\"_mlstatus\":true}'\n",
+    )
     manifest = f'{{"schema_version":1,"origin":"{origin}","package":{{"name":"{package}"}}}}'
     (bundle / "package.plan.json").write_text(manifest)
     (recipe_dir / recipe).write_text("# generated\n")
@@ -2274,7 +2375,7 @@ install_root = "{root}/install"
 log_root = "{root}/logs"
 [modules]
 init = []
-shell_init = "{shell_init}"
+lmod_cmd = "{lmod}"
 """
     )
     env = {
@@ -2376,7 +2477,7 @@ def test_package_plan_records_the_manifest_digest_and_verification(tmp_path):
     assert "Rscript" in cran_argv
     assert "DemoR" in cran_argv
     assert any("package_dependencies" in word for word in cran_argv)
-    assert "__module-exec" in cran_argv
+    assert "exec" in cran_argv and "modules" in cran_argv
     result_path = tmp_path / "result.json"
     ran = cli(
         [
@@ -2433,7 +2534,12 @@ def test_default_list_plan_bytes_match_the_native_digest(tmp_path):
         ]
     )
     assert result.returncode == 0, result.stderr
-    normalized = result.stdout.replace(str(tmp_path), "/tmp/eb-pipeline-default")
+    exe = os.path.realpath(bin_path("eb-pipeline"))
+    normalized = result.stdout.replace(exe, "/usr/bin/eb-pipeline")
+    invoked = str(bin_path("eb-pipeline"))
+    if invoked != exe:
+        normalized = normalized.replace(invoked, "/usr/bin/eb-pipeline")
+    normalized = normalized.replace(str(tmp_path), "/tmp/eb-pipeline-default")
     real = os.path.realpath(tmp_path)
     if real != str(tmp_path):
         normalized = normalized.replace(real, "/tmp/eb-pipeline-default")
@@ -2546,6 +2652,680 @@ def test_plan_offline_bundle_and_require_offline(tmp_path):
         "--require-offline",
     )
     assert argv_of(phase(required, "build")["commands"][0])[0] == str(ready_root / "offline")
+
+
+_SHA_A = "a" * 64
+_SHA_B = "b" * 64
+_MODULE_ENV = """
+[[modules.env]]
+module = "OpenMPI/*"
+reason = "HPCV-3479: Slurm defaults to pmi2"
+[modules.env.set]
+SLURM_MPI_TYPE = "pmix"
+"""
+_ROUTE = """[targets.route]
+kind = "command"
+command = "/opt/r/route --quiet"
+args = ["--root", "{runtime_root}", "--ro", "{shares_ro}", "--rw", "{shares_rw}", "--tag", "{target}-{phase}"]
+runtime_root = "/opt/rt"
+shares_ro = ["{work_dir}", "/srv/x"]
+shares_rw = ["{phase_dir}"]
+receipt_digest_env = "DIGEST"
+[targets.route.env]
+MARK = "{phase_dir}"
+"""
+
+
+def _checked(tmp_path: Path, body: str):
+    site = tmp_path / "site.toml"
+    site.write_text(body)
+    return cli(["check", "--site", site])
+
+
+def _ebp_plan_id(label: str) -> str:
+    return "ebp-" + hashlib.sha256(f"<run-id>-{label}".encode()).hexdigest()[:16]
+
+
+def test_cpu_prerequisites_without_cpu_args_launch_with_the_build_args(tmp_path):
+    shards = tmp_path / "sp"
+    shards.mkdir()
+    (shards / "cpu.list").write_text("Pre-1.0.eb\n")
+    (shards / "s.list").write_text("Foo-1.0.eb\n")
+    (shards / "plan.json").write_text(
+        '{"cpu_prerequisites":{"file":"cpu.list"},"shards":[{"name":"shard-01","file":"s.list"}]}'
+    )
+    listing = tmp_path / "l.txt"
+    listing.write_text("Pre-1.0.eb\nFoo-1.0.eb\n")
+    site = tmp_path / "site.toml"
+
+    def launch(body: str) -> tuple[str, str]:
+        site.write_text(body)
+        plan = plan_ok(site, listing, "cpu", "--shard-plan", shards)
+        commands = phase(plan, "build")["commands"]
+
+        def head(name: str) -> str:
+            argv = argv_of(next(item for item in commands if item["name"] == name))
+            stop = next(i for i, word in enumerate(argv) if word in {"bash", "eb"})
+            return " ".join(argv[:stop])
+
+        return head("build:Pre-1.0"), head("build:Foo-1.0")
+
+    base = MINIMAL + '\n[shards]\ncount = 2\neasyconfigs = ["/opt/ec"]\n[sources]\n'
+    pre, foo = launch(base)
+    assert "-p big -c 64" in pre, pre
+    assert pre == foo
+    pre, _foo = launch(base.replace("[phase_defaults]", '[phase_defaults]\ncpu = "-p c"'))
+    assert pre.endswith("-p c"), pre
+
+
+def test_cache_finalize_runs_the_argv_through_the_exec_step(tmp_path):
+    body = (
+        f"{MINIMAL}\n[caches]\n"
+        'finalize = ["${EBROOTPYTHON}/bin/python3", "-I", "f.py"]\n'
+        'bindings = "/opt/b.json"\n'
+        f'bindings_sha256 = "{_SHA_B}"\n'
+        'init_module = "2026"\n'
+        'modules = ["Py/3", "X/1"]\n'
+        "[[caches.targets]]\n"
+        'target = "cpu"\n'
+        'config = "/opt/c"\n'
+        f'config_sha256 = "{_SHA_A}"\n'
+        'keep_env = ["PREFIX", "OTHER"]\n'
+    )
+    site, listing = materialize(tmp_path, body, "Foo-1.0.eb\n")
+    plan = plan_ok(site, listing, "cpu")
+    command = phase(plan, "caches")["commands"][0]
+    argv = argv_of(command)
+    index = argv.index("cache-finalize")
+    assert argv[index - 1] == "exec"
+    assert argv[index + 1 :] == ["--", "${EBROOTPYTHON}/bin/python3", "-I", "f.py"]
+    env = command["env"]
+    assert env["EB_PIPELINE_CACHE_CONFIG_SHA256"] == _SHA_A
+    assert env["EB_PIPELINE_CACHE_BINDINGS_SHA256"] == _SHA_B
+    assert env["EB_PIPELINE_CACHE_MODULES"] == "Py/3 X/1"
+    assert env["EB_PIPELINE_CACHE_KEEP_ENV"] == "PREFIX OTHER"
+    assert env["EB_PIPELINE_CACHE_INIT_MODULE"] == "2026"
+
+
+def test_cache_finalize_needs_its_pins_and_an_explicit_program(tmp_path):
+    good = (
+        f"{MINIMAL}\n[caches]\n"
+        'finalize = ["/usr/bin/python3"]\n'
+        'bindings = "/opt/b"\n'
+        f'bindings_sha256 = "{_SHA_B}"\n'
+        'init_module = "m"\n'
+        "[[caches.targets]]\n"
+        'target = "cpu"\n'
+        'config = "/opt/c"\n'
+        f'config_sha256 = "{_SHA_A}"\n'
+    )
+    assert _checked(tmp_path, good).returncode == 0
+    cases = (
+        (good.replace(f'config_sha256 = "{_SHA_A}"\n', ""), "config_sha256 is required"),
+        (good.replace(_SHA_A, "AB"), "config_sha256 is not 64"),
+        (good.replace(f'bindings_sha256 = "{_SHA_B}"\n', ""), "bindings_sha256: required"),
+        (good.replace("/usr/bin/python3", "python3"), "not an absolute path"),
+        (good.replace('init_module = "m"\n', ""), "no init_module"),
+        (good.replace("[caches]\n", '[caches]\ncommand = "/opt/w"\n'), "not both"),
+        (
+            good.replace(
+                f'config_sha256 = "{_SHA_A}"\n',
+                f'config_sha256 = "{_SHA_A}"\nkeep_env = ["A-B"]\n',
+            ),
+            "not a variable name",
+        ),
+    )
+    for body, want in cases:
+        result = _checked(tmp_path, body)
+        assert result.returncode == 2, want
+        assert want in result.stderr, f"{want}: {result.stderr}"
+
+
+def test_plan_gives_each_staged_line_its_own_run_id(tmp_path):
+    modules = tmp_path / "all" / "Foo"
+    modules.mkdir(parents=True)
+    (modules / "1.0.lua").write_text("")
+    site, listing = materialize(
+        tmp_path,
+        with_target(f'modules_root = "{tmp_path}"') + "\n[rebuild]\nstaged = true\n",
+        "Foo-1.0.eb --rebuild\nFoo-1.0.eb -f\n",
+    )
+    plan = plan_ok(site, listing, "other")
+    ids = []
+    for command in phase(plan, "build")["commands"]:
+        argv = argv_of(command)
+        ids.append(argv[argv.index("--run-id") + 1])
+    assert ids == [_ebp_plan_id("Foo-1.0"), _ebp_plan_id("Foo-1.0.2")]
+    assert all(len(item) == 20 for item in ids)
+
+
+def test_with_gids_eb_pipeline_prepares_a_staged_line_itself(tmp_path):
+    for module in ("VASP6/6.5.1-foss-2025a", "Foo/1.0"):
+        path = tmp_path / "all" / f"{module}.lua"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("")
+    licences = (
+        "[licences]\n[licences.groups]\nVASP6 = \"vasp6\"\n[licences.gids]\nvasp6 = 4242\n"
+    )
+    target = with_target(f'modules_root = "{tmp_path}"')
+    site, listing = materialize(
+        tmp_path,
+        f"{target}\n[rebuild]\nstaged = true\n{licences}",
+        "VASP6-6.5.1-foss-2025a.eb --rebuild\nFoo-1.0.eb --rebuild\n",
+    )
+    plan = plan_ok(site, listing, "other")
+    builds = [
+        argv_of(command)
+        for command in phase(plan, "build")["commands"]
+        if "--prepare" in argv_of(command)
+    ]
+    assert len(builds) == 2, builds
+
+    def prepare_of(index: int) -> list[str]:
+        argv = builds[index]
+        at = argv.index("--prepare")
+        end = at + argv[at:].index("--")
+        return argv[at + 1 : end]
+
+    licensed = prepare_of(0)
+    assert licensed[0].endswith("eb-pipeline"), licensed
+    assert licensed[1:] == [
+        "--prepare-arg=exec",
+        "--prepare-arg=staged-prepare",
+        "--prepare-arg=--gid=4242",
+    ]
+    assert prepare_of(1)[1:] == ["--prepare-arg=exec", "--prepare-arg=staged-prepare"]
+    site.write_text(
+        f'{target}\n[rebuild]\nstaged = true\nprepare = "/site/prepare"\n{licences}'
+    )
+    own = plan_ok(site, listing, "other")
+    argv = argv_of(phase(own, "build")["commands"][0])
+    at = argv.index("--prepare")
+    assert argv[at + 1] == "/site/prepare"
+    assert not any(word.startswith("--prepare-arg") for word in argv)
+
+
+def test_the_removed_module_shell_keys_are_refused(tmp_path):
+    def body(key: str) -> str:
+        return MINIMAL.replace("init = []", f'init = []\n{key} = "bash"')
+
+    shell = _checked(tmp_path, body("shell"))
+    assert shell.returncode == 2, shell.stderr
+    assert (
+        "modules.shell: removed in 0.11.0; eb-pipeline runs no shell around a step, "
+        "and loads modules through Lmod's JSON interface: drop the key, and set "
+        "modules.lmod_cmd if a job has no LMOD_CMD"
+    ) in shell.stderr
+    init = _checked(tmp_path, body("shell_init"))
+    assert init.returncode == 2, init.stderr
+    assert any(
+        line.startswith("ERROR [check] t: modules.shell_init: removed in 0.11.0")
+        for line in init.stderr.splitlines()
+    ), init.stderr
+    assert (
+        "modules.shell_init: removed in 0.11.0; nothing sources a file before a step: "
+        "set modules.lmod_cmd if a job has no LMOD_CMD, and build_wrappers for a command "
+        "that wraps one line's build"
+    ) in init.stderr
+    assert _checked(tmp_path, body("lmod_cmd")).returncode == 0
+
+
+def test_a_forced_line_gets_f_in_a_copy_the_shard_phase_reads(tmp_path):
+    site, listing = materialize(tmp_path, MINIMAL, "Foo-1.0.eb\nBar-1.0.eb --rebuild\n")
+    forced = plan_run(
+        site, listing, "other", "--build-type", "bt", "--force", "Bar-1.0.eb"
+    )
+    assert forced.returncode == 0, forced.stderr
+    assert "forced: Bar-1.0.eb --rebuild -f" in forced.stderr
+    assert "Bar-1.0.eb" in forced.stdout
+    bad = plan_run(site, listing, "other", "--build-type", "bt", "--force", "Bar;rm.eb")
+    assert bad.returncode == 78
+
+
+def test_environment_names_variables_once_and_in_one_list(tmp_path):
+    ok = _checked(
+        tmp_path,
+        MINIMAL + '\n[environment]\nrefuse = ["LD_PRELOAD"]\ndrop = ["PYTHONPATH"]\n',
+    )
+    assert ok.returncode == 0, ok.stderr
+    bad_name = _checked(tmp_path, MINIMAL + '\n[environment]\nrefuse = ["LD-PRELOAD"]\n')
+    assert "environment.refuse: `LD-PRELOAD` is not a variable name" in bad_name.stderr
+    both = _checked(tmp_path, MINIMAL + '\n[environment]\nrefuse = ["A"]\ndrop = ["A"]\n')
+    assert "environment.drop: `A` is in environment.refuse too" in both.stderr
+
+
+def test_a_slurm_launch_names_its_program_by_path(tmp_path):
+    missing = _checked(tmp_path, MINIMAL.replace('launch = "/opt/slurm/bin/srun"\n', ""))
+    assert 'scheduler.launch: required with kind = "slurm"' in missing.stderr
+    relative = _checked(
+        tmp_path,
+        MINIMAL.replace(
+            'launch = "/opt/slurm/bin/srun"\n', 'launch = "srun --overlap"\n'
+        ),
+    )
+    assert (
+        "scheduler.launch: `srun` is not an absolute path; no program is looked up on PATH"
+        in relative.stderr
+    )
+    absolute = _checked(
+        tmp_path,
+        MINIMAL.replace(
+            'launch = "/opt/slurm/bin/srun"\n', 'launch = "/usr/bin/srun --overlap"\n'
+        ),
+    )
+    assert absolute.returncode == 0, absolute.stderr
+    local = MINIMAL.replace('kind = "slurm"', 'kind = "local"').replace(
+        'launch = "/opt/slurm/bin/srun"\n', ""
+    )
+    result = _checked(tmp_path, local)
+    assert result.returncode == 0, result.stderr
+    assert "scheduler.launch" not in result.stderr
+
+
+def test_easyconfigs_url_needs_a_repository(tmp_path):
+    def errs(extra: str):
+        return _checked(tmp_path, f"{MINIMAL}\n[shards]\nenabled = false\n{extra}")
+
+    url = errs('easyconfigs_url = "https://m/ec.git"\n')
+    assert "shards.easyconfigs_url: needs easyconfigs_repo" in url.stderr
+    git = errs(
+        'easyconfigs_url = "https://m/ec.git"\n'
+        'easyconfigs_repo = "/c/ec.git"\n'
+        "planning_robot_paths = true\n"
+    )
+    assert "shards.easyconfigs_url: needs shards.git, the absolute path of git" in git.stderr
+    bare = errs(
+        'easyconfigs_url = "https://m/ec.git"\n'
+        'easyconfigs_repo = "/c/ec.git"\n'
+        "planning_robot_paths = true\n"
+        'git = "git"\n'
+    )
+    assert "shards.git: not an absolute path; no program is looked up on PATH" in bare.stderr
+    fallback = errs('easyconfigs_fallback_urls = ["https://u/ec.git"]\n')
+    assert (
+        "shards.easyconfigs_fallback_urls: has no effect without easyconfigs_url"
+        in fallback.stderr
+    )
+
+
+def test_an_abi_probe_is_a_program_not_a_shell_line(tmp_path):
+    def body(probe: str) -> str:
+        return (
+            f"{MINIMAL}\n[watch.abi_drift]\nenabled = true\n"
+            f"[watch.abi_drift.probe]\nglibc = {probe}\n"
+            '[watch.abi_drift.providers]\nglibc = ["glibc-2.39.eb"]\n'
+        )
+
+    assert _checked(tmp_path, body('["ldd", "--version"]')).returncode == 0
+    text = _checked(tmp_path, body('"ldd --version | head -1"'))
+    assert (
+        "watch.abi_drift.probe.glibc: a string, a shell command line, was removed in 0.11.0"
+        in text.stderr
+    )
+    empty = _checked(tmp_path, body("[]"))
+    assert "watch.abi_drift.probe.glibc: command must not be empty" in empty.stderr
+
+
+def test_a_build_wrapper_runs_one_line_and_not_the_others(tmp_path):
+    site, listing = materialize(
+        tmp_path,
+        MINIMAL + '\n[build_wrappers]\n"Foo-1.0.eb" = ["bash", "wrap.sh"]\n',
+        "Foo-1.0.eb\nBar-1.0.eb\n",
+    )
+    assert cli(["check", "--site", site]).returncode == 0
+    plan = plan_ok(site, listing, "other")
+    commands = phase(plan, "build")["commands"]
+    foo = argv_of(commands[0])
+    at = foo.index("bash")
+    assert foo[at : at + 4] == ["bash", "wrap.sh", "eb", "Foo-1.0.eb"], foo
+    assert "wrap.sh" not in argv_of(commands[1])
+    bad = _checked(tmp_path, MINIMAL + '\n[build_wrappers]\n"sub/Foo.eb" = []\n')
+    assert "is not an easyconfig file name" in bad.stderr
+    assert "names no command" in bad.stderr
+
+
+def test_a_force_left_in_the_list_is_refused_but_run_force_is_not(tmp_path):
+    site, listing = materialize(
+        tmp_path,
+        MINIMAL
+        + '\n[list]\nallowed_options = ["--rebuild", "-f"]\nrefuse_written = ["-f"]\n',
+        "Foo-1.0.eb -f\n",
+    )
+    written = plan_run(site, listing, "other")
+    assert written.returncode == 78, written.stderr
+    assert "build list line `Foo-1.0.eb -f`: `-f` is written in the list" in written.stderr
+    listing.write_text("Foo-1.0.eb\n")
+    forced = plan_run(site, listing, "other", "--force", "Foo-1.0.eb")
+    assert forced.returncode == 0, forced.stderr
+
+
+def test_a_build_wrapper_on_a_staged_rebuild_is_refused(tmp_path):
+    site, listing = materialize(
+        tmp_path,
+        MINIMAL
+        + "\n[rebuild]\nstaged = true\n"
+        + '[build_wrappers]\n"Foo-1.0.eb" = ["bash", "wrap.sh"]\n',
+        "Foo-1.0.eb --rebuild\n",
+    )
+    result = plan_run(site, listing, "other")
+    assert result.returncode != 0, result.stderr
+    assert "build_wrappers names a wrapper for a line that is a staged rebuild" in result.stderr
+
+
+def test_eessi_site_install_refuses_split_install_vars(tmp_path):
+    site = (
+        f"{MINIMAL}\n[modules.eessi]\nsite_install = true\n[rebuild]\nstaged = true\n"
+    )
+    ok = _checked(tmp_path, site)
+    assert ok.returncode == 0, ok.stderr
+    assert "software_root" not in ok.stderr
+    assert "export_install_vars" not in ok.stderr
+    split = site.replace(
+        'install_root = "/opt/eb"',
+        'install_root = "/opt/eb"\nexport_install_vars = "split"',
+    )
+    refused = _checked(tmp_path, split)
+    assert refused.returncode == 2, refused.stderr
+    assert "use `single`" in refused.stderr
+    assert "filesystems.export_install_vars: `split`" in refused.stderr
+    off = _checked(tmp_path, split.replace("site_install = true", "site_install = false"))
+    assert off.returncode == 0, off.stderr
+
+
+def test_plan_leaves_a_rebuild_line_to_the_build_node(tmp_path):
+    site, listing = materialize(
+        tmp_path,
+        MINIMAL + "\n[rebuild]\nstaged = true\n",
+        "Foo-1.0.eb --rebuild\nBar-1.0.eb\n",
+    )
+    plan = plan_ok(site, listing, "other")
+    commands = phase(plan, "build")["commands"]
+    argv = argv_of(commands[0])
+    at = next(i for i in range(len(argv) - 1) if argv[i : i + 2] == ["exec", "rebuild"])
+    assert argv[at + 2] == "--module"
+    assert argv[at + 3] == "/opt/eb/modules/all/Foo/1.0"
+    assert argv[at + 4] == "--mode-file"
+    assert argv[at + 5].endswith("/Foo-1.0.rebuild-mode"), argv
+    assert argv.count("eb") == 1
+    assert commands[0]["note"].startswith(
+        "a staged rebuild when the build node has the module file"
+    )
+    assert "note" not in commands[1]
+
+
+def test_with_gids_eb_pipeline_plans_its_own_licence_step(tmp_path):
+    site, listing = materialize(
+        tmp_path,
+        MINIMAL
+        + "\n[licences]\n"
+        'exempt = ["ANSYS"]\n'
+        "[licences.groups]\nVASP6 = \"vasp6\"\n"
+        "[licences.gids]\nvasp6 = 4242\n"
+        "[licences.below_version]\nVASP6 = \"6.6.0\"\n"
+        "[licences.required]\n"
+        'software = ["VASP6", "ANSYS"]\n',
+        "VASP6-6.5.1-foss-2025a.eb --installpath-software=/x\nFoo-1.0-foss-2025a.eb\n",
+    )
+    plan = plan_ok(site, listing, "other")
+    commands = phase(plan, "build")["commands"]
+    assert commands[1]["name"] == "licence-apply:VASP6-6.5.1-foss-2025a"
+    argv = argv_of(commands[1])
+    at = argv.index("licence-apply")
+    assert argv[at - 1] == "exec"
+    for want in (
+        "--easyconfig=VASP6-6.5.1-foss-2025a.eb",
+        "--robot-paths-from-eb",
+        "--status=<line-status>",
+        "--line-option=--installpath-software=/x",
+        "--stem=VASP6-6.5.1-foss-2025a",
+        "--licensed=ANSYS",
+        "--licensed=VASP6",
+        "--group=VASP6=vasp6:4242",
+        "--below=VASP6=6.6.0",
+    ):
+        assert want in argv, f"{want} not in {argv}"
+    assert len(commands) == 3
+    missing = _checked(
+        tmp_path,
+        MINIMAL + '\n[licences]\n[licences.groups]\nVASP6 = "vasp6"\n[licences.gids]\nother = 1\n',
+    )
+    assert "licences.gids: no id for group `vasp6` of `VASP6`" in missing.stderr
+    both = _checked(
+        tmp_path,
+        MINIMAL
+        + '\n[licences]\napply = "/x"\n[licences.groups]\nVASP6 = "vasp6"\n'
+        + "[licences.gids]\nvasp6 = 1\n",
+    )
+    assert "licences.gids: set gids or apply, not both" in both.stderr
+
+
+def test_admission_runs_no_shell_command_line(tmp_path):
+    text = template_path("eessi-site").read_text(encoding="utf-8")
+    cases = (
+        (
+            'quota_gpfs = "scratch1"\n',
+            'quota_cmd = "/opt/q"\n',
+            "admission.quota_cmd: removed in 0.11.0",
+        ),
+        (
+            'live_jobs_user = "build-user"\n',
+            'live_jobs_user = "build-user"\nlive_jobs_cmd = "squeue"\n',
+            "admission.live_jobs_cmd: removed in 0.11.0",
+        ),
+        (
+            'quota_gpfs = "scratch1"\n',
+            'quota_gpfs = "scratch1"\nquota_json = "/q.json"\n',
+            "two quota sources",
+        ),
+        ('quota_user = "build-user"\n', "", "admission.quota_user"),
+        (
+            'live_jobs_user = "build-user"\n',
+            'live_jobs_skip = ["probe_"]\n',
+            "only read with live_jobs_user",
+        ),
+        (
+            'mmlsquota = "/opt/storage-scale/bin/mmlsquota"\n',
+            "",
+            "admission.mmlsquota",
+        ),
+        (
+            'mmlsquota = "/opt/storage-scale/bin/mmlsquota"\n',
+            'mmlsquota = "mmlsquota"\n',
+            "no program is looked up on PATH",
+        ),
+        ('squeue = "/opt/slurm/bin/squeue"\n', "", "needs scheduler.squeue"),
+    )
+    path = tmp_path / "site.toml"
+    for source, dest, want in cases:
+        body = text.replace(source, dest, 1)
+        assert body != text, source
+        path.write_text(body)
+        result = cli(["check", "--site", path])
+        assert result.returncode == 2, f"{want}: {result.stderr}"
+        assert want in result.stderr, f"{want}: {result.stderr}"
+
+
+def test_admit_reads_the_gpfs_quota_and_the_live_jobs_as_programs(tmp_path):
+    text = template_path("eessi-site").read_text(encoding="utf-8").replace(
+        'live_jobs_user = "build-user"\n',
+        'live_jobs_user = "build-user"\nlive_jobs_skip = ["probe_", "check-"]\n',
+        1,
+    )
+    site = tmp_path / "site.toml"
+    site.write_text(text)
+    explained = cli(["explain", "--site", site])
+    assert explained.returncode == 0, explained.stderr
+    listing = tmp_path / "l.txt"
+    listing.write_text("Foo-1.0.eb\n")
+    target = cli(["targets", "--site", site]).stdout.splitlines()[0]
+    planned = plan_run(site, listing, target)
+    assert planned.returncode == 0, planned.stderr
+    out = planned.stdout + planned.stderr
+    for want in (
+        "--quota-gpfs",
+        "scratch1",
+        "--quota-user",
+        "--live-jobs-user",
+        "--live-jobs-skip",
+        "probe_",
+        "check-",
+        "--squeue",
+        "/opt/slurm/bin/squeue",
+        "--mmlsquota",
+        "/opt/storage-scale/bin/mmlsquota",
+    ):
+        assert want in out, want
+    assert "--quota-cmd" not in out
+    assert "--live-jobs-cmd" not in out
+
+
+def test_module_env_reaches_the_cache_step_as_json(tmp_path):
+    body = (
+        f"{MINIMAL}\n[caches]\n"
+        'finalize = ["/usr/bin/python3"]\n'
+        'init_module = "m"\n'
+        "[[caches.targets]]\n"
+        'target = "cpu"\n'
+        'config = "/opt/c"\n'
+        f'config_sha256 = "{_SHA_A}"\n'
+        f"{_MODULE_ENV}"
+    )
+    site, listing = materialize(tmp_path, body, "Foo-1.0.eb\n")
+    plan = plan_ok(site, listing, "cpu")
+    raw = phase(plan, "caches")["commands"][0]["env"]["EB_PIPELINE_CACHE_MODULE_ENV"]
+    table = json.loads(raw)
+    assert table[0]["module"] == "OpenMPI/*"
+    assert table[0]["set"]["SLURM_MPI_TYPE"] == "pmix"
+    assert table[0]["provider"] is None
+    site.write_text(body.replace(_MODULE_ENV, ""))
+    bare = plan_ok(site, listing, "cpu")
+    assert "EB_PIPELINE_CACHE_MODULE_ENV" not in phase(bare, "caches")["commands"][0]["env"]
+
+
+def test_module_env_entries_are_checked(tmp_path):
+    good = f"{MINIMAL}{_MODULE_ENV}"
+    assert _checked(tmp_path, good).returncode == 0
+    cases = (
+        ('module = "OpenMPI/*"', 'module = "OpenMPI"', "is not a `Name/version` glob"),
+        ('module = "OpenMPI/*"', 'module = "Open MPI/*"', "is not a `Name/version` glob"),
+        (
+            'reason = "HPCV-3479: Slurm defaults to pmi2"',
+            'reason = " "',
+            "give one line",
+        ),
+        ('SLURM_MPI_TYPE = "pmix"', 'SLURM_MPI_TYPE = "pm\\"ix"', "has a quote"),
+        ('SLURM_MPI_TYPE = "pmix"', 'SLURM_MPI_TYPE = "pm\\\\ix"', "a backslash"),
+        ('SLURM_MPI_TYPE = "pmix"', 'SLURM_MPI_TYPE = "pm\\nix"', "control character"),
+        ('SLURM_MPI_TYPE = "pmix"', '9BAD = "pmix"', "is not an environment variable name"),
+        ('SLURM_MPI_TYPE = "pmix"\n', "", "names no variable"),
+    )
+    for source, dest, want in cases:
+        bad = good.replace(source, dest)
+        assert bad != good, want
+        result = _checked(tmp_path, bad)
+        assert want in result.stderr, f"{want}: {result.stderr}"
+    provider = _checked(
+        tmp_path,
+        good.replace('module = "OpenMPI/*"', 'module = "OpenMPI/*"\nprovider = "no key"'),
+    )
+    assert "is not a provider key" in provider.stderr
+
+
+def test_read_units_rejects_malformed_prelude_waves(tmp_path):
+    shards = tmp_path / "sp"
+    shards.mkdir()
+    (shards / "cpu-prerequisites.list").write_text(
+        "Alpha-1.0.eb\nBeta-1.0.eb\nGamma-1.0.eb\nDelta-1.0.eb\n"
+    )
+    listing = tmp_path / "l.txt"
+    listing.write_text("App-1.0.eb\n")
+    site, _listing = materialize(
+        tmp_path, MINIMAL + '\n[shards]\ncount = 2\neasyconfigs = ["/opt/ec"]\n', "App-1.0.eb\n"
+    )
+    (shards / "plan.json").write_text(
+        '{"cpu_prerequisites":{"file":"cpu-prerequisites.list",'
+        '"waves":[{"index":0,"line_indices":[0,0]}]},"shards":[]}'
+    )
+    duplicate = plan_run(site, listing, "other", "--shard-plan", shards)
+    assert duplicate.returncode != 0, duplicate.stderr
+    assert "duplicate line index" in duplicate.stderr
+    (shards / "plan.json").write_text(
+        '{"cpu_prerequisites":{"file":"cpu-prerequisites.list",'
+        '"waves":[{"index":0,"line_indices":[0,1]}]},"shards":[]}'
+    )
+    short = plan_run(site, listing, "other", "--shard-plan", shards)
+    assert "covers 2 of 4" in short.stderr
+
+
+def test_plan_groups_prelude_waves_by_prelude_batching(tmp_path):
+    shards = tmp_path / "sp"
+    shards.mkdir()
+    (shards / "cpu-prerequisites.list").write_text(
+        "Alpha-1.0.eb\nBeta-1.0.eb\nGamma-1.0.eb\nDelta-1.0.eb\n"
+    )
+    (shards / "shard-01.list").write_text("App1-1.0.eb\nApp2-1.0.eb\n")
+    (shards / "plan.json").write_text(
+        '{"cpu_prerequisites":{"file":"cpu-prerequisites.list","waves":['
+        '{"index":0,"line_indices":[0,1,2],"modules":["Alpha/1.0","Beta/1.0","Gamma/1.0"]},'
+        '{"index":1,"line_indices":[3],"modules":["Delta/1.0"]}]},'
+        '"shards":[{"name":"shard-01","file":"shard-01.list"}]}'
+    )
+    listing = tmp_path / "l.txt"
+    listing.write_text("App1-1.0.eb\nApp2-1.0.eb\n")
+    site = tmp_path / "site.toml"
+
+    def names(extra: str) -> list[str]:
+        body = with_target("") + '\n[shards]\ncount = 2\neasyconfigs = ["/opt/ec"]\n[sources]\n'
+        if extra:
+            body = body.replace("[shards]", f"[shards]\n{extra}")
+        site.write_text(body)
+        plan = plan_ok(site, listing, "other", "--shard-plan", shards)
+        return [command["name"] for command in phase(plan, "build")["commands"]]
+
+    assert names("") == [
+        "build-batch:cpu-prerequisites:0",
+        "build:Delta-1.0",
+        "build:App1-1.0",
+        "build:App2-1.0",
+    ]
+    site.write_text(
+        with_target("")
+        + '\n[shards]\ncount = 2\neasyconfigs = ["/opt/ec"]\n'
+        + 'prelude_batching = "unit"\nprelude_concurrency = 2\n[sources]\n'
+    )
+    unit = plan_ok(site, listing, "other", "--shard-plan", shards)
+    unit_commands = phase(unit, "build")["commands"]
+    assert [command["name"] for command in unit_commands] == [
+        "build-batch:cpu-prerequisites:0",
+        "build:App1-1.0",
+        "build:App2-1.0",
+    ]
+    batch = argv_of(unit_commands[0])
+    assert "run-batch" in batch and "--spec" in batch
+    assert "2 wave(s) (concurrency 2)" in unit_commands[0]["note"]
+    assert names('prelude_batching = "waves"\nprelude_max_batch = 2') == [
+        "build-batch:cpu-prerequisites:0",
+        "build:Gamma-1.0",
+        "build:Delta-1.0",
+        "build:App1-1.0",
+        "build:App2-1.0",
+    ]
+    assert names('prelude_batching = "line"') == [
+        "build:Alpha-1.0",
+        "build:Beta-1.0",
+        "build:Gamma-1.0",
+        "build:Delta-1.0",
+        "build:App1-1.0",
+        "build:App2-1.0",
+    ]
+    routed = _ROUTE.replace("[targets.route.env]", 'phases = ["build"]\n[targets.route.env]')
+    site.write_text(
+        with_target(routed) + '\n[shards]\ncount = 2\neasyconfigs = ["/opt/ec"]\n[sources]\n'
+    )
+    routed_plan = plan_ok(site, listing, "other", "--shard-plan", shards)
+    routed_argv = argv_of(phase(routed_plan, "build")["commands"][0])
+    at = routed_argv.index("run-batch")
+    assert "/opt/r/route" in routed_argv[:at], routed_argv
 
 
 # --- template lint ---

@@ -16,6 +16,7 @@ _eb-pipeline() {
         'watch:Rebuild recorded installs an EESSI change reaches'
         'audit:Run eb-stack vulnerability checks and collect rebuild lists'
         'closure:Publish or verify signed relocatable software closures'
+        'install:Install the release binaries the site file pins, or verify them'
         'completions:Generate shell completion scripts'
         'man:Generate a section 1 man page'
         'help:Print help'

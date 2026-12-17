@@ -67,6 +67,11 @@ const Node = union(enum) {
 /// Load a site file from disk and apply `EB_PIPELINE__*` overrides from `env_map`.
 /// All strings/slices inside the returned `Site` are allocated from `arena`.
 pub fn load(arena: Allocator, path: []const u8, env_map: zc.env.Env) Allocator.Error!ParseResult {
+    return loadFor(arena, path, env_map, null);
+}
+
+/// [`load`] for one build type: `[build_types.NAME]` of the file applies first.
+pub fn loadFor(arena: Allocator, path: []const u8, env_map: zc.env.Env, build_type: ?[]const u8) Allocator.Error!ParseResult {
     const text = eb.readTextFile(arena, path, 16 * 1024 * 1024) catch |err| {
         const shown = try eb.displayLossy(arena, path);
         const detail = switch (err) {
@@ -91,14 +96,24 @@ pub fn load(arena: Allocator, path: []const u8, env_map: zc.env.Env) Allocator.E
         }
         try vars.append(arena, .{ .name = name, .value = val });
     }
-    return parseWithOverrides(arena, text, vars.items);
+    return parseFor(arena, text, vars.items, build_type);
 }
 
 pub fn parse(arena: Allocator, text: []const u8) Allocator.Error!ParseResult {
-    return parseWithOverrides(arena, text, &.{});
+    return parseFor(arena, text, &.{}, null);
 }
 
 pub fn parseWithOverrides(arena: Allocator, text: []const u8, vars: []const EnvPair) Allocator.Error!ParseResult {
+    return parseFor(arena, text, vars, null);
+}
+
+/// [`parseWithOverrides`] for one build type. With `build_type` NAME and a
+/// `[build_types.NAME]` table, its `install_root` and `set` apply before the
+/// variables. A changed `filesystems.configs_repo` is resolved to its physical
+/// path and every value that names the old tree is rewritten. No value of the
+/// result may hold a `refuse_text` entry. A build type the file has no table
+/// for changes nothing.
+pub fn parseFor(arena: Allocator, text: []const u8, vars: []const EnvPair, build_type: ?[]const u8) Allocator.Error!ParseResult {
     var diag: zc.toml.Diagnostic = .{};
     const root_toml = zc.toml.parse(arena, text, &diag) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -106,6 +121,14 @@ pub fn parseWithOverrides(arena: Allocator, text: []const u8, vars: []const EnvP
     };
 
     var table = try Node.tableFromToml(arena, root_toml);
+    const old_repo = configsRepo(&table);
+    var refuse_text: []const []const u8 = &.{};
+    if (build_type) |name| {
+        switch (try applyBuildType(arena, &table, name)) {
+            .ok => |rt| refuse_text = rt,
+            .err => |m| return .{ .err = m },
+        }
+    }
     const has_overrides = vars.len > 0;
 
     if (has_overrides) {
@@ -134,12 +157,36 @@ pub fn parseWithOverrides(arena: Allocator, text: []const u8, vars: []const EnvP
         }
     }
 
+    if (old_repo) |old| {
+        if (configsRepo(&table)) |new| {
+            if (!std.mem.eql(u8, old, new)) {
+                const physical = eb.realpathAlloc(arena, new) catch |err| {
+                    const detail = try eb.formatOsError(arena, err);
+                    return .{ .err = try std.fmt.allocPrint(arena, "filesystems.configs_repo: cannot resolve {s}: {s}", .{ new, detail }) };
+                };
+                if (table.getPtr("filesystems")) |fsn| {
+                    switch (fsn.*) {
+                        .table => |*ft| try ft.put(arena, "configs_repo", .{ .string = physical }),
+                        else => {},
+                    }
+                }
+                try rebase(arena, &table, old, physical);
+            }
+        }
+    }
+    for (refuse_text) |t| {
+        if (t.len == 0) continue;
+        if (try findText(arena, &table, t)) |key| {
+            return .{ .err = try std.fmt.allocPrint(arena, "build_types.{s}.refuse_text: `{s}` still holds `{s}`", .{ build_type.?, key, t }) };
+        }
+    }
+
     var err_msg: ?[]u8 = null;
     const site_val = decodeSite(arena, &table, &err_msg) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Decode => {
-            const prefix = if (has_overrides)
-                "invalid site file after environment overrides"
+            const prefix = if (has_overrides or build_type != null)
+                "invalid site file after its overrides"
             else
                 "invalid site file";
             return .{ .err = try std.fmt.allocPrint(arena, "{s}: {s}", .{ prefix, err_msg orelse "decode error" }) };
@@ -262,9 +309,15 @@ fn applyOverride(arena: Allocator, table: *std.StringArrayHashMapUnmanaged(Node)
         .ok => |p| p,
         .err => |m| return m,
     };
+    const full = try joinDot(arena, path);
+    eb.logPrint("INFO [site] -: {s} set from {s}", .{ full, name });
+    return setAt(arena, table, path, name, try overrideValue(arena, raw));
+}
+
+/// Set the value at `path`, creating missing tables. `name` labels an error.
+fn setAt(arena: Allocator, table: *std.StringArrayHashMapUnmanaged(Node), path: []const []const u8, name: []const u8, value: Node) Allocator.Error!?[]u8 {
     const parents = path[0 .. path.len - 1];
     const last = path[path.len - 1];
-
     var here = table;
     for (parents, 0..) |part, i| {
         const gop = try here.getOrPut(arena, part);
@@ -279,7 +332,6 @@ fn applyOverride(arena: Allocator, table: *std.StringArrayHashMapUnmanaged(Node)
             },
         }
     }
-
     if (here.get(last)) |existing| {
         switch (existing) {
             .array => |a| {
@@ -297,11 +349,228 @@ fn applyOverride(arena: Allocator, table: *std.StringArrayHashMapUnmanaged(Node)
             else => {},
         }
     }
-
-    const full = try joinDot(arena, path);
-    eb.logPrint("INFO [site] -: {s} set from {s}", .{ full, name });
-    try here.put(arena, last, try overrideValue(arena, raw));
+    try here.put(arena, last, value);
     return null;
+}
+
+fn cloneNode(arena: Allocator, n: Node) Allocator.Error!Node {
+    return switch (n) {
+        .array => |a| blk: {
+            var out: std.ArrayList(Node) = .empty;
+            for (a.items) |item| try out.append(arena, try cloneNode(arena, item));
+            break :blk .{ .array = out };
+        },
+        .table => |t| blk: {
+            var out: std.StringArrayHashMapUnmanaged(Node) = .empty;
+            var it = t.iterator();
+            while (it.next()) |e| try out.put(arena, e.key_ptr.*, try cloneNode(arena, e.value_ptr.*));
+            break :blk .{ .table = out };
+        },
+        else => n,
+    };
+}
+
+fn configsRepo(table: *const std.StringArrayHashMapUnmanaged(Node)) ?[]const u8 {
+    const fs = table.get("filesystems") orelse return null;
+    const t = switch (fs) {
+        .table => |tbl| tbl,
+        else => return null,
+    };
+    const v = t.get("configs_repo") orelse return null;
+    return switch (v) {
+        .string => |s| s,
+        else => null,
+    };
+}
+
+const BuildTypeApply = union(enum) { ok: []const []const u8, err: []u8 };
+
+fn applyBuildType(arena: Allocator, table: *std.StringArrayHashMapUnmanaged(Node), name: []const u8) Allocator.Error!BuildTypeApply {
+    const bt_node = table.getPtr("build_types") orelse return .{ .ok = &.{} };
+    const bt_tbl = switch (bt_node.*) {
+        .table => |*t| t,
+        else => return .{ .ok = &.{} },
+    };
+    const one = bt_tbl.getPtr(name) orelse return .{ .ok = &.{} };
+    const one_tbl = switch (one.*) {
+        .table => |*t| t,
+        else => return .{ .err = try std.fmt.allocPrint(arena, "build_types.{s}: expected table", .{name}) },
+    };
+    var err_msg: ?[]u8 = null;
+    const bt = decodeSiteBuildType(arena, one_tbl, name, &err_msg) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Decode => return .{ .err = err_msg orelse try std.fmt.allocPrint(arena, "build_types.{s}: decode error", .{name}) },
+    };
+    if (bt.install_root) |root| {
+        const root_node: Node = .{ .string = root };
+        if (table.getPtr("filesystems")) |fsn| {
+            switch (fsn.*) {
+                .table => |*ft| try ft.put(arena, "install_root", root_node),
+                else => {},
+            }
+        }
+        if (table.getPtr("targets")) |tn| {
+            switch (tn.*) {
+                .array => |targets| {
+                    for (targets.items) |*item| {
+                        switch (item.*) {
+                            .table => |*t| {
+                                for ([_][]const u8{ "site_prefix", "software_root", "modules_root" }) |key| {
+                                    if (t.getPtr(key)) |slot| slot.* = root_node;
+                                }
+                                if (t.getPtr("fetch_profile")) |fp| {
+                                    switch (fp.*) {
+                                        .table => |*p| if (p.getPtr("software_prefix")) |slot| {
+                                            slot.* = root_node;
+                                        },
+                                        else => {},
+                                    }
+                                }
+                            },
+                            else => {},
+                        }
+                    }
+                },
+                else => {},
+            }
+        }
+    }
+    if (one_tbl.getPtr("set")) |setn| {
+        switch (setn.*) {
+            .table => |*st| {
+                var it = st.iterator();
+                while (it.next()) |e| {
+                    const key = e.key_ptr.*;
+                    var parts: std.ArrayList([]const u8) = .empty;
+                    var pit = std.mem.splitScalar(u8, key, '.');
+                    while (pit.next()) |p| try parts.append(arena, p);
+                    var bad = parts.items.len == 0 or std.mem.eql(u8, parts.items[0], "build_types") or std.mem.eql(u8, key, env_overrides_key);
+                    if (!bad) {
+                        for (parts.items) |p| if (p.len == 0) {
+                            bad = true;
+                            break;
+                        };
+                    }
+                    if (bad) {
+                        return .{ .err = try std.fmt.allocPrint(arena, "build_types.{s}: set: `{s}` is not a key a build type sets", .{ name, key }) };
+                    }
+                    eb.logPrint("INFO [site] -: {s} set by build type {s}", .{ key, name });
+                    const label = try std.fmt.allocPrint(arena, "build_types.{s}.set.\"{s}\"", .{ name, key });
+                    if (try setAt(arena, table, parts.items, label, try cloneNode(arena, e.value_ptr.*))) |msg| {
+                        return .{ .err = msg };
+                    }
+                }
+            },
+            else => {},
+        }
+    }
+    return .{ .ok = bt.refuse_text };
+}
+
+fn rebase(arena: Allocator, table: *std.StringArrayHashMapUnmanaged(Node), old: []const u8, new: []const u8) Allocator.Error!void {
+    var it = table.iterator();
+    while (it.next()) |e| {
+        if (std.mem.eql(u8, e.key_ptr.*, "build_types")) continue;
+        try rebaseNode(arena, e.value_ptr, old, new);
+    }
+}
+
+fn rebaseNode(arena: Allocator, n: *Node, old: []const u8, new: []const u8) Allocator.Error!void {
+    switch (n.*) {
+        .string => |s| {
+            if (try rebaseString(arena, s, old, new)) |moved| n.* = .{ .string = moved };
+        },
+        .array => |*a| {
+            for (a.items) |*item| try rebaseNode(arena, item, old, new);
+        },
+        .table => |*t| {
+            var it = t.iterator();
+            while (it.next()) |e| try rebaseNode(arena, e.value_ptr, old, new);
+        },
+        else => {},
+    }
+}
+
+fn rebaseString(arena: Allocator, s: []const u8, old: []const u8, new: []const u8) Allocator.Error!?[]u8 {
+    var any = false;
+    var it = std.mem.splitScalar(u8, s, ':');
+    while (it.next()) |p| {
+        if (try movedPart(arena, p, old, new) != null) {
+            any = true;
+            break;
+        }
+    }
+    if (!any) return null;
+    var out: std.ArrayList(u8) = .empty;
+    var first = true;
+    it = std.mem.splitScalar(u8, s, ':');
+    while (it.next()) |p| {
+        if (!first) try out.append(arena, ':');
+        first = false;
+        if (try movedPart(arena, p, old, new)) |m| {
+            try out.appendSlice(arena, m);
+        } else {
+            try out.appendSlice(arena, p);
+        }
+    }
+    return try out.toOwnedSlice(arena);
+}
+
+fn movedPart(arena: Allocator, part: []const u8, old: []const u8, new: []const u8) Allocator.Error!?[]u8 {
+    if (!std.mem.startsWith(u8, part, old)) return null;
+    const tail = part[old.len..];
+    if (tail.len != 0 and !std.mem.startsWith(u8, tail, "/")) return null;
+    return try std.fmt.allocPrint(arena, "{s}{s}", .{ new, tail });
+}
+
+fn findText(arena: Allocator, table: *const std.StringArrayHashMapUnmanaged(Node), text: []const u8) Allocator.Error!?[]u8 {
+    var keys: std.ArrayList([]const u8) = .empty;
+    var it = table.iterator();
+    while (it.next()) |e| {
+        if (std.mem.eql(u8, e.key_ptr.*, "build_types")) continue;
+        try keys.append(arena, e.key_ptr.*);
+    }
+    std.mem.sort([]const u8, keys.items, {}, struct {
+        fn lt(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.order(u8, a, b) == .lt;
+        }
+    }.lt);
+    for (keys.items) |k| {
+        if (try findTextNode(arena, k, table.getPtr(k).?, text)) |found| return found;
+    }
+    return null;
+}
+
+fn findTextNode(arena: Allocator, key: []const u8, n: *const Node, text: []const u8) Allocator.Error!?[]u8 {
+    switch (n.*) {
+        .string => |s| {
+            if (std.mem.indexOf(u8, s, text) != null) return try arena.dupe(u8, key);
+            return null;
+        },
+        .array => |a| {
+            for (a.items, 0..) |*item, i| {
+                const child = try std.fmt.allocPrint(arena, "{s}[{d}]", .{ key, i });
+                if (try findTextNode(arena, child, item, text)) |found| return found;
+            }
+            return null;
+        },
+        .table => |t| {
+            var keys: std.ArrayList([]const u8) = .empty;
+            var it = t.iterator();
+            while (it.next()) |e| try keys.append(arena, e.key_ptr.*);
+            std.mem.sort([]const u8, keys.items, {}, struct {
+                fn lt(_: void, a: []const u8, b: []const u8) bool {
+                    return std.mem.order(u8, a, b) == .lt;
+                }
+            }.lt);
+            for (keys.items) |k| {
+                const child = try std.fmt.allocPrint(arena, "{s}.{s}", .{ key, k });
+                if (try findTextNode(arena, child, t.getPtr(k).?, text)) |found| return found;
+            }
+            return null;
+        },
+        else => return null,
+    }
 }
 
 // ---------- Strict Schema Decoding ----------
@@ -408,6 +677,11 @@ fn optU32Default(arena: Allocator, tbl: *const std.StringArrayHashMapUnmanaged(N
     return (try optU32(arena, tbl, key, ctx, err_out)) orelse default_val;
 }
 
+fn reqU64(arena: Allocator, tbl: *const std.StringArrayHashMapUnmanaged(Node), key: []const u8, ctx: []const u8, err_out: *?[]u8) DecodeErr!u64 {
+    const v = tbl.get(key) orelse return fail(arena, err_out, "missing field `{s}` in {s}", .{ key, ctx });
+    return asU64(v) orelse fail(arena, err_out, "{s}.{s}: expected non-negative integer", .{ ctx, key });
+}
+
 fn optU64(arena: Allocator, tbl: *const std.StringArrayHashMapUnmanaged(Node), key: []const u8, ctx: []const u8, err_out: *?[]u8) DecodeErr!?u64 {
     const v = tbl.get(key) orelse return null;
     return asU64(v) orelse fail(arena, err_out, "{s}.{s}: expected non-negative integer", .{ ctx, key });
@@ -503,6 +777,115 @@ fn optNestedStringMap(arena: Allocator, tbl: *const std.StringArrayHashMapUnmana
         }
     }.lt);
     return .{ .entries = try entries.toOwnedSlice(arena) };
+}
+
+fn optU32Map(arena: Allocator, tbl: *const std.StringArrayHashMapUnmanaged(Node), key: []const u8, ctx: []const u8, err_out: *?[]u8) DecodeErr!schema.U32Map {
+    const sub = (try optTable(arena, tbl, key, ctx, err_out)) orelse return .{};
+    var entries: std.ArrayList(schema.U32Map.Entry) = .empty;
+    var it = sub.iterator();
+    while (it.next()) |e| {
+        const val = asU32(e.value_ptr.*) orelse return fail(arena, err_out, "{s}.{s}.{s}: expected non-negative 32-bit integer", .{ ctx, key, e.key_ptr.* });
+        try entries.append(arena, .{ .key = e.key_ptr.*, .value = val });
+    }
+    std.mem.sort(schema.U32Map.Entry, entries.items, {}, struct {
+        fn lt(_: void, a: schema.U32Map.Entry, b: schema.U32Map.Entry) bool {
+            return std.mem.order(u8, a.key, b.key) == .lt;
+        }
+    }.lt);
+    return .{ .entries = try entries.toOwnedSlice(arena) };
+}
+
+fn optProbeMap(arena: Allocator, tbl: *const std.StringArrayHashMapUnmanaged(Node), key: []const u8, ctx: []const u8, err_out: *?[]u8) DecodeErr!schema.ProbeMap {
+    const sub = (try optTable(arena, tbl, key, ctx, err_out)) orelse return .{};
+    var entries: std.ArrayList(schema.ProbeMap.Entry) = .empty;
+    var it = sub.iterator();
+    while (it.next()) |e| {
+        const cmd: schema.ProbeCommand = switch (e.value_ptr.*) {
+            .string => |s| .{ .text = s },
+            .array => |a| blk: {
+                var items: std.ArrayList([]const u8) = .empty;
+                for (a.items) |x| {
+                    switch (x) {
+                        .string => |s| try items.append(arena, s),
+                        else => return fail(arena, err_out, "{s}.{s}.{s}: expected array of string", .{ ctx, key, e.key_ptr.* }),
+                    }
+                }
+                break :blk .{ .argv = try items.toOwnedSlice(arena) };
+            },
+            else => return fail(arena, err_out, "{s}.{s}.{s}: expected array of string", .{ ctx, key, e.key_ptr.* }),
+        };
+        try entries.append(arena, .{ .key = e.key_ptr.*, .value = cmd });
+    }
+    std.mem.sort(schema.ProbeMap.Entry, entries.items, {}, struct {
+        fn lt(_: void, a: schema.ProbeMap.Entry, b: schema.ProbeMap.Entry) bool {
+            return std.mem.order(u8, a.key, b.key) == .lt;
+        }
+    }.lt);
+    return .{ .entries = try entries.toOwnedSlice(arena) };
+}
+
+fn nodeToTomlVal(arena: Allocator, n: Node) Allocator.Error!schema.TomlVal {
+    return switch (n) {
+        .string => |s| .{ .string = s },
+        .integer => |i| .{ .integer = i },
+        .whole => |u| .{ .whole = u },
+        .float => |f| .{ .float = f },
+        .boolean => |b| .{ .boolean = b },
+        .datetime => |d| .{ .datetime = d },
+        .array => |a| blk: {
+            var items: std.ArrayList(schema.TomlVal) = .empty;
+            for (a.items) |item| try items.append(arena, try nodeToTomlVal(arena, item));
+            break :blk .{ .array = try items.toOwnedSlice(arena) };
+        },
+        .table => |t| blk: {
+            var pairs: std.ArrayList(schema.TomlPair) = .empty;
+            var it = t.iterator();
+            while (it.next()) |e| {
+                try pairs.append(arena, .{ .key = e.key_ptr.*, .value = try nodeToTomlVal(arena, e.value_ptr.*) });
+            }
+            std.mem.sort(schema.TomlPair, pairs.items, {}, struct {
+                fn lt(_: void, a: schema.TomlPair, b: schema.TomlPair) bool {
+                    return std.mem.order(u8, a.key, b.key) == .lt;
+                }
+            }.lt);
+            break :blk .{ .table = try pairs.toOwnedSlice(arena) };
+        },
+    };
+}
+
+fn decodeSiteBuildType(arena: Allocator, tbl: *const std.StringArrayHashMapUnmanaged(Node), name: []const u8, err_out: *?[]u8) DecodeErr!schema.SiteBuildType {
+    const ctx = try std.fmt.allocPrint(arena, "build_types.{s}", .{name});
+    try checkUnknownKeys(arena, tbl, &schema.SiteBuildType.fields, ctx, err_out);
+    var set: std.ArrayList(schema.TomlPair) = .empty;
+    if (try optTable(arena, tbl, "set", ctx, err_out)) |st| {
+        var it = st.iterator();
+        while (it.next()) |e| {
+            try set.append(arena, .{ .key = e.key_ptr.*, .value = try nodeToTomlVal(arena, e.value_ptr.*) });
+        }
+        std.mem.sort(schema.TomlPair, set.items, {}, struct {
+            fn lt(_: void, a: schema.TomlPair, b: schema.TomlPair) bool {
+                return std.mem.order(u8, a.key, b.key) == .lt;
+            }
+        }.lt);
+    }
+    return .{
+        .install_root = try optString(arena, tbl, "install_root", ctx, err_out),
+        .set = try set.toOwnedSlice(arena),
+        .refuse_text = try optStringArrayDefault(arena, tbl, "refuse_text", &.{}, ctx, err_out),
+        .refuse_options = try optStringArrayDefault(arena, tbl, "refuse_options", &.{}, ctx, err_out),
+        .refuse_easyconfigs = try optStringArrayDefault(arena, tbl, "refuse_easyconfigs", &.{}, ctx, err_out),
+    };
+}
+
+fn decodeModuleEnv(arena: Allocator, tbl: *const std.StringArrayHashMapUnmanaged(Node), err_out: *?[]u8) DecodeErr!schema.ModuleEnv {
+    try checkUnknownKeys(arena, tbl, &schema.ModuleEnv.fields, "modules.env[]", err_out);
+    const set_tbl = try reqTable(arena, tbl, "set", "modules.env[]", err_out);
+    return .{
+        .module = try reqString(arena, tbl, "module", "modules.env[]", err_out),
+        .provider = try optString(arena, tbl, "provider", "modules.env[]", err_out),
+        .reason = try reqString(arena, tbl, "reason", "modules.env[]", err_out),
+        .set = try decodeStringMap(arena, set_tbl, "modules.env[].set", err_out),
+    };
 }
 
 fn optStringListMap(arena: Allocator, tbl: *const std.StringArrayHashMapUnmanaged(Node), key: []const u8, ctx: []const u8, err_out: *?[]u8) DecodeErr!schema.StringListMap {
@@ -749,10 +1132,13 @@ fn decodeSite(arena: Allocator, root: *const std.StringArrayHashMapUnmanaged(Nod
     try checkUnknownKeys(arena, sched_tbl, &schema.Scheduler.fields, "scheduler", err_out);
     const scheduler = schema.Scheduler{
         .kind = try reqString(arena, sched_tbl, "kind", "scheduler", err_out),
-        .launch = try optStringDefault(arena, sched_tbl, "launch", "srun", "scheduler", err_out),
+        .launch = try optStringDefault(arena, sched_tbl, "launch", "", "scheduler", err_out),
         .common_args = try optStringArrayDefault(arena, sched_tbl, "common_args", &.{}, "scheduler", err_out),
         .env = try optStringMap(arena, sched_tbl, "env", "scheduler", err_out),
         .job_name_template = try optStringDefault(arena, sched_tbl, "job_name_template", "{project}-{build}-{phase}", "scheduler", err_out),
+        .sbatch = try optString(arena, sched_tbl, "sbatch", "scheduler", err_out),
+        .squeue = try optString(arena, sched_tbl, "squeue", "scheduler", err_out),
+        .scancel = try optString(arena, sched_tbl, "scancel", "scheduler", err_out),
     };
 
     // [phase_defaults]
@@ -799,6 +1185,7 @@ fn decodeSite(arena: Allocator, root: *const std.StringArrayHashMapUnmanaged(Nod
         try checkUnknownKeys(arena, t, &schema.ListPolicy.fields, "list", err_out);
         break :blk .{
             .allowed_options = try optStringArray(arena, t, "allowed_options", "list", err_out),
+            .refuse_written = try optStringArrayDefault(arena, t, "refuse_written", &.{}, "list", err_out),
             .easyconfig_trees = try optStringArray(arena, t, "easyconfig_trees", "list", err_out),
             .require_module = try optBoolDefault(arena, t, "require_module", false, "list", err_out),
         };
@@ -810,6 +1197,12 @@ fn decodeSite(arena: Allocator, root: *const std.StringArrayHashMapUnmanaged(Nod
         break :blk .{
             .enabled = try optBoolDefault(arena, t, "enabled", true, "admission", err_out),
             .required = try optBoolDefault(arena, t, "required", false, "admission", err_out),
+            .quota_gpfs = try optString(arena, t, "quota_gpfs", "admission", err_out),
+            .quota_user = try optString(arena, t, "quota_user", "admission", err_out),
+            .mmlsquota = try optString(arena, t, "mmlsquota", "admission", err_out),
+            .quota_json = try optString(arena, t, "quota_json", "admission", err_out),
+            .live_jobs_user = try optString(arena, t, "live_jobs_user", "admission", err_out),
+            .live_jobs_skip = try optStringArrayDefault(arena, t, "live_jobs_skip", &.{}, "admission", err_out),
             .quota_cmd = try optString(arena, t, "quota_cmd", "admission", err_out),
             .live_jobs_cmd = try optString(arena, t, "live_jobs_cmd", "admission", err_out),
             .lock = try optString(arena, t, "lock", "admission", err_out),
@@ -825,6 +1218,8 @@ fn decodeSite(arena: Allocator, root: *const std.StringArrayHashMapUnmanaged(Nod
             .attempts = try optU32Default(arena, t, "attempts", 5, "admission", err_out),
             .wait_seconds = try optU64Default(arena, t, "wait_seconds", 60, "admission", err_out),
             .max_wait_seconds = try optU64Default(arena, t, "max_wait_seconds", 600, "admission", err_out),
+            .anchor = try optStringArrayDefault(arena, t, "anchor", &.{}, "admission", err_out),
+            .anchor_wait_seconds = try optU64Default(arena, t, "anchor_wait_seconds", 3600, "admission", err_out),
         };
     } else null;
 
@@ -846,6 +1241,13 @@ fn decodeSite(arena: Allocator, root: *const std.StringArrayHashMapUnmanaged(Nod
             .easyconfigs_from_env = try optStringArrayDefault(arena, t, "easyconfigs_from_env", &.{}, "shards", err_out),
             .easyconfigs_repo = try optString(arena, t, "easyconfigs_repo", "shards", err_out),
             .build_robot_paths_from_env = try optStringArrayDefault(arena, t, "build_robot_paths_from_env", &.{}, "shards", err_out),
+            .easyconfigs_url = try optString(arena, t, "easyconfigs_url", "shards", err_out),
+            .easyconfigs_fallback_urls = try optStringArrayDefault(arena, t, "easyconfigs_fallback_urls", &.{}, "shards", err_out),
+            .easyconfigs_branch = try optStringDefault(arena, t, "easyconfigs_branch", "develop", "shards", err_out),
+            .git = try optString(arena, t, "git", "shards", err_out),
+            .planning_module_dirs = try optStringArrayDefault(arena, t, "planning_module_dirs", &.{}, "shards", err_out),
+            .planning_modulepath_match = try optStringArrayDefault(arena, t, "planning_modulepath_match", &.{}, "shards", err_out),
+            .planning_robot_paths = try optBoolDefault(arena, t, "planning_robot_paths", false, "shards", err_out),
             .prelude_batching = pb,
             .prelude_max_batch = try optU32Default(arena, t, "prelude_max_batch", 0, "shards", err_out),
             .prelude_concurrency = try optU32Default(arena, t, "prelude_concurrency", 1, "shards", err_out),
@@ -949,13 +1351,29 @@ fn decodeSite(arena: Allocator, root: *const std.StringArrayHashMapUnmanaged(Nod
                 .accel_match = try optString(arena, et, "accel_match", "modules.eessi", err_out),
             };
         } else null;
+        var env_list: std.ArrayList(schema.ModuleEnv) = .empty;
+        if (t.getPtr("env")) |en| {
+            const arr = switch (en.*) {
+                .array => |*a| a,
+                else => return fail(arena, err_out, "modules.env: expected array of table", .{}),
+            };
+            for (arr.items) |*item| {
+                const et = switch (item.*) {
+                    .table => |*tbl| tbl,
+                    else => return fail(arena, err_out, "modules.env[]: expected table", .{}),
+                };
+                try env_list.append(arena, try decodeModuleEnv(arena, et, err_out));
+            }
+        }
         break :blk .{
             .init = try optStringArrayDefault(arena, t, "init", &.{}, "modules", err_out),
             .unuse_path = try optBoolDefault(arena, t, "unuse_path", false, "modules", err_out),
-            .shell = try optStringDefault(arena, t, "shell", "bash", "modules", err_out),
+            .lmod_cmd = try optString(arena, t, "lmod_cmd", "modules", err_out),
+            .shell = try optString(arena, t, "shell", "modules", err_out),
             .shell_init = try optString(arena, t, "shell_init", "modules", err_out),
             .eessi = eessi,
             .package_env = try optNestedStringMap(arena, t, "package_env", "modules", err_out),
+            .env = try env_list.toOwnedSlice(arena),
         };
     } else .{};
 
@@ -977,16 +1395,21 @@ fn decodeSite(arena: Allocator, root: *const std.StringArrayHashMapUnmanaged(Nod
                 try ct_list.append(arena, .{
                     .target = try reqString(arena, ct, "target", "caches.targets[]", err_out),
                     .config = try reqString(arena, ct, "config", "caches.targets[]", err_out),
+                    .config_sha256 = try optString(arena, ct, "config_sha256", "caches.targets[]", err_out),
                     .alloc = try optString(arena, ct, "alloc", "caches.targets[]", err_out),
                     .init_module = try optString(arena, ct, "init_module", "caches.targets[]", err_out),
+                    .keep_env = try optStringArrayDefault(arena, ct, "keep_env", &.{}, "caches.targets[]", err_out),
                 });
             }
         }
         break :blk .{
             .enabled = try optBoolDefault(arena, t, "enabled", true, "caches", err_out),
             .command = try optString(arena, t, "command", "caches", err_out),
+            .finalize = try optStringArrayDefault(arena, t, "finalize", &.{}, "caches", err_out),
             .bindings = try optString(arena, t, "bindings", "caches", err_out),
+            .bindings_sha256 = try optString(arena, t, "bindings_sha256", "caches", err_out),
             .init_module = try optString(arena, t, "init_module", "caches", err_out),
+            .modules = try optStringArrayDefault(arena, t, "modules", &.{}, "caches", err_out),
             .targets = try ct_list.toOwnedSlice(arena),
         };
     } else null;
@@ -1049,7 +1472,10 @@ fn decodeSite(arena: Allocator, root: *const std.StringArrayHashMapUnmanaged(Nod
             .below_version = try optStringMap(arena, t, "below_version", "licences", err_out),
             .required = req,
             .exempt = try optStringArrayDefault(arena, t, "exempt", &.{}, "licences", err_out),
+            .evidence = try optStringMap(arena, t, "evidence", "licences", err_out),
+            .audit_roots = try optStringArrayDefault(arena, t, "audit_roots", &.{}, "licences", err_out),
             .env = try optNestedStringMap(arena, t, "env", "licences", err_out),
+            .gids = try optU32Map(arena, t, "gids", "licences", err_out),
             .apply = try optString(arena, t, "apply", "licences", err_out),
         };
     } else null;
@@ -1083,7 +1509,7 @@ fn decodeSite(arena: Allocator, root: *const std.StringArrayHashMapUnmanaged(Nod
             try checkUnknownKeys(arena, at, &schema.AbiDrift.fields, "watch.abi_drift", err_out);
             break :ablk .{
                 .enabled = try optBoolDefault(arena, at, "enabled", false, "watch.abi_drift", err_out),
-                .probe = try optStringMap(arena, at, "probe", "watch.abi_drift", err_out),
+                .probe = try optProbeMap(arena, at, "probe", "watch.abi_drift", err_out),
                 .providers = try optStringListMap(arena, at, "providers", "watch.abi_drift", err_out),
             };
         } else null;
@@ -1114,6 +1540,104 @@ fn decodeSite(arena: Allocator, root: *const std.StringArrayHashMapUnmanaged(Nod
             .actor = try optString(arena, t, "actor", "closure", err_out),
         };
     } else null;
+
+    const easyblocks_pins: ?schema.EasyblocksPins = if (try optTable(arena, root, "easyblocks_pins", "top level", err_out)) |t| blk: {
+        try checkUnknownKeys(arena, t, &schema.EasyblocksPins.fields, "easyblocks_pins", err_out);
+        break :blk .{
+            .cache = try reqString(arena, t, "cache", "easyblocks_pins", err_out),
+            .url = try reqString(arena, t, "url", "easyblocks_pins", err_out),
+            .git = try reqString(arena, t, "git", "easyblocks_pins", err_out),
+            .timeout_seconds = try optU64Default(arena, t, "timeout_seconds", 120, "easyblocks_pins", err_out),
+        };
+    } else null;
+
+    const environment: ?schema.EnvironmentPolicy = if (try optTable(arena, root, "environment", "top level", err_out)) |t| blk: {
+        try checkUnknownKeys(arena, t, &schema.EnvironmentPolicy.fields, "environment", err_out);
+        break :blk .{
+            .refuse = try optStringArrayDefault(arena, t, "refuse", &.{}, "environment", err_out),
+            .drop = try optStringArrayDefault(arena, t, "drop", &.{}, "environment", err_out),
+            .keep = try optStringArrayDefault(arena, t, "keep", &.{}, "environment", err_out),
+            .set = try optStringMap(arena, t, "set", "environment", err_out),
+        };
+    } else null;
+
+    const build_wrappers = try optStringListMap(arena, root, "build_wrappers", "top level", err_out);
+
+    const install: ?schema.Install = if (try optTable(arena, root, "install", "top level", err_out)) |t| blk: {
+        try checkUnknownKeys(arena, t, &schema.Install.fields, "install", err_out);
+        var tools: std.ArrayList(schema.InstallTool) = .empty;
+        if (t.getPtr("tools")) |tn| {
+            const arr = switch (tn.*) {
+                .array => |*a| a,
+                else => return fail(arena, err_out, "install.tools: expected array of table", .{}),
+            };
+            for (arr.items) |*item| {
+                const tt = switch (item.*) {
+                    .table => |*tbl| tbl,
+                    else => return fail(arena, err_out, "install.tools[]: expected table", .{}),
+                };
+                try checkUnknownKeys(arena, tt, &schema.InstallTool.fields, "install.tools[]", err_out);
+                try tools.append(arena, .{
+                    .name = try reqString(arena, tt, "name", "install.tools[]", err_out),
+                    .version = try reqString(arena, tt, "version", "install.tools[]", err_out),
+                    .url = try reqString(arena, tt, "url", "install.tools[]", err_out),
+                    .sha256 = try reqString(arena, tt, "sha256", "install.tools[]", err_out),
+                    .member = try optString(arena, tt, "member", "install.tools[]", err_out),
+                    .program_sha256 = try optString(arena, tt, "program_sha256", "install.tools[]", err_out),
+                });
+            }
+        }
+        break :blk .{
+            .root = try reqString(arena, t, "root", "install", err_out),
+            .proxy = try optString(arena, t, "proxy", "install", err_out),
+            .asset_dir = try optString(arena, t, "asset_dir", "install", err_out),
+            .timeout_seconds = try optU64Default(arena, t, "timeout_seconds", 600, "install", err_out),
+            .tools = try tools.toOwnedSlice(arena),
+        };
+    } else null;
+
+    var built_sources: std.ArrayList(schema.BuiltSource) = .empty;
+    if (root.getPtr("built_sources")) |bn| {
+        const arr = switch (bn.*) {
+            .array => |*a| a,
+            else => return fail(arena, err_out, "built_sources: expected array of table", .{}),
+        };
+        for (arr.items) |*item| {
+            const bt = switch (item.*) {
+                .table => |*tbl| tbl,
+                else => return fail(arena, err_out, "built_sources[]: expected table", .{}),
+            };
+            try checkUnknownKeys(arena, bt, &schema.BuiltSource.fields, "built_sources[]", err_out);
+            try built_sources.append(arena, .{
+                .tree = try reqString(arena, bt, "tree", "built_sources[]", err_out),
+                .tarball = try reqString(arena, bt, "tarball", "built_sources[]", err_out),
+                .top = try reqString(arena, bt, "top", "built_sources[]", err_out),
+                .mtime = try reqU64(arena, bt, "mtime", "built_sources[]", err_out),
+                .recipes = try reqString(arena, bt, "recipes", "built_sources[]", err_out),
+                .git = try reqString(arena, bt, "git", "built_sources[]", err_out),
+            });
+        }
+    }
+
+    var build_type_entries: std.ArrayList(schema.SiteBuildTypeMap.Entry) = .empty;
+    if (try optTable(arena, root, "build_types", "top level", err_out)) |bt_tbl| {
+        var it = bt_tbl.iterator();
+        while (it.next()) |e| {
+            const sub = switch (e.value_ptr.*) {
+                .table => |*t| t,
+                else => return fail(arena, err_out, "build_types.{s}: expected table", .{e.key_ptr.*}),
+            };
+            try build_type_entries.append(arena, .{
+                .key = e.key_ptr.*,
+                .value = try decodeSiteBuildType(arena, sub, e.key_ptr.*, err_out),
+            });
+        }
+        std.mem.sort(schema.SiteBuildTypeMap.Entry, build_type_entries.items, {}, struct {
+            fn lt(_: void, a: schema.SiteBuildTypeMap.Entry, b: schema.SiteBuildTypeMap.Entry) bool {
+                return std.mem.order(u8, a.key, b.key) == .lt;
+            }
+        }.lt);
+    }
 
     // [inventory]
     const inventory: ?schema.Inventory = if (try optTable(arena, root, "inventory", "top level", err_out)) |t| blk: {
@@ -1148,10 +1672,16 @@ fn decodeSite(arena: Allocator, root: *const std.StringArrayHashMapUnmanaged(Nod
         .logs = logs,
         .rebuild = rebuild,
         .licences = licences,
+        .easyblocks_pins = easyblocks_pins,
+        .environment = environment,
         .notify = notify,
         .sbom = sbom,
         .watch = watch,
         .closure = closure,
+        .build_wrappers = build_wrappers,
+        .install = install,
+        .built_sources = try built_sources.toOwnedSlice(arena),
+        .build_types = .{ .entries = try build_type_entries.toOwnedSlice(arena) },
         .inventory = inventory,
     };
 }
@@ -1545,6 +2075,13 @@ fn validateListPolicy(gpa: Allocator, s: *const schema.Site, e: *std.ArrayList([
             }
         }
     }
+    for (policy.refuse_written) |o| {
+        const long = std.mem.startsWith(u8, o, "--") and o.len > 2;
+        const short = !std.mem.startsWith(u8, o, "--") and std.mem.startsWith(u8, o, "-") and (std.unicode.utf8CountCodepoints(o) catch 0) == 2;
+        if (!(long or short) or std.mem.indexOfAny(u8, o, "= \t") != null) {
+            try e.append(gpa, try std.fmt.allocPrint(gpa, "list.refuse_written: `{s}` is not an option name with its leading dashes and without a value, such as `--force` or `-f`", .{o}));
+        }
+    }
     if (policy.easyconfig_trees) |trees| {
         for (trees) |tree| {
             if (!std.mem.startsWith(u8, tree, "/") or hasParentDirComponent(tree)) {
@@ -1595,6 +2132,256 @@ fn validateEessiTarget(gpa: Allocator, t: *const schema.Target, e: *std.ArrayLis
             if (!(nvidia or amd)) {
                 try e.append(gpa, try std.fmt.allocPrint(gpa, "targets.{s}.accel_target: expected `accel/nvidia/cc<digits>` or `accel/amd/gfx<hex>`, found `{s}`", .{ t.name, a }));
             }
+        }
+    }
+}
+
+fn isSha256(s: []const u8) bool {
+    if (s.len != 64) return false;
+    for (s) |b| if (!(std.ascii.isDigit(b) or (b >= 'a' and b <= 'f'))) return false;
+    return true;
+}
+
+fn keepEnvName(s: []const u8) bool {
+    if (s.len == 0) return false;
+    if (!(s[0] == '_' or std.ascii.isAlphabetic(s[0]))) return false;
+    for (s) |b| if (!(b == '_' or std.ascii.isAlphanumeric(b))) return false;
+    return true;
+}
+
+fn refuseRepoUrl(gpa: Allocator, key: []const u8, u: []const u8, e: *std.ArrayList([]u8)) Allocator.Error!void {
+    if (std.mem.trim(u8, u, " \t\r\n").len == 0 or std.mem.startsWith(u8, u, "-")) {
+        try e.append(gpa, try std.fmt.allocPrint(gpa, "shards.{s}: `{s}` is not a repository URL", .{ key, u }));
+    }
+}
+
+fn planningDirOk(template: []const u8) bool {
+    var i: usize = 0;
+    var abs = false;
+    var seen = false;
+    while (i < template.len) {
+        if (i + 1 < template.len and template[i] == '$' and template[i + 1] == '{') {
+            const after = template[i + 2 ..];
+            const j = std.mem.indexOfScalar(u8, after, '}') orelse return false;
+            if (!envNameOk(after[0..j])) return false;
+            if (!seen) abs = true;
+            seen = true;
+            i += 2 + j + 1;
+        } else {
+            if (!seen and template[i] == '/') abs = true;
+            seen = true;
+            i += 1;
+        }
+    }
+    return abs;
+}
+
+fn globChar(c: u8) bool {
+    return std.ascii.isAlphanumeric(c) or c == '.' or c == '_' or c == '-' or c == '+' or c == '*' or c == '?';
+}
+
+fn validateModuleEnv(gpa: Allocator, path: []const u8, m: schema.ModuleEnv, e: *std.ArrayList([]u8)) Allocator.Error!void {
+    const slash = std.mem.indexOfScalar(u8, m.module, '/');
+    var ok = false;
+    if (slash) |i| {
+        const name = m.module[0..i];
+        const version = m.module[i + 1 ..];
+        ok = name.len > 0 and version.len > 0 and std.mem.indexOfScalar(u8, version, '/') == null;
+        if (ok) {
+            for (name) |c| if (!globChar(c)) {
+                ok = false;
+                break;
+            };
+        }
+        if (ok) {
+            for (version) |c| if (!globChar(c)) {
+                ok = false;
+                break;
+            };
+        }
+    }
+    if (!ok) {
+        try e.append(gpa, try std.fmt.allocPrint(gpa, "{s}.module: `{s}` is not a `Name/version` glob of letters, digits, `._-+`, `*` and `?`, such as `OpenMPI/*`", .{ path, m.module }));
+    }
+    if (m.provider) |k| {
+        if (!nameOk(k)) try e.append(gpa, try std.fmt.allocPrint(gpa, "{s}.provider: `{s}` is not a provider key", .{ path, k }));
+    }
+    var reason_bad = std.mem.trim(u8, m.reason, " \t\r\n").len == 0;
+    if (!reason_bad) {
+        for (m.reason) |c| if (std.ascii.isControl(c)) {
+            reason_bad = true;
+            break;
+        };
+    }
+    if (reason_bad) {
+        try e.append(gpa, try std.fmt.allocPrint(gpa, "{s}.reason: give one line saying why the site adds the settings, such as a ticket", .{path}));
+    }
+    if (m.set.isEmpty()) try e.append(gpa, try std.fmt.allocPrint(gpa, "{s}.set: names no variable", .{path}));
+    const set_path = try std.fmt.allocPrint(gpa, "{s}.set", .{path});
+    defer gpa.free(set_path);
+    try validateEnvMap(gpa, set_path, m.set, e);
+    for (m.set.entries) |ent| {
+        var bad = false;
+        for (ent.value) |c| if (std.ascii.isControl(c) or c == '"' or c == '\\') {
+            bad = true;
+            break;
+        };
+        if (bad) {
+            try e.append(gpa, try std.fmt.allocPrint(gpa, "{s}.set.{s}: the value has a quote, a backslash or a control character, which the modulefile line cannot carry as written", .{ path, ent.key }));
+        }
+    }
+}
+
+fn wordOk(s: []const u8) bool {
+    if (s.len == 0 or std.mem.eql(u8, s, ".") or std.mem.eql(u8, s, "..")) return false;
+    for (s) |b| {
+        if (!(std.ascii.isAlphanumeric(b) or b == '.' or b == '_' or b == '+' or b == '-')) return false;
+    }
+    return true;
+}
+
+fn validateInstall(gpa: Allocator, inst: schema.Install, e: *std.ArrayList([]u8)) Allocator.Error!void {
+    if (!std.mem.startsWith(u8, inst.root, "/")) try e.append(gpa, try gpa.dupe(u8, "install.root: not an absolute path"));
+    if (inst.asset_dir) |d| if (!std.mem.startsWith(u8, d, "/")) try e.append(gpa, try gpa.dupe(u8, "install.asset_dir: not an absolute path"));
+    if (inst.proxy) |p| {
+        if (!std.mem.startsWith(u8, p, "http://") and !std.mem.startsWith(u8, p, "https://") and !std.mem.startsWith(u8, p, "socks5://")) {
+            try e.append(gpa, try gpa.dupe(u8, "install.proxy: not an http://, https:// or socks5:// URL"));
+        }
+    }
+    if (inst.timeout_seconds == 0) try e.append(gpa, try gpa.dupe(u8, "install.timeout_seconds: at least 1"));
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    defer seen.deinit(gpa);
+    for (inst.tools) |t| {
+        const at = try std.fmt.allocPrint(gpa, "install.tools.{s}", .{t.name});
+        defer gpa.free(at);
+        if (!wordOk(t.name) or !wordOk(t.version)) {
+            try e.append(gpa, try std.fmt.allocPrint(gpa, "{s}: name and version are words of letters, digits, `.`, `_`, `+` and `-`", .{at}));
+        }
+        if ((try seen.getOrPut(gpa, t.name)).found_existing) {
+            try e.append(gpa, try std.fmt.allocPrint(gpa, "{s}: listed twice", .{at}));
+        }
+        if (!std.mem.startsWith(u8, t.url, "https://")) try e.append(gpa, try std.fmt.allocPrint(gpa, "{s}.url: not an https:// URL", .{at}));
+        if (!isSha256(t.sha256)) try e.append(gpa, try std.fmt.allocPrint(gpa, "{s}.sha256: not 64 lowercase hex digits", .{at}));
+        if (t.member != null and t.program_sha256 != null) {
+            const mem = t.member.?;
+            var member_bad = std.mem.startsWith(u8, mem, "/");
+            if (!member_bad) {
+                var it = std.mem.splitScalar(u8, mem, '/');
+                while (it.next()) |c| {
+                    if (c.len == 0 or std.mem.eql(u8, c, ".") or std.mem.eql(u8, c, "..")) {
+                        member_bad = true;
+                        break;
+                    }
+                }
+            }
+            if (member_bad) try e.append(gpa, try std.fmt.allocPrint(gpa, "{s}.member: a relative path inside the archive, with no `.` or `..`", .{at}));
+            if (!isSha256(t.program_sha256.?)) try e.append(gpa, try std.fmt.allocPrint(gpa, "{s}.program_sha256: not 64 lowercase hex digits", .{at}));
+        } else if (t.member != null or t.program_sha256 != null) {
+            try e.append(gpa, try std.fmt.allocPrint(gpa, "{s}: member and program_sha256 go together", .{at}));
+        }
+    }
+}
+
+fn validateBuildTypes(gpa: Allocator, s: *const schema.Site, e: *std.ArrayList([]u8)) Allocator.Error!void {
+    for (s.build_types.entries) |ent| {
+        const name = ent.key;
+        const bt = ent.value;
+        if (!nameOk(name)) try e.append(gpa, try std.fmt.allocPrint(gpa, "build_types.{s}: use letters, digits, `.`, `_` and `-`", .{name}));
+        if (bt.install_root) |r| {
+            if (!std.mem.startsWith(u8, r, "/")) try e.append(gpa, try std.fmt.allocPrint(gpa, "build_types.{s}.install_root: not an absolute path", .{name}));
+        }
+        for (bt.refuse_options) |p| {
+            if (!std.mem.startsWith(u8, p, "--")) {
+                try e.append(gpa, try std.fmt.allocPrint(gpa, "build_types.{s}.refuse_options: `{s}` is not a pattern of a long option, `--name*`", .{ name, p }));
+            }
+        }
+        for (bt.refuse_easyconfigs) |p| {
+            if (p.len == 0) try e.append(gpa, try std.fmt.allocPrint(gpa, "build_types.{s}: an empty pattern refuses everything", .{name}));
+        }
+        for (bt.refuse_text) |p| {
+            if (p.len == 0) try e.append(gpa, try std.fmt.allocPrint(gpa, "build_types.{s}: an empty pattern refuses everything", .{name}));
+        }
+    }
+}
+
+fn validateBuildWrappers(gpa: Allocator, s: *const schema.Site, e: *std.ArrayList([]u8)) Allocator.Error!void {
+    for (s.build_wrappers.entries) |ent| {
+        if (std.mem.indexOfScalar(u8, ent.key, '/') != null or !std.mem.endsWith(u8, ent.key, ".eb")) {
+            try e.append(gpa, try std.fmt.allocPrint(gpa, "build_wrappers: `{s}` is not an easyconfig file name, such as `X-1.0.eb`", .{ent.key}));
+        }
+        if (ent.value.len == 0 or ent.value[0].len == 0) {
+            try e.append(gpa, try std.fmt.allocPrint(gpa, "build_wrappers.\"{s}\": names no command", .{ent.key}));
+        }
+    }
+}
+
+fn validateEasyblocks(gpa: Allocator, p: schema.EasyblocksPins, e: *std.ArrayList([]u8)) Allocator.Error!void {
+    if (!std.mem.startsWith(u8, p.cache, "/")) try e.append(gpa, try gpa.dupe(u8, "easyblocks_pins.cache: must be an absolute path"));
+    if (!std.mem.startsWith(u8, p.git, "/")) try e.append(gpa, try gpa.dupe(u8, "easyblocks_pins.git: not an absolute path; no program is looked up on PATH"));
+    if (!std.mem.startsWith(u8, p.url, "https://") and !std.mem.startsWith(u8, p.url, "ssh://") and !std.mem.startsWith(u8, p.url, "file://")) {
+        try e.append(gpa, try gpa.dupe(u8, "easyblocks_pins.url: must start with https://, ssh:// or file://"));
+    }
+    for (p.cache) |c| if (std.ascii.isWhitespace(c) or c == ',') {
+        try e.append(gpa, try gpa.dupe(u8, "easyblocks_pins.cache: must hold no whitespace or comma, since its files go into an option value"));
+        break;
+    };
+    if (p.timeout_seconds == 0) try e.append(gpa, try gpa.dupe(u8, "easyblocks_pins.timeout_seconds: must be at least 1"));
+}
+
+fn relInside(v: []const u8) bool {
+    if (v.len == 0 or std.mem.startsWith(u8, v, "/")) return false;
+    var it = std.mem.splitScalar(u8, v, '/');
+    while (it.next()) |c| if (std.mem.eql(u8, c, "..")) return false;
+    return true;
+}
+
+fn validateBuiltSource(gpa: Allocator, i: usize, b: schema.BuiltSource, e: *std.ArrayList([]u8)) Allocator.Error!void {
+    const at = try std.fmt.allocPrint(gpa, "built_sources[{d}]", .{i});
+    defer gpa.free(at);
+    if (!std.mem.startsWith(u8, b.git, "/")) try e.append(gpa, try std.fmt.allocPrint(gpa, "{s}.git: `{s}` is not an absolute path", .{ at, b.git }));
+    const paths = [_]struct { k: []const u8, v: []const u8 }{
+        .{ .k = "tree", .v = b.tree },
+        .{ .k = "tarball", .v = b.tarball },
+        .{ .k = "recipes", .v = b.recipes },
+    };
+    for (paths) |p| {
+        if (!relInside(p.v)) try e.append(gpa, try std.fmt.allocPrint(gpa, "{s}.{s}: `{s}` is not a path inside filesystems.configs_repo", .{ at, p.k, p.v }));
+    }
+    if (b.top.len == 0 or std.mem.indexOfScalar(u8, b.top, '/') != null) {
+        try e.append(gpa, try std.fmt.allocPrint(gpa, "{s}.top: `{s}` is not one directory name", .{ at, b.top }));
+    }
+}
+
+fn dupName(gpa: Allocator, key: []const u8, n: []const u8, seen: *std.StringHashMapUnmanaged(void), e: *std.ArrayList([]u8)) Allocator.Error!void {
+    if (!envNameOk(n)) try e.append(gpa, try std.fmt.allocPrint(gpa, "environment.{s}: `{s}` is not a variable name", .{ key, n }));
+    if ((try seen.getOrPut(gpa, n)).found_existing) try e.append(gpa, try std.fmt.allocPrint(gpa, "environment.{s}: duplicate variable `{s}`", .{ key, n }));
+}
+
+fn validateEnvironment(gpa: Allocator, env: schema.EnvironmentPolicy, e: *std.ArrayList([]u8)) Allocator.Error!void {
+    var seen_r: std.StringHashMapUnmanaged(void) = .empty;
+    defer seen_r.deinit(gpa);
+    for (env.refuse) |n| try dupName(gpa, "refuse", n, &seen_r, e);
+    var seen_d: std.StringHashMapUnmanaged(void) = .empty;
+    defer seen_d.deinit(gpa);
+    for (env.drop) |n| try dupName(gpa, "drop", n, &seen_d, e);
+    for (env.refuse) |n| {
+        if (containsStr(env.drop, n)) try e.append(gpa, try std.fmt.allocPrint(gpa, "environment.drop: `{s}` is in environment.refuse too", .{n}));
+    }
+    var seen_k: std.StringHashMapUnmanaged(void) = .empty;
+    defer seen_k.deinit(gpa);
+    for (env.keep) |n| {
+        try dupName(gpa, "keep", n, &seen_k, e);
+        if (containsStr(env.refuse, n) or containsStr(env.drop, n)) {
+            try e.append(gpa, try std.fmt.allocPrint(gpa, "environment.keep: `{s}` is in environment.refuse or environment.drop too", .{n}));
+        }
+    }
+    for (env.set.entries) |ent| {
+        if (!envNameOk(ent.key)) try e.append(gpa, try std.fmt.allocPrint(gpa, "environment.set: `{s}` is not a variable name", .{ent.key}));
+        if (containsStr(env.keep, ent.key) or containsStr(env.refuse, ent.key) or containsStr(env.drop, ent.key)) {
+            try e.append(gpa, try std.fmt.allocPrint(gpa, "environment.set: `{s}` is in environment.keep, refuse or drop too", .{ent.key}));
+        }
+        if (std.mem.indexOfScalar(u8, ent.value, 0) != null) {
+            try e.append(gpa, try std.fmt.allocPrint(gpa, "environment.set.{s}: the value holds a NUL byte", .{ent.key}));
         }
     }
 }
@@ -1674,8 +2461,14 @@ pub fn validate(gpa: Allocator, s: *const schema.Site, lists_dir: ?[]const u8) A
     if (!std.mem.eql(u8, s.scheduler.kind, "slurm") and !std.mem.eql(u8, s.scheduler.kind, "local")) {
         try e.append(gpa, try std.fmt.allocPrint(gpa, "scheduler.kind: expected slurm or local, found `{s}`", .{s.scheduler.kind}));
     }
-    if (std.mem.trim(u8, s.scheduler.launch, " \t\r\n").len == 0) {
-        try e.append(gpa, try gpa.dupe(u8, "scheduler.launch: must not be empty"));
+    if (std.mem.eql(u8, s.scheduler.kind, "slurm")) {
+        var words = std.mem.tokenizeAny(u8, s.scheduler.launch, " \t\r\n");
+        const prog = words.next();
+        if (prog == null) {
+            try e.append(gpa, try gpa.dupe(u8, "scheduler.launch: required with kind = \"slurm\""));
+        } else if (!std.mem.startsWith(u8, prog.?, "/")) {
+            try e.append(gpa, try std.fmt.allocPrint(gpa, "scheduler.launch: `{s}` is not an absolute path; no program is looked up on PATH", .{prog.?}));
+        }
     }
     try validateEnvMap(gpa, "scheduler.env", s.scheduler.env, &e);
     try checkPlaceholders(gpa, "scheduler.job_name_template", s.scheduler.job_name_template, &placeholders_job_name, &e);
@@ -1730,13 +2523,8 @@ pub fn validate(gpa: Allocator, s: *const schema.Site, lists_dir: ?[]const u8) A
         try e.append(gpa, try std.fmt.allocPrint(gpa, "filesystems.export_install_vars: expected single or split, found `{s}`", .{fs.export_install_vars}));
     }
     if (s.eessiOn()) |es| {
-        if (es.site_install and !std.mem.eql(u8, fs.export_install_vars, "split")) {
-            for (s.targets) |t| {
-                const staged = if (s.rebuildOn()) |r| (t.staged orelse r.staged) else false;
-                if (staged and (t.software_root == null or t.modules_root == null)) {
-                    try e.append(gpa, try std.fmt.allocPrint(gpa, "targets.{s}: staged rebuilds with modules.eessi.site_install need software_root and modules_root; EESSI-extend installs into <site prefix>/versions/<release>/software/linux/<cpu_target>, so set them to its software and modules directories", .{t.name}));
-                }
-            }
+        if (es.site_install and std.mem.eql(u8, fs.export_install_vars, "split")) {
+            try e.append(gpa, try gpa.dupe(u8, "filesystems.export_install_vars: `split` with modules.eessi.site_install; EasyBuild prefers EASYBUILD_INSTALLPATH_SOFTWARE and EASYBUILD_INSTALLPATH_MODULES to the EASYBUILD_INSTALLPATH EESSI-extend sets when it loads, so every install would land outside the EESSI tree, where the install path checks of the EESSI hooks do not apply: use `single`"));
         }
     }
 
@@ -1785,6 +2573,60 @@ pub fn validate(gpa: Allocator, s: *const schema.Site, lists_dir: ?[]const u8) A
         if (a.enabled and a.default_footprint == null) {
             try e.append(gpa, try gpa.dupe(u8, "admission.default_footprint: required when admission is enabled"));
         }
+        if (a.quota_cmd != null) {
+            try e.append(gpa, try gpa.dupe(u8, "admission.quota_cmd: removed in 0.11.0; eb-pipeline has no shell command line run: set quota_gpfs and quota_user to read a GPFS quota, or quota_json"));
+        }
+        if (a.live_jobs_cmd != null) {
+            try e.append(gpa, try gpa.dupe(u8, "admission.live_jobs_cmd: removed in 0.11.0; eb-pipeline has no shell command line run: set live_jobs_user, and live_jobs_skip for the job names that do not count"));
+        }
+        if (a.quota_gpfs != null and a.quota_json != null) {
+            try e.append(gpa, try gpa.dupe(u8, "admission: quota_gpfs and quota_json are two quota sources; set one"));
+        }
+        if ((a.quota_gpfs != null) != (a.quota_user != null)) {
+            try e.append(gpa, try gpa.dupe(u8, "admission.quota_user: set it with quota_gpfs, and only then"));
+        }
+        if ((a.quota_gpfs != null) != (a.mmlsquota != null)) {
+            try e.append(gpa, try gpa.dupe(u8, "admission.mmlsquota: the absolute path of mmlsquota, set with quota_gpfs, and only then"));
+        }
+        if (a.live_jobs_user == null and a.live_jobs_skip.len > 0) {
+            try e.append(gpa, try gpa.dupe(u8, "admission: live_jobs_skip is only read with live_jobs_user"));
+        }
+        if (a.live_jobs_user != null and s.scheduler.squeue == null) {
+            try e.append(gpa, try gpa.dupe(u8, "admission.live_jobs_user: needs scheduler.squeue, the absolute path of squeue"));
+        }
+        if (a.anchor.len > 0) {
+            const need = [_]struct { k: []const u8, v: ?[]const u8 }{
+                .{ .k = "sbatch", .v = s.scheduler.sbatch },
+                .{ .k = "squeue", .v = s.scheduler.squeue },
+                .{ .k = "scancel", .v = s.scheduler.scancel },
+            };
+            for (need) |n| {
+                if (n.v == null) {
+                    try e.append(gpa, try std.fmt.allocPrint(gpa, "admission.anchor: needs scheduler.{s}, the absolute path of {s}", .{ n.k, n.k }));
+                }
+            }
+        }
+        const named = [_]struct { k: []const u8, v: ?[]const u8 }{
+            .{ .k = "quota_gpfs", .v = a.quota_gpfs },
+            .{ .k = "quota_user", .v = a.quota_user },
+            .{ .k = "live_jobs_user", .v = a.live_jobs_user },
+        };
+        for (named) |n| {
+            if (n.v) |v| {
+                if (v.len == 0 or std.mem.startsWith(u8, v, "-")) {
+                    try e.append(gpa, try std.fmt.allocPrint(gpa, "admission.{s}: empty, or read as an option", .{n.k}));
+                }
+            }
+        }
+        for (a.live_jobs_skip) |p| {
+            if (p.len == 0) try e.append(gpa, try gpa.dupe(u8, "admission.live_jobs_skip: an empty prefix leaves out every job"));
+        }
+        for (a.anchor) |w| {
+            const trimmed = std.mem.trim(u8, w, " \t\r\n");
+            if (trimmed.len == 0 or std.mem.startsWith(u8, w, "--wrap") or std.mem.startsWith(u8, w, "--job-name") or std.mem.startsWith(u8, w, "--output")) {
+                try e.append(gpa, try std.fmt.allocPrint(gpa, "admission.anchor: `{s}` is not an sbatch argument the anchor takes; run sets the script, the job name and the output", .{w}));
+            }
+        }
         if (!envNameOk(a.job_id_env)) {
             try e.append(gpa, try gpa.dupe(u8, "admission.job_id_env: use letters, digits and `_`"));
         }
@@ -1827,13 +2669,40 @@ pub fn validate(gpa: Allocator, s: *const schema.Site, lists_dir: ?[]const u8) A
             if (!std.mem.startsWith(u8, repo, "/")) {
                 try e.append(gpa, try std.fmt.allocPrint(gpa, "shards.easyconfigs_repo: `{s}` is not an absolute path", .{repo}));
             }
-            if (sh.build_robot_paths_from_env.len == 0) {
-                try e.append(gpa, try gpa.dupe(u8, "shards.easyconfigs_repo: needs build_robot_paths_from_env, which --materialize requires"));
+            if (sh.build_robot_paths_from_env.len == 0 and !sh.planning_robot_paths) {
+                try e.append(gpa, try gpa.dupe(u8, "shards.easyconfigs_repo: needs build_robot_paths_from_env or planning_robot_paths, which --materialize requires"));
             }
         } else if (sh.build_robot_paths_from_env.len > 0) {
             try e.append(gpa, try gpa.dupe(u8, "shards.build_robot_paths_from_env: has no effect without easyconfigs_repo"));
         }
-        if (sh.enabled and sh.count >= 2 and sh.easyconfigs.len == 0 and sh.easyconfigs_from_env.len == 0) {
+        if (sh.git) |g| {
+            if (!std.mem.startsWith(u8, g, "/")) {
+                try e.append(gpa, try gpa.dupe(u8, "shards.git: not an absolute path; no program is looked up on PATH"));
+            }
+        }
+        if (sh.easyconfigs_url != null and sh.easyconfigs_repo == null) {
+            try e.append(gpa, try gpa.dupe(u8, "shards.easyconfigs_url: needs easyconfigs_repo"));
+        } else if (sh.easyconfigs_url != null and sh.git == null) {
+            try e.append(gpa, try gpa.dupe(u8, "shards.easyconfigs_url: needs shards.git, the absolute path of git"));
+        } else if (sh.easyconfigs_url == null and sh.easyconfigs_fallback_urls.len > 0) {
+            try e.append(gpa, try gpa.dupe(u8, "shards.easyconfigs_fallback_urls: has no effect without easyconfigs_url"));
+        }
+        if (sh.easyconfigs_url) |u| try refuseRepoUrl(gpa, "easyconfigs_url", u, &e);
+        for (sh.easyconfigs_fallback_urls) |u| try refuseRepoUrl(gpa, "easyconfigs_fallback_urls", u, &e);
+        if (std.mem.trim(u8, sh.easyconfigs_branch, " \t\r\n").len == 0 or std.mem.startsWith(u8, sh.easyconfigs_branch, "-")) {
+            try e.append(gpa, try std.fmt.allocPrint(gpa, "shards.easyconfigs_branch: `{s}` is not a branch name", .{sh.easyconfigs_branch}));
+        }
+        for (sh.planning_module_dirs, 0..) |d, i| {
+            if (!planningDirOk(d)) {
+                try e.append(gpa, try std.fmt.allocPrint(gpa, "shards.planning_module_dirs[{d}]: `{s}` is not an absolute path whose ${{NAME}} are variable names", .{ i, d }));
+            }
+        }
+        for (sh.planning_modulepath_match, 0..) |g, i| {
+            if (std.mem.trim(u8, g, " \t\r\n").len == 0) {
+                try e.append(gpa, try std.fmt.allocPrint(gpa, "shards.planning_modulepath_match[{d}]: must not be empty", .{i}));
+            }
+        }
+        if (sh.enabled and sh.count >= 2 and sh.easyconfigs.len == 0 and sh.easyconfigs_from_env.len == 0 and !sh.planning_robot_paths) {
             try e.append(gpa, try gpa.dupe(u8, "shards.easyconfigs: at least one tree is required when count >= 2"));
         }
         if (sh.prelude_concurrency < 1) {
@@ -1888,6 +2757,11 @@ pub fn validate(gpa: Allocator, s: *const schema.Site, lists_dir: ?[]const u8) A
         defer gpa.free(pkey);
         try validateEnvMap(gpa, pkey, pe.value, &e);
     }
+    for (s.modules.env, 0..) |m, i| {
+        const pkey = try std.fmt.allocPrint(gpa, "modules.env[{d}]", .{i});
+        defer gpa.free(pkey);
+        try validateModuleEnv(gpa, pkey, m, &e);
+    }
     if (s.eessiOn()) |layer| {
         if (!envNameOk(layer.cpu_override_var)) {
             try e.append(gpa, try std.fmt.allocPrint(gpa, "modules.eessi.cpu_override_var: `{s}` is not an environment variable name", .{layer.cpu_override_var}));
@@ -1896,10 +2770,33 @@ pub fn validate(gpa: Allocator, s: *const schema.Site, lists_dir: ?[]const u8) A
             try e.append(gpa, try std.fmt.allocPrint(gpa, "modules.eessi.accel_override_var: `{s}` is not an environment variable name", .{layer.accel_override_var}));
         }
     }
-    const shell_base = std.fs.path.basename(s.modules.shell);
-    if (!containsStr(&native_exec.module_shells, shell_base)) {
-        try e.append(gpa, try std.fmt.allocPrint(gpa, "modules.shell: expected a POSIX shell that runs the module wrapper, one of sh, bash, dash, ash, ksh, ksh93, mksh or yash, by name or by path, found `{s}`", .{s.modules.shell}));
+    if (s.modules.shell != null) {
+        try e.append(gpa, try gpa.dupe(u8, "modules.shell: removed in 0.11.0; eb-pipeline runs no shell around a step, and loads modules through Lmod's JSON interface: drop the key, and set modules.lmod_cmd if a job has no LMOD_CMD"));
     }
+    if (s.modules.shell_init != null) {
+        try e.append(gpa, try gpa.dupe(u8, "modules.shell_init: removed in 0.11.0; nothing sources a file before a step: set modules.lmod_cmd if a job has no LMOD_CMD, and build_wrappers for a command that wraps one line's build"));
+    }
+    if (s.modules.lmod_cmd) |c| {
+        if (c.len == 0) {
+            try e.append(gpa, try gpa.dupe(u8, "modules.lmod_cmd: empty; name the Lmod command, or drop the key to use LMOD_CMD"));
+        }
+    }
+    const abs_progs = [_]struct { k: []const u8, v: ?[]const u8 }{
+        .{ .k = "scheduler.sbatch", .v = s.scheduler.sbatch },
+        .{ .k = "scheduler.squeue", .v = s.scheduler.squeue },
+        .{ .k = "scheduler.scancel", .v = s.scheduler.scancel },
+        .{ .k = "admission.mmlsquota", .v = if (s.admission) |a| a.mmlsquota else null },
+    };
+    for (abs_progs) |p| {
+        if (p.v) |path| {
+            if (!std.mem.startsWith(u8, path, "/")) {
+                try e.append(gpa, try std.fmt.allocPrint(gpa, "{s}: not an absolute path; no program is looked up on PATH", .{p.k}));
+            }
+        }
+    }
+    if (s.install) |inst| try validateInstall(gpa, inst, &e);
+    try validateBuildTypes(gpa, s, &e);
+    try validateBuildWrappers(gpa, s, &e);
 
     if (s.rebuildOn()) |r| {
         var first_ledger: std.StringHashMapUnmanaged([]const u8) = .empty;
@@ -1965,6 +2862,21 @@ pub fn validate(gpa: Allocator, s: *const schema.Site, lists_dir: ?[]const u8) A
     }
 
     if (s.caches) |c| {
+        const finalize = c.finalize.len > 0;
+        if (finalize and c.command != null) {
+            try e.append(gpa, try gpa.dupe(u8, "caches: set `command` or `finalize`, not both"));
+        }
+        if (c.finalize.len > 0) {
+            const p = c.finalize[0];
+            if (!std.mem.startsWith(u8, p, "/") and !std.mem.startsWith(u8, p, "${")) {
+                try e.append(gpa, try std.fmt.allocPrint(gpa, "caches.finalize: the program `{s}` is not an absolute path or a ${{NAME}} path", .{p}));
+            }
+        }
+        if (c.bindings_sha256) |dig| {
+            if (!isSha256(dig)) try e.append(gpa, try gpa.dupe(u8, "caches.bindings_sha256: not 64 lowercase hex digits"));
+        } else if (finalize and c.bindings != null) {
+            try e.append(gpa, try gpa.dupe(u8, "caches.bindings_sha256: required with finalize when bindings is set"));
+        }
         var seen_ct: std.StringHashMapUnmanaged(void) = .empty;
         defer seen_ct.deinit(gpa);
         for (c.targets) |ct| {
@@ -1973,6 +2885,21 @@ pub fn validate(gpa: Allocator, s: *const schema.Site, lists_dir: ?[]const u8) A
             }
             if ((try seen_ct.getOrPut(gpa, ct.target)).found_existing) {
                 try e.append(gpa, try std.fmt.allocPrint(gpa, "caches.targets: duplicate target `{s}`", .{ct.target}));
+            }
+            if (ct.config_sha256) |dig| {
+                if (!isSha256(dig)) {
+                    try e.append(gpa, try std.fmt.allocPrint(gpa, "caches.targets `{s}`: config_sha256 is not 64 lowercase hex digits", .{ct.target}));
+                }
+            } else if (finalize) {
+                try e.append(gpa, try std.fmt.allocPrint(gpa, "caches.targets `{s}`: config_sha256 is required with finalize", .{ct.target}));
+            }
+            if (finalize and ct.init_module == null and c.init_module == null) {
+                try e.append(gpa, try std.fmt.allocPrint(gpa, "caches.targets `{s}`: no init_module, here or in [caches], for finalize", .{ct.target}));
+            }
+            for (ct.keep_env) |k| {
+                if (!keepEnvName(k)) {
+                    try e.append(gpa, try std.fmt.allocPrint(gpa, "caches.targets `{s}`: keep_env `{s}` is not a variable name", .{ ct.target, k }));
+                }
             }
         }
     }
@@ -2026,6 +2953,17 @@ pub fn validate(gpa: Allocator, s: *const schema.Site, lists_dir: ?[]const u8) A
                 }
             }
         }
+        for (l.evidence.entries) |ev| {
+            if (ev.value.len == 0) try e.append(gpa, try std.fmt.allocPrint(gpa, "licences.evidence.{s}: empty", .{ev.key}));
+            if (!l.below_version.containsKey(ev.key)) {
+                try e.append(gpa, try std.fmt.allocPrint(gpa, "licences.evidence.{s}: no below_version for `{s}`, so no version of it is exempt", .{ ev.key, ev.key }));
+            }
+        }
+        for (l.audit_roots) |r| {
+            if (!std.mem.startsWith(u8, r, "/")) {
+                try e.append(gpa, try std.fmt.allocPrint(gpa, "licences.audit_roots: `{s}` is not an absolute path", .{r}));
+            }
+        }
         for (l.below_version.entries) |bv| {
             if (try tools_mod.parseVersion(gpa, bv.value)) |pv| {
                 gpa.free(pv);
@@ -2040,6 +2978,14 @@ pub fn validate(gpa: Allocator, s: *const schema.Site, lists_dir: ?[]const u8) A
             const pkey = try std.fmt.allocPrint(gpa, "licences.env.{s}", .{pe.key});
             defer gpa.free(pkey);
             try validateEnvMap(gpa, pkey, pe.value, &e);
+        }
+        if (!l.gids.isEmpty()) {
+            if (l.apply != null) try e.append(gpa, try gpa.dupe(u8, "licences.gids: set gids or apply, not both"));
+            for (l.groups.entries) |g| {
+                if (!l.gids.containsKey(g.value)) {
+                    try e.append(gpa, try std.fmt.allocPrint(gpa, "licences.gids: no id for group `{s}` of `{s}`", .{ g.value, g.key }));
+                }
+            }
         }
         if (l.apply) |cmd| {
             switch (try list_mod.splitArgs(gpa, cmd)) {
@@ -2093,7 +3039,13 @@ pub fn validate(gpa: Allocator, s: *const schema.Site, lists_dir: ?[]const u8) A
             }
             for (a.probe.entries) |pe| {
                 if (!nameOk(pe.key)) try e.append(gpa, try std.fmt.allocPrint(gpa, "watch.abi_drift.probe.{s}: use letters, digits, `.`, `_` and `-`", .{pe.key}));
-                if (std.mem.trim(u8, pe.value, " \t\r\n").len == 0) try e.append(gpa, try std.fmt.allocPrint(gpa, "watch.abi_drift.probe.{s}: command must not be empty", .{pe.key}));
+                switch (pe.value) {
+                    .text => try e.append(gpa, try std.fmt.allocPrint(gpa, "watch.abi_drift.probe.{s}: a string, a shell command line, was removed in 0.11.0; eb-pipeline runs no shell: give the program and its arguments as an array, such as [\"ldd\", \"--version\"]", .{pe.key})),
+                    .argv => |v| {
+                        const empty = v.len == 0 or std.mem.trim(u8, v[0], " \t\r\n").len == 0;
+                        if (empty) try e.append(gpa, try std.fmt.allocPrint(gpa, "watch.abi_drift.probe.{s}: command must not be empty", .{pe.key}));
+                    },
+                }
             }
             for (a.providers.entries) |pr| {
                 if (!a.probe.containsKey(pr.key)) {
@@ -2110,6 +3062,10 @@ pub fn validate(gpa: Allocator, s: *const schema.Site, lists_dir: ?[]const u8) A
             }
         }
     }
+
+    if (s.easyblocks_pins) |p| try validateEasyblocks(gpa, p, &e);
+    for (s.built_sources, 0..) |b, i| try validateBuiltSource(gpa, i, b, &e);
+    if (s.environment) |env| try validateEnvironment(gpa, env, &e);
 
     if (s.closure) |c| {
         if (!std.mem.eql(u8, c.format, "tar.zst") and

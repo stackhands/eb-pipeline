@@ -25,9 +25,10 @@ eb-pipeline watch [OPTIONS] --site <SITE> --target <TARGET> --build-type <BUILD_
 eb-pipeline audit [OPTIONS] --site <SITE> --target <TARGET> --out-dir <OUT_DIR>
 eb-pipeline closure publish [OPTIONS] --site <SITE> --out <OUT> <MODULES>...
 eb-pipeline closure verify [OPTIONS] --site <SITE> <ARCHIVE>
+eb-pipeline install [OPTIONS] --site <SITE>
 #+end_example
 
-=verify= requires =--build-type= for symmetry with =plan= and does not use it.
+=verify= reads the site file with =[build_types.NAME]= of its =--build-type= applied, as =plan= read it.
 
 =eb-pipeline --help= prints:
 
@@ -50,6 +51,7 @@ Commands:
   watch    Rebuild the recorded installs an EESSI change reaches, in dependency order
   audit    Run eb-stack vulnerability checks and collect rebuild lists
   closure  Publish or verify signed relocatable software closures via eb-local and eb-stack ledger
+  install  Install the release binaries the site file pins, or verify them
   help     Print this message or the help of the given subcommand(s)
 
 Options:
@@ -128,7 +130,7 @@ when several apply: 1, then 78, then 75, then 0. Codes are never summed.
 =eb-pipeline --version= prints the version of the crate, the same for a release and for a build from source:
 
 #+begin_example
-eb-pipeline 0.10.1
+eb-pipeline 0.12.0
 #+end_example
 
 ** Arguments
@@ -151,6 +153,7 @@ Every other command takes only its options.
 | =watch=   | Compare what each recorded install of a target was built against in EESSI with the EESSI that its module environment loads now, and rebuild the installs that a change reaches, in the order of their dependencies. |
 | =audit=   | Run eb-stack vulnerability subcommands for one target and copy any generated rebuild lists to an output directory for =eb-pipeline run --list=.                                                                        |
 | =closure= | Publish or verify signed relocatable software closures through =eb-local closure= and optional =eb-stack ledger= inclusion proofs.                                                                                     |
+| =install= | Install the release binaries =[install]= pins, each checked against its SHA-256, or with =--verify= check the installed ones and write nothing. |
 | =help=    | Print the help of the program, or of the command it names.                                                                                                                                                          |
 
 Two hidden packaging subcommands (=completions= and =man=) emit shell completion scripts and the section 1 manual page from the CLI parser.
@@ -179,14 +182,36 @@ An option with a variable in the table takes its value from that variable when t
 | =--gap-out DIR=             |                         | Run =eb-stack stack gap= and write its report files into =DIR=. Requires =--generation= and =--site=; with only =--check-from-commit= it has no effect. Without it, no gap or shadow subprocess starts.                                                                                          |
 | =--generation NAME=         |                         | Toolchain generation passed to =stack gap=, such as =2026.1=. Requires =--gap-out= and =--site=.                                                                                                                                               |
 | =--shadow=                  |                         | Also run =eb-stack stack shadow --json=, write its JavaScript Object Notation (JSON) output to =DIR/shadow.json=, and preserve its failure when a local recipe shadows the base stack. Requires =--gap-out= and =--site=.                       |
+| =--licences=               |                         | Check every easyconfig of a licensed package in =filesystems.configs_repo= against =[licences]=, as the licence step decides for it. Requires =--site=. |
+| =--installed [ROOT...]=    |                         | Check what is installed under these software trees, or under =licences.audit_roots= when none is named, against =[licences]=. Requires =--site= and an id in =licences.gids= for every group. |
+| =--built-sources=          |                         | Rebuild each =[[built_sources]]= tarball from =HEAD= and compare it with the committed tarball and the SHA-256 its recipes declare; exit 1 on drift. Requires =--site=. |
+| =--write-built-sources=    |                         | Write each =[[built_sources]]= tarball as =HEAD='s content archives, and name each declared SHA-256 that is to change. Requires =--site=. |
 
 =check= writes =INFO [check] NAME: site file is valid= to stderr when the file is valid, where =NAME= is =site.name=.
+With =--licences=, =check= reads every =LETTER/DIR/*.eb= of the recipe repository whose package, the file name up to its first =-=, is licensed (a key of =licences.groups= or a name of =[licences.required]=), and writes an =ERROR [licences]= line for each recipe the licence step would leave unprotected:
+
+- one below its =below_version= threshold, or with none, and no group, unless =licences.exempt= names its package;
+- one at or above its threshold whose text and the patches its =patches= list applies do not carry =-DLICENSE=, =-DREVOKED_KEYS_PATH= and =-lcrypto= or =-lssl=;
+- one at or above its threshold that names a patch outside =patches=, such as a leftover checksum;
+- one that declares a =name=, the directory it installs into, with no group or another group than its file name's package.
+
+It then exits 1. A version that is not plain dotted numbers counts as below its threshold, as in the licence step.
+
+With =--installed=, =check= reads each =ROOT/NAME/VERSION= directory of a package of =licences.groups=, through links, and the =NAME= directory itself, and writes an =ERROR [licences]= line for:
+
+- a version below its threshold, or of a package with none, that lacks the package's group or gives others any permission;
+- a version at or above its threshold whose =bin/= holds no file with the package's =licences.evidence= string, or that has no =bin/=, or whose package has no evidence;
+- a =NAME= directory without the group, or that others can do more than traverse (and traverse only when an exempt version lies below it);
+- an =easybuild/= log directory in a version directory that others can read;
+- a file under the tree's sibling =logs= directory that carries a licence number (=-DLICENSE==) and that others can read.
+
+Each version found as configured gets an =INFO= line beginning =ok=. An empty exempt version and an unreadable =bin/= get a note. The check changes nothing; it exits 1 when it writes an =ERROR= line.
 When =--check-from-commit= runs, =eb-pipeline= forwards =eb-stack='s report and exits with its status; exit 1 means at least one pin is already in the release tag. See [[file:../howto/check-from-commit-pins.org][Check from-commit pins before building]].
 Before that line it writes a =WARN= line for each of these settings:
 
 - =modules.unuse_path= with a first =modules.init= entry that is not an absolute path;
-- =admission.required= without =admission.quota_cmd= and =admission.reservations=, so that =run= refuses with exit 78;
-- =admission.quota_cmd= and =admission.reservations= without =admission.live_jobs_cmd=.
+- =admission.required= without a quota source (=admission.quota_gpfs= or =admission.quota_json=) and =admission.reservations=, so that =run= refuses with exit 78;
+- a quota source and =admission.reservations= without =admission.live_jobs_user=.
 
 Without =--stack-checks=, =check= starts no checks and otherwise behaves as before.
 With it, =check= runs every selected command directly, without =scheduler.launch=:
@@ -334,6 +359,7 @@ UTF-8 byte-order marks and CRLF line endings are accepted.
 | =--result FILE=        | Atomically replace =FILE= with the complete result when the run ends. Without it, no result file is written. An input error leaves an existing =FILE= as it was. It must differ from =--metrics-file=.                              |
 | =--plan-out FILE=      | Atomically replace =FILE= with the plan computed by this invocation before any phase command starts. A dry run writes it too. =FILE= must differ from every result and metrics path.                                               |
 | =--metrics-file FILE=  | Atomically replace =FILE= with Prometheus text when the run ends. Without it, no metrics file is written. A dry run does not write it. It must differ from =--result= and =--resume-result=.                                             |
+| =--summary FILE=       | Append one row per line of the result to =FILE=, as =EASYCONFIG STATUS[: note]=, whatever the run's status; nothing when the run wrote no result. Needs =--result=. |
 | =--resume-result FILE= | Continue from =FILE= when =[resume] enabled= is true and the input digest still matches. Conflicts with =--dry-run=. Without that, exit 2 and no result file. A mismatch, a missing =input_digest=, or an incomplete identity exits 78 and writes the result. |
 | =--shard-plan DIR=     | Read the non-empty units from a plan previously written by =eb-stack stack shard=. The run, its =--plan-out= document and its dry-run output use those units without a shard-planner command.                                   |
 | =--dry-run=            | Print each command of a fresh plan on stdout and start nothing. Conflicts with =--resume-result=. No result file, metrics file or summary is written, even with an output option.                                                           |
@@ -347,7 +373,8 @@ If the plan file cannot be written, =run= exits 1 before starting a phase comman
 When both output files are requested, =run= attempts =--result= first and =--metrics-file= second even if the first write fails, then reports every output failure and exits 1.
 If =--metrics-file= resolves to the same file as either JSON option, =run= exits 2 before it starts work or changes any of those files.
 =--result= may name the same file as =--resume-result=: the complete prior result is read before the completed run atomically replaces it.
-A line that =eb-staged-rebuild= builds passes =RUN_ID-STEM= as its run id, where =STEM= is the easyconfig file name without =.eb=, with =.2=, =.3= and so on added when the list repeats the line.
+A line that =eb-staged-rebuild= builds passes =ebp-= and the first 16 hexadecimal digits of the SHA-256 of =RUN_ID-STEM= as its run id, where =STEM= is the easyconfig file name without =.eb=, with =.2=, =.3= and so on added when the list repeats the line.
+eb-staged-rebuild names the line's generation directory after it, and EasyBuild names an install's lock after the whole install path in one file name, so the id has a fixed length; the build command's note names the =RUN_ID-STEM= it stands for.
 When the OOM count is greater than zero, the preflight is refused, every planned package is recorded as skipped, and the run exits 78.
 The command reads only the =oom=N= summary line from eb-stack; eb-pipeline does not estimate memory itself.
 
@@ -436,6 +463,42 @@ Requires =[closure] enabled = true=.
 | =--ledger-proof FILE=    |                    | Detached =eb-stack= proof packet (defaults to =<archive>.ledger-proof.json=).         |
 | =--ledger-pubkey FILE=   |                    | Ed25519 ledger public key file (overrides =[closure].ledger_pubkey=).                 |
 | =--json=                 |                    | Emit =eb-local closure verify --json= output on stdout.                               |
+
+*** install
+
+| Option        | Variable           | Meaning |
+|---------------+--------------------+---------|
+| =--site FILE= | =EB_PIPELINE_SITE= | The site file; required. |
+| =--verify=    |                    | Download and write nothing: exit 0 when every installed program has its pinned SHA-256, 1 otherwise, with an =ERROR= line for each that does not. |
+| =--tool NAME= |                    | Only this tool of =[[install.tools]]=; repeat for more. Default: every tool. |
+
+Each tool goes to =ROOT/NAME/VERSION/NAME=. A tool whose installed program already has its pinned digest is left as it is. Otherwise the asset is downloaded over HTTPS, or read from =asset_dir=, and checked against =sha256=; from an archive only =member= is read, and checked against =program_sha256=. The program is written beside the old program, asked for =--version=, which must print the version, and renamed over it. One install runs at a time under =ROOT/.install.lock=, and works in a private directory under =ROOT=. It runs no other program: TLS uses the Mozilla root certificates built into eb-pipeline, not a certificate store of the host, and xz and tar are read by eb-pipeline itself. The first failure stops the command with exit 1; a tool installed before it stays.
+
+*** exec clear-locks
+
+=eb-pipeline exec clear-locks= is a step a CI job runs once at the start of a target's run, before any build, to remove the EasyBuild installation locks an earlier run left.
+It is hidden from =--help=, like every =exec= step.
+
+| Option               | Variable | Meaning |
+|----------------------+----------+---------|
+| =--squeue PATH=      |          | Absolute path of Slurm's squeue; required. A relative path is refused with exit 78. |
+| =--job-name NAME=    |          | The name of a build job of this target, as =scheduler.job_name_template= renders it for the build phase, for example =snel-nextProduction-build=; required, repeat for more. |
+| =--site-prefix DIR=  |          | The target's site prefix: also clear the software trees under =DIR/versions/*/software/linux=, at most six levels below =linux=. |
+
+The locks are the entries whose name ends in =.lock= in =$EASYBUILD_INSTALLPATH_SOFTWARE/.locks= and, with =--site-prefix=, in the =.locks= of each software tree under =DIR/versions/*/software/linux=.
+Every other entry stays, such as a lock moved aside as =NAME.lock.stale-JOB=, =NAME.lock.retained-JOB= or =NAME.lock.quarantined-N=.
+Links are removed, never followed.
+Both paths must be absolute and three levels deep, else the step exits 78.
+
+EasyBuild's lock is an empty directory that names no owner, and a build killed with =SIGKILL= leaves it behind, so the step cannot tell which job holds a lock.
+When there is at least one lock, it runs =squeue --all -h -u UID -t RUNNING,SUSPENDED,STOPPED,COMPLETING -o %i:%j= for the user it runs as, without a shell.
+A job in one of these states may still have processes on a node; a pending job has started none.
+- When squeue lists no job named by a =--job-name= (the job the step itself runs in, =SLURM_JOB_ID=, does not count), every lock is removed.
+- When it lists one, every lock stays, each named on stderr as =kept PATH: build job ID (NAME) is alive and may hold it=, and the step exits 0. The next run removes them once that job has ended.
+- When squeue cannot be run or exits non-zero, every lock stays, and the step exits 0.
+
+With a =scheduler.job_name_template= that has no ={target}=, a live build job of another target with the same name also keeps this target's locks.
+A lock that cannot be removed, or a =.locks= that cannot be read, exits 1.
 
 ** Environment
 

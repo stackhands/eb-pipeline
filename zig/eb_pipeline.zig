@@ -41,8 +41,23 @@ const completions_mod = @import("completions.zig");
 const run_mod = @import("run.zig");
 const watch_mod = @import("watch.zig");
 const eessi_mod = @import("eessi.zig");
+const anchor_mod = @import("anchor.zig");
+const built_source_mod = @import("built_source.zig");
+const checkout_mod = @import("checkout.zig");
+const easyblocks_pins_mod = @import("easyblocks_pins.zig");
+const exec_mod = @import("exec.zig");
+const force_flags_mod = @import("force_flags.zig");
+const guest_mod = @import("guest.zig");
+const install_mod = @import("install.zig");
+const kvm_mod = @import("kvm.zig");
+const licence_mod = @import("licence.zig");
+const receipt_mod = @import("receipt.zig");
+const staged_prepare_mod = @import("staged_prepare.zig");
 
 const Allocator = std.mem.Allocator;
+
+extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+extern "c" fn unsetenv(name: [*:0]const u8) c_int;
 
 const WATCH_HELP =
     \\Rebuild the recorded installs an EESSI change reaches, in dependency order
@@ -100,6 +115,7 @@ const ROOT_HELP =
     \\  watch    Rebuild the recorded installs an EESSI change reaches, in dependency order
     \\  audit    Run eb-stack vulnerability checks and collect rebuild lists
     \\  closure  Publish or verify signed relocatable software closures via eb-local and eb-stack ledger
+    \\  install  Install the release binaries the site file pins, or verify them
     \\  help     Print this message or the help of the given subcommand(s)
     \\
     \\Options:
@@ -177,6 +193,9 @@ const ROOT_HELP =
 ;
 
 pub fn main(init: std.process.Init.Minimal) u8 {
+    if (linux.getpid() == 1) {
+        guest_mod.pid1();
+    }
     return runMain(init) catch |err| {
         eb.logPrint("ERROR [main] -: internal error: {s}", .{@errorName(err)});
         return eb.Exit.failed;
@@ -265,10 +284,13 @@ fn dispatchSubcommand(
     if (std.mem.eql(u8, sub, "watch")) return cmdWatch(a, rest, env_map, envp);
     if (std.mem.eql(u8, sub, "audit")) return cmdAudit(a, rest, env_map, envp);
     if (std.mem.eql(u8, sub, "closure")) return cmdClosure(a, rest, env_map, envp);
+    if (std.mem.eql(u8, sub, "install")) return cmdInstall(a, rest, env_map);
     if (std.mem.eql(u8, sub, "status")) return cmdStatus(a, rest, env_map);
     if (std.mem.eql(u8, sub, "metrics")) return cmdMetrics(a, rest, env_map);
     if (std.mem.eql(u8, sub, "completions")) return cmdCompletions(a, rest);
+    if (std.mem.eql(u8, sub, "anchor-hold")) return anchor_mod.waitForever();
     if (std.mem.eql(u8, sub, "man")) return cmdMan(a, rest);
+    if (std.mem.eql(u8, sub, "exec")) return cmdExec(a, rest, env_map, envp);
     if (std.mem.eql(u8, sub, "run-batch")) return cmdRunBatch(a, rest, env_map);
 
     eb.logPrint("error: unrecognized subcommand '{s}'", .{sub});
@@ -349,11 +371,17 @@ fn physicalLogRoot(a: Allocator, s: *schema.Site) !void {
     }
 }
 
-fn loadValidSite(a: Allocator, path: []const u8, lists_dir: ?[]const u8, env_map: zc.env.Env) !union(enum) {
+const LoadSiteResult = union(enum) {
     ok: schema.Site,
     err: struct { code: u8, msg: []const u8 },
-} {
-    const s = switch (try site_mod.load(a, path, env_map)) {
+};
+
+fn loadValidSite(a: Allocator, path: []const u8, lists_dir: ?[]const u8, env_map: zc.env.Env) !LoadSiteResult {
+    return loadValidSiteFor(a, path, lists_dir, null, env_map);
+}
+
+fn loadValidSiteFor(a: Allocator, path: []const u8, lists_dir: ?[]const u8, build_type: ?[]const u8, env_map: zc.env.Env) !LoadSiteResult {
+    const s = switch (try site_mod.loadFor(a, path, env_map, build_type)) {
         .ok => |st| st,
         .err => |m| return .{ .err = .{ .code = eb.Exit.usage, .msg = m } },
     };
@@ -585,14 +613,15 @@ fn cmdExplain(a: Allocator, args: []const []const u8, env_map: zc.env.Env) !u8 {
         return failUsage(try std.fmt.allocPrint(a, "{s} must be non-empty and contain no control characters", .{opt}));
     }
     const sp = site_path orelse return failUsage("the following required arguments were not provided:\n  --site <SITE>");
-    const s = switch (try loadValidSite(a, sp, null, env_map)) {
+    const s = switch (try loadValidSiteFor(a, sp, null, build_type, env_map)) {
         .ok => |st| st,
         .err => |e| return failWith(e.code, e.msg),
     };
     const sf = try siteFileCanonical(a, sp);
+    const self_bin = try eb.selfExeOrDefault(a);
     const res = switch (fmt) {
-        .json => try resolve.explainJson(a, &s, sf, target, build_type, "eb-pipeline"),
-        .toml => try resolve.explainToml(a, &s, sf, target, build_type, "eb-pipeline"),
+        .json => try resolve.explainJson(a, &s, sf, target, build_type, self_bin),
+        .toml => try resolve.explainToml(a, &s, sf, target, build_type, self_bin),
     };
     switch (res) {
         .ok => |text| {
@@ -605,6 +634,224 @@ fn cmdExplain(a: Allocator, args: []const []const u8, env_map: zc.env.Env) !u8 {
 
 // ---------- Subcommand: check ----------
 
+fn licenceConfigFromSchema(a: Allocator, l: *const schema.Licences) !licence_mod.Config {
+    var licensed: std.ArrayList([]const u8) = .empty;
+    for (l.groups.entries) |e| try licensed.append(a, e.key);
+    if (l.required) |r| {
+        for (r.software) |sw| try licensed.append(a, sw);
+    }
+    var groups: std.StringHashMapUnmanaged(licence_mod.Group) = .empty;
+    for (l.groups.entries) |e| {
+        try groups.put(a, e.key, .{
+            .name = e.value,
+            .gid = l.gids.get(e.value) orelse 0,
+        });
+    }
+    var below: std.StringHashMapUnmanaged([]const u8) = .empty;
+    for (l.below_version.entries) |e| {
+        try below.put(a, e.key, e.value);
+    }
+    return .{
+        .licensed = try licensed.toOwnedSlice(a),
+        .groups = groups,
+        .below = below,
+    };
+}
+
+fn checkBuiltSources(a: Allocator, s: *const schema.Site, write: bool, envp: zc.proc.Envp) !u8 {
+    const name = s.site.name;
+    const repo = s.filesystems.configs_repo orelse
+        return failUsage("--built-sources: filesystems.configs_repo names no recipe repository");
+    if (s.built_sources.len == 0) {
+        return failUsage("--built-sources: the site file has no [[built_sources]]");
+    }
+    var code: u8 = eb.Exit.ok;
+    for (s.built_sources) |*b| {
+        switch (try built_source_mod.run(a, b, repo, write, envp)) {
+            .ok => |o| {
+                for (o.notes) |n| eb.logPrint("INFO [built-sources] {s}: {s}", .{ name, n });
+                for (o.problems) |p| eb.logPrint("ERROR [built-sources] {s}: {s}", .{ name, p });
+                if (o.problems.len == 0) {
+                    eb.logPrint("INFO [built-sources] {s}: {s}: HEAD's {s} archives to {s}", .{ name, b.tarball, b.tree, o.digest });
+                } else {
+                    code = eb.Exit.failed;
+                }
+            },
+            .err => |msg| {
+                return failWith(eb.Exit.failed, try std.fmt.allocPrint(a, "built source {s}: {s}", .{ b.tarball, msg }));
+            },
+        }
+    }
+    return code;
+}
+
+fn checkLicenceRecipes(a: Allocator, s: *const schema.Site) !u8 {
+    const name = s.site.name;
+    const l = if (s.licences) |*lic| (if (lic.enabled) lic else null) else null;
+    const lic = l orelse return failUsage("--licences: the site file has no enabled [licences] table");
+    const repo = s.filesystems.configs_repo orelse
+        return failUsage("--licences: filesystems.configs_repo names no recipe repository");
+    const cfg = try licenceConfigFromSchema(a, lic);
+    const r = licence_mod.checkRecipes(a, &cfg, lic.exempt, repo) catch |err| {
+        const detail = if (zc.sys.asError(err)) |se| try eb.formatOsError(a, se) else @errorName(err);
+        return failWith(eb.Exit.failed, try std.fmt.allocPrint(a, "--licences: cannot read {s}: {s}", .{ repo, detail }));
+    };
+    for (r.notes) |n| eb.logPrint("INFO [licences] {s}: {s}", .{ name, n });
+    for (r.problems) |p| eb.logPrint("ERROR [licences] {s}: {s}", .{ name, p });
+    if (r.problems.len > 0) {
+        eb.logPrint(
+            "ERROR [licences] {s}: {d} licence-enforcement problem(s): below its threshold a licensed installation needs a group, at or above it the key check, and nothing may have neither",
+            .{ name, r.problems.len },
+        );
+        return eb.Exit.failed;
+    }
+    eb.logPrint(
+        "INFO [licences] {s}: {d} group-managed and {d} self-enforcing easyconfigs, all covered",
+        .{ name, r.restricted, r.exempt },
+    );
+    return eb.Exit.ok;
+}
+
+fn checkLicenceInstalled(a: Allocator, s: *const schema.Site, raw_roots: []const []const u8) !u8 {
+    const name = s.site.name;
+    const l = if (s.licences) |*lic| (if (lic.enabled) lic else null) else null;
+    const lic = l orelse return failUsage("--installed: the site file has no enabled [licences] table");
+    var roots: std.ArrayList([]const u8) = .empty;
+    if (raw_roots.len == 0) {
+        for (lic.audit_roots) |pat| {
+            const expanded = try licence_mod.expandRoot(a, pat);
+            for (expanded) |ep| try roots.append(a, ep);
+        }
+    } else {
+        for (raw_roots) |rt| try roots.append(a, rt);
+    }
+    if (roots.items.len == 0) {
+        return failUsage("--installed: no software tree named, and licences.audit_roots matches none");
+    }
+    for (lic.groups.entries) |e| {
+        if (!lic.gids.containsKey(e.value)) {
+            return failUsage(try std.fmt.allocPrint(
+                a,
+                "--installed: licences.gids has no id for group `{s}` of `{s}`; the check compares numeric group ids and reads no group database",
+                .{ e.value, e.key },
+            ));
+        }
+    }
+    var evidence: std.StringHashMapUnmanaged([]const u8) = .empty;
+    for (lic.evidence.entries) |e| try evidence.put(a, e.key, e.value);
+    var names: std.AutoHashMapUnmanaged(u32, []const u8) = .empty;
+    for (lic.gids.entries) |e| try names.put(a, e.value, e.key);
+    const cfg = try licenceConfigFromSchema(a, lic);
+    const r = try licence_mod.checkInstalled(a, &cfg, &evidence, &names, roots.items);
+    for (r.ok) |o| eb.logPrint("INFO [licences] {s}: ok {s}", .{ name, o });
+    for (r.notes) |n| eb.logPrint("INFO [licences] {s}: {s}", .{ name, n });
+    for (r.problems) |p| eb.logPrint("ERROR [licences] {s}: {s}", .{ name, p });
+    if (r.problems.len > 0) {
+        eb.logPrint(
+            "ERROR [licences] {s}: {d} problem(s) across {d} installation(s) of licensed software: fix a group problem with chgrp -R and chmod -R o-rwx as the tree's owner, a logs problem with chmod -R o-rwx; never restrict an exempt installation reported as enforcing its own licence",
+            .{ name, r.problems.len, r.checked },
+        );
+        return eb.Exit.failed;
+    }
+    eb.logPrint(
+        "INFO [licences] {s}: {d} installation(s) of licensed software, all as configured",
+        .{ name, r.checked },
+    );
+    return eb.Exit.ok;
+}
+
+const CheckArgs = struct {
+    site_path: ?[]const u8 = null,
+    lists_dir: ?[]const u8 = null,
+    probe_tools: bool = false,
+    list_path: ?[]const u8 = null,
+    target: ?[]const u8 = null,
+    checks: []const stack_checks.StackCheck = &.{},
+    check_from_commit: bool = false,
+    fc_opts: from_commit.Options = .{},
+    gap_args: gap.GapArgs = .{},
+    licences: bool = false,
+    installed: ?[]const []const u8 = null,
+    built_sources: ?bool = null,
+};
+
+fn runCheck(a: Allocator, ca: CheckArgs, env_map: zc.env.Env, envp: zc.proc.Envp) !u8 {
+    var loaded_site: ?schema.Site = null;
+    if (ca.site_path) |sp| {
+        const s = switch (try loadValidSiteFor(a, sp, ca.lists_dir, null, env_map)) {
+            .ok => |st| st,
+            .err => |e| return failWith(e.code, e.msg),
+        };
+        // Each build type is the file as its runs read it.
+        for (s.build_types.entries) |ent| {
+            switch (try loadValidSiteFor(a, sp, ca.lists_dir, ent.key, env_map)) {
+                .ok => {},
+                .err => |e| return failWith(e.code, e.msg),
+            }
+        }
+        loaded_site = s;
+    } else if (!ca.check_from_commit or ca.checks.len > 0) {
+        return failUsage("pass --site or --check-from-commit with --list");
+    }
+
+    var code: u8 = eb.Exit.ok;
+    if (loaded_site) |*s| {
+        if (s.modules.init.len > 0 and s.modules.unuse_path and !std.mem.startsWith(u8, s.modules.init[0], "/")) {
+            eb.logPrint(
+                "WARN [check] {s}: modules.unuse_path clears MODULEPATH before the purge, so `{s}` has no path to load from; load it by absolute path or drop unuse_path",
+                .{ s.site.name, s.modules.init[0] },
+            );
+        }
+        if (s.admissionOn()) |adm| {
+            if (adm.required and (!adm.observesQuota() or adm.reservations == null)) {
+                eb.logPrint("WARN [check] {s}: admission.required is set without a quota source (quota_gpfs or quota_json) and reservations; `run` will refuse with exit 78", .{s.site.name});
+            }
+            if (adm.live_jobs_user == null and adm.observesQuota() and adm.reservations != null) {
+                eb.logPrint("WARN [check] {s}: admission.live_jobs_user is unset; stack admit then counts every other job's reservation, including those of jobs that ended without removing theirs", .{s.site.name});
+            }
+        }
+        if (ca.probe_tools) {
+            const probs = try host.localProblems(a, s, env_map);
+            for (probs) |p| eb.logPrint("WARN [check] {s}: {s}", .{ s.site.name, p });
+            if (try host.ebProblem(a, s, env_map, envp)) |p| eb.logPrint("WARN [check] {s}: {s}", .{ s.site.name, p });
+            if (try tools.checkVersions(a, s, true, env_map, envp)) |prob| {
+                return failUsage(prob);
+            }
+        }
+        if (ca.checks.len > 0) {
+            if (try stack_checks.run(a, s, ca.list_path.?, ca.target, ca.checks, env_map, envp)) |err| {
+                return failWith(err.code, err.msg);
+            }
+        }
+        if (try gap.run(a, s, ca.gap_args, env_map, envp)) |err| {
+            return failWith(err.code, err.msg);
+        }
+        eb.logPrint("INFO [check] {s}: site file is valid", .{s.site.name});
+        if (ca.licences) {
+            code = try checkLicenceRecipes(a, s);
+        }
+        if (ca.built_sources) |write| {
+            const c = try checkBuiltSources(a, s, write, envp);
+            if (c != eb.Exit.ok) code = c;
+        }
+        if (ca.installed) |roots| {
+            const c = try checkLicenceInstalled(a, s, roots);
+            if (c != eb.Exit.ok) code = c;
+        }
+    }
+
+    if (ca.check_from_commit) {
+        const s_ptr: ?*const schema.Site = if (loaded_site) |*s| s else null;
+        switch (try from_commit.run(a, s_ptr, ca.list_path.?, ca.fc_opts, env_map, envp)) {
+            .ok => |fc| if (fc != 0) {
+                code = fc;
+            },
+            .err => |e| return failWith(e.code, e.msg),
+        }
+    }
+    return code;
+}
+
 fn cmdCheck(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.proc.Envp) !u8 {
     var site_path: ?[]const u8 = env_map.get("EB_PIPELINE_SITE");
     var lists_dir: ?[]const u8 = env_map.get("EB_PIPELINE_LISTS_DIR");
@@ -616,12 +863,17 @@ fn cmdCheck(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: z
     var check_from_commit = false;
     var fc_opts: from_commit.Options = .{};
     var gap_args: gap.GapArgs = .{};
+    var licences = false;
+    var installed_set = false;
+    var installed_roots: std.ArrayList([]const u8) = .empty;
+    var built_sources = false;
+    var write_built_sources = false;
 
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
         if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
-            _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline check [OPTIONS]\n\nOptions:\n      --site <SITE>                  Site file [env: EB_PIPELINE_SITE=]\n      --lists-dir <LISTS_DIR>        Directory that must hold every build list a target names\n      --list <LIST>                  Build list or easystack to pass to requested eb-stack checks\n      --target <TARGET>              Limit target-dependent settings to this target\n      --probe-tools                  Check configured helper tool versions\n      --stack-checks <CHECKS>        Comma-separated eb-stack checks\n      --check-from-commit            Verify --from-commit pins via eb-stack\n      --gap-out <DIR>                Write gap analysis report directory\n      --generation <NAME>            Target generation for gap analysis\n      --shadow                       Run shadow gap check\n  -h, --help                         Print help\n");
+            _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline check [OPTIONS]\n\nOptions:\n      --site <SITE>                  Site file [env: EB_PIPELINE_SITE=]\n      --lists-dir <LISTS_DIR>        Directory that must hold every build list a target names\n      --list <LIST>                  Build list or easystack to pass to requested eb-stack checks\n      --target <TARGET>              Limit target-dependent settings to this target\n      --probe-tools                  Check configured helper tool versions\n      --stack-checks <CHECKS>        Comma-separated eb-stack checks\n      --check-from-commit            Verify --from-commit pins via eb-stack\n      --gap-out <DIR>                Write gap analysis report directory\n      --generation <NAME>            Target generation for gap analysis\n      --shadow                       Run shadow gap check\n      --licences                     Check every easyconfig of a licensed package in configs_repo\n      --installed [ROOT]...          Check installed software trees against [licences]\n      --built-sources                Rebuild each [[built_sources]] tarball from HEAD and compare\n      --write-built-sources          Write each [[built_sources]] tarball from HEAD\n  -h, --help                         Print help\n");
             return eb.Exit.ok;
         } else if (matchFlagName(arg, "--site")) {
             site_path = takeFlagVal(args, &i, "--site") orelse return failUsage("--site requires a value");
@@ -656,6 +908,21 @@ fn cmdCheck(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: z
             gap_args.generation = takeFlagVal(args, &i, "--generation") orelse return failUsage("--generation requires a value");
         } else if (std.mem.eql(u8, arg, "--shadow")) {
             gap_args.shadow = true;
+        } else if (std.mem.eql(u8, arg, "--licences")) {
+            licences = true;
+        } else if (std.mem.eql(u8, arg, "--installed")) {
+            installed_set = true;
+            while (i + 1 < args.len and !std.mem.startsWith(u8, args[i + 1], "-")) {
+                i += 1;
+                try installed_roots.append(a, args[i]);
+            }
+        } else if (std.mem.startsWith(u8, arg, "--installed=")) {
+            installed_set = true;
+            try installed_roots.append(a, arg["--installed=".len..]);
+        } else if (std.mem.eql(u8, arg, "--built-sources")) {
+            built_sources = true;
+        } else if (std.mem.eql(u8, arg, "--write-built-sources")) {
+            write_built_sources = true;
         } else {
             return failUsage(try std.fmt.allocPrint(a, "unexpected argument `{s}`", .{arg}));
         }
@@ -664,6 +931,11 @@ fn cmdCheck(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: z
     if (target_from_cli and checks.items.len == 0) {
         return failUsage("'--target' requires '--stack-checks <CHECKS>'");
     }
+    if (licences and site_path == null) return failUsage("--licences requires --site");
+    if (installed_set and site_path == null) return failUsage("--installed requires --site");
+    if (built_sources and site_path == null) return failUsage("--built-sources requires --site");
+    if (write_built_sources and site_path == null) return failUsage("--write-built-sources requires --site");
+    if (built_sources and write_built_sources) return failUsage("--write-built-sources cannot be used with --built-sources");
 
     if ((fc_opts.easyconfigs_repo != null or fc_opts.easyblocks_repo != null or fc_opts.easybuild_version != null) and !check_from_commit) {
         return failUsage("--easyconfigs-repo, --easyblocks-repo, and --easybuild-version require --check-from-commit");
@@ -683,61 +955,249 @@ fn cmdCheck(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: z
         }
     }
 
-    var loaded_site: ?schema.Site = null;
-    if (site_path) |sp| {
-        switch (try loadValidSite(a, sp, lists_dir, env_map)) {
-            .ok => |st| loaded_site = st,
-            .err => |e| return failWith(e.code, e.msg),
-        }
-    } else if (!check_from_commit or checks.items.len > 0) {
-        return failUsage("pass --site or --check-from-commit with --list");
-    }
+    return runCheck(a, .{
+        .site_path = site_path,
+        .lists_dir = lists_dir,
+        .probe_tools = probe_tools,
+        .list_path = list_path,
+        .target = target,
+        .checks = checks.items,
+        .check_from_commit = check_from_commit,
+        .fc_opts = fc_opts,
+        .gap_args = gap_args,
+        .licences = licences,
+        .installed = if (installed_set) installed_roots.items else null,
+        .built_sources = if (built_sources or write_built_sources) write_built_sources else null,
+    }, env_map, envp);
+}
 
-    var code: u8 = eb.Exit.ok;
-    if (loaded_site) |*s| {
-        if (s.modules.init.len > 0 and s.modules.unuse_path and !std.mem.startsWith(u8, s.modules.init[0], "/")) {
-            eb.logPrint(
-                "WARN [check] {s}: modules.unuse_path clears MODULEPATH after shell_init, so `{s}` has no path to load from; load it by absolute path or drop unuse_path",
-                .{ s.site.name, s.modules.init[0] },
-            );
-        }
-        if (s.admissionOn()) |adm| {
-            if (adm.required and (adm.quota_cmd == null or adm.reservations == null)) {
-                eb.logPrint("WARN [check] {s}: admission.required is set without quota_cmd and reservations; `run` will refuse with exit 78", .{s.site.name});
-            }
-            if (adm.live_jobs_cmd == null and adm.quota_cmd != null and adm.reservations != null) {
-                eb.logPrint("WARN [check] {s}: admission.live_jobs_cmd is unset; stack admit then counts every other job's reservation, including those of jobs that ended without removing theirs", .{s.site.name});
-            }
-        }
-        if (probe_tools) {
-            const probs = try host.localProblems(a, s, env_map);
-            for (probs) |p| eb.logPrint("WARN [check] {s}: {s}", .{ s.site.name, p });
-            if (try host.ebProblem(a, s, env_map, envp)) |p| eb.logPrint("WARN [check] {s}: {s}", .{ s.site.name, p });
-            if (try tools.checkVersions(a, s, true, env_map, envp)) |prob| {
-                return failUsage(prob);
-            }
-        }
-        if (checks.items.len > 0) {
-            if (try stack_checks.run(a, s, list_path.?, target, checks.items, env_map, envp)) |err| {
-                return failWith(err.code, err.msg);
-            }
-        }
-        if (try gap.run(a, s, gap_args, env_map, envp)) |err| {
-            return failWith(err.code, err.msg);
-        }
-        eb.logPrint("INFO [check] {s}: site file is valid", .{s.site.name});
-    }
+// ---------- Shared Plan/Run Helpers ----------
 
-    if (check_from_commit) {
-        const s_ptr: ?*const schema.Site = if (loaded_site) |*s| s else null;
-        switch (try from_commit.run(a, s_ptr, list_path.?, fc_opts, env_map, envp)) {
-            .ok => |fc| if (fc != 0) {
-                code = fc;
-            },
-            .err => |e| return failWith(e.code, e.msg),
+const FileIdentity = struct {
+    dev: u64,
+    ino: u64,
+    mtime_sec: i64,
+    mtime_nsec: i64,
+
+    fn eql(a_id: FileIdentity, b_id: FileIdentity) bool {
+        return a_id.dev == b_id.dev and a_id.ino == b_id.ino and
+            a_id.mtime_sec == b_id.mtime_sec and a_id.mtime_nsec == b_id.mtime_nsec;
+    }
+};
+
+fn fileIdentity(path: []const u8) ?FileIdentity {
+    const st = zc.fsx.statAt(zc.fsx.cwd, path, true) catch return null;
+    return .{
+        .dev = st.dev,
+        .ino = st.ino,
+        .mtime_sec = st.mtime.sec,
+        .mtime_nsec = st.mtime.nsec,
+    };
+}
+
+fn appendSummary(a: Allocator, result_path: []const u8, summary_path: []const u8) void {
+    const text = eb.readTextFile(a, result_path, 32 * 1024 * 1024) catch return;
+    const parsed = std.json.parseFromSlice(std.json.Value, a, text, .{}) catch |err| {
+        eb.logPrint("WARN [run] -: cannot read {s}: {s}", .{ result_path, @errorName(err) });
+        return;
+    };
+    var rows: std.ArrayList(u8) = .empty;
+    if (parsed.value == .object) {
+        if (parsed.value.object.get("lines")) |lv| {
+            if (lv == .array) {
+                for (lv.array.items) |l| {
+                    if (l != .object) continue;
+                    const ec = if (l.object.get("easyconfig")) |v| (if (v == .string) v.string else "?") else "?";
+                    const st_raw = if (l.object.get("status")) |v| (if (v == .string) v.string else "unknown") else "unknown";
+                    const note_opt: ?[]const u8 = if (l.object.get("note")) |v| (if (v == .string) v.string else null) else null;
+                    const word = std.ascii.allocUpperString(a, st_raw) catch return;
+                    rows.appendSlice(a, ec) catch return;
+                    if (ec.len < 60) {
+                        var pad: usize = 60 - ec.len;
+                        while (pad > 0) : (pad -= 1) rows.append(a, ' ') catch return;
+                    }
+                    rows.append(a, ' ') catch return;
+                    rows.appendSlice(a, word) catch return;
+                    if (note_opt) |n| {
+                        rows.appendSlice(a, ": ") catch return;
+                        rows.appendSlice(a, n) catch return;
+                    }
+                    rows.append(a, '\n') catch return;
+                }
+            }
         }
     }
-    return code;
+    const fd = zc.sys.openat(zc.fsx.cwd, summary_path, .{
+        .ACCMODE = .WRONLY,
+        .CREAT = true,
+        .APPEND = true,
+    }, 0o666) catch |err| {
+        const detail = if (zc.sys.asError(err)) |se| eb.formatOsError(a, se) catch @errorName(err) else @errorName(err);
+        eb.logPrint("WARN [run] -: cannot write {s}: {s}", .{ summary_path, detail });
+        return;
+    };
+    defer zc.sys.close(fd);
+    zc.sys.writeAll(fd, rows.items) catch |err| {
+        const detail = if (zc.sys.asError(err)) |se| eb.formatOsError(a, se) catch @errorName(err) else @errorName(err);
+        eb.logPrint("WARN [run] -: cannot write {s}: {s}", .{ summary_path, detail });
+    };
+}
+
+fn refuseStrays(a: Allocator, s: *const schema.Site, build_type: []const u8, lines: []const list_mod.ListLine) !?[]const u8 {
+    const bt = s.build_types.get(build_type) orelse return null;
+    var bad: usize = 0;
+    for (lines) |l| {
+        const file = if (std.mem.lastIndexOfScalar(u8, l.easyconfig, '/')) |idx| l.easyconfig[idx + 1 ..] else l.easyconfig;
+        var found_opt: ?[]const u8 = null;
+        for (l.args) |arg| {
+            const name = if (std.mem.indexOfScalar(u8, arg, '=')) |eq| arg[0..eq] else arg;
+            if (std.mem.startsWith(u8, name, "--")) {
+                for (bt.refuse_options) |pat| {
+                    if (exec_mod.fnmatch(pat, name)) {
+                        found_opt = name;
+                        break;
+                    }
+                }
+            }
+            if (found_opt != null) break;
+        }
+        var why_buf: ?[]const u8 = null;
+        if (found_opt) |o| {
+            why_buf = try std.fmt.allocPrint(a, "carries {s}", .{o});
+        } else {
+            for (bt.refuse_easyconfigs) |pat| {
+                if (exec_mod.fnmatch(pat, file)) {
+                    why_buf = try std.fmt.allocPrint(a, "builds {s}", .{file});
+                    break;
+                }
+            }
+        }
+        if (why_buf) |why| {
+            eb.logPrint("ERROR [run] -: a {s} build refuses this line, which {s}: {s}", .{ build_type, why, l.raw });
+            bad += 1;
+        }
+    }
+    if (bad == 0) return null;
+    return try std.fmt.allocPrint(
+        a,
+        "{d} line(s) of the list are not built in a {s} build: build_types.{s} refuses them",
+        .{ bad, build_type, build_type },
+    );
+}
+
+fn forceLines(
+    a: Allocator,
+    lines_in: []const list_mod.ListLine,
+    force: []const []const u8,
+) !union(enum) {
+    ok: struct { lines: []list_mod.ListLine, changed: bool },
+    err: []const u8,
+} {
+    for (force) |f| {
+        var ok = f.len > 3 and std.mem.endsWith(u8, f, ".eb");
+        if (ok) {
+            for (f) |b| {
+                if (!(std.ascii.isAlphanumeric(b) or b == '_' or b == '.' or b == '+' or b == '-')) {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if (!ok) {
+            const shown = f[0..@min(f.len, 80)];
+            return .{ .err = try std.fmt.allocPrint(a, "--force `{s}` is not an easyconfig file name", .{shown}) };
+        }
+    }
+    const out = try a.alloc(list_mod.ListLine, lines_in.len);
+    var any = false;
+    for (lines_in, 0..) |l, idx| {
+        var copy = l;
+        var matched = false;
+        for (force) |f| {
+            if (std.mem.startsWith(u8, l.raw, f)) {
+                matched = true;
+                break;
+            }
+        }
+        if (matched) {
+            const new_args = try a.alloc([]u8, l.args.len + 1);
+            @memcpy(new_args[0..l.args.len], l.args);
+            new_args[l.args.len] = try a.dupe(u8, "-f");
+            copy.args = new_args;
+            copy.raw = try std.fmt.allocPrint(a, "{s} -f", .{l.raw});
+            eb.logPrint("INFO [run] -: forced: {s}", .{copy.raw});
+            any = true;
+        }
+        out[idx] = copy;
+    }
+    return .{ .ok = .{ .lines = out, .changed = any } };
+}
+
+fn nameTheEnvironment(a: Allocator, site_name: []const u8, keep: []const []const u8, set_map: schema.StringMap) !void {
+    const cur = zc.env.Env.fromEnvp(@ptrCast(std.c.environ));
+    var removed: std.ArrayList([]const u8) = .empty;
+    for (cur.entries) |entry_z| {
+        const entry = std.mem.span(entry_z);
+        const eq = std.mem.findScalar(u8, entry, '=') orelse continue;
+        const key = entry[0..eq];
+        var keep_it = false;
+        for (keep) |n| {
+            if (std.mem.eql(u8, key, n)) {
+                keep_it = true;
+                break;
+            }
+        }
+        if (!keep_it) {
+            try removed.append(a, try a.dupe(u8, key));
+        }
+    }
+    for (removed.items) |k| {
+        const kz = try a.dupeSentinel(u8, k, 0);
+        _ = unsetenv(kz.ptr);
+    }
+    for (set_map.entries) |e| {
+        const kz = try a.dupeSentinel(u8, e.key, 0);
+        const vz = try a.dupeSentinel(u8, e.value, 0);
+        _ = setenv(kz.ptr, vz.ptr, 1);
+    }
+    const after = zc.env.Env.fromEnvp(@ptrCast(std.c.environ));
+    var kept_count: usize = 0;
+    for (keep) |n| {
+        if (after.get(n) != null) kept_count += 1;
+    }
+    eb.logPrint(
+        "INFO [run] {s}: environment named by the site file: {d} kept, {d} set, {d} removed",
+        .{ site_name, kept_count, set_map.entries.len, removed.items.len },
+    );
+}
+
+fn runGates(
+    a: Allocator,
+    site_path: []const u8,
+    verify_install: bool,
+    licences: bool,
+    built_sources: bool,
+    env_map: zc.env.Env,
+    envp: zc.proc.Envp,
+) !?u8 {
+    if (verify_install) {
+        const c = try runInstall(a, site_path, true, &.{}, env_map);
+        if (c != eb.Exit.ok) {
+            eb.logPrint("ERROR [run] -: install --verify exited {d}; the run is refused", .{c});
+            return eb.Exit.refused;
+        }
+    }
+    if (!(licences or built_sources)) return null;
+    const c = try runCheck(a, .{
+        .site_path = site_path,
+        .licences = licences,
+        .built_sources = if (built_sources) false else null,
+    }, env_map, envp);
+    if (c != eb.Exit.ok) {
+        eb.logPrint("ERROR [run] -: check exited {d}; the run is refused", .{c});
+        return eb.Exit.refused;
+    }
+    return null;
 }
 
 // ---------- Subcommand: plan ----------
@@ -757,12 +1217,13 @@ fn cmdPlan(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc
     var require_offline = false;
     var out_path: ?[]const u8 = null;
     var shard_plan: ?[]const u8 = null;
+    var force_list: std.ArrayList([]const u8) = .empty;
 
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
         if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
-            _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline plan [OPTIONS] --site <SITE> --target <TARGET> --build-type <BUILD_TYPE>\n\nOptions:\n      --site <SITE>              Site file [env: EB_PIPELINE_SITE=]\n      --list <LIST>              Build list or easystack [env: EB_PIPELINE_LIST=]\n      --package-plan <DIR>       Package plan directory\n      --verify-package-plan      Verify package plan checksums\n      --target <TARGET>          Target name [env: EB_PIPELINE_TARGET=]\n      --build-type <BUILD_TYPE>  Build type [env: EB_PIPELINE_BUILD_TYPE=]\n      --run-id <RUN_ID>          Run identifier [env: EB_PIPELINE_RUN_ID=]\n      --log-stamp <LOG_STAMP>    Log directory stamp [env: EB_PIPELINE_LOG_STAMP=]\n      --out <OUT>                Write plan JSON to FILE\n      --shard-plan <DIR>         Precomputed shard plan directory\n      --offline-bundle <DIR>     Offline bundle directory\n      --require-offline          Refuse to run without an offline bundle\n  -h, --help                     Print help\n");
+            _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline plan [OPTIONS] --site <SITE> --target <TARGET> --build-type <BUILD_TYPE>\n\nOptions:\n      --site <SITE>              Site file [env: EB_PIPELINE_SITE=]\n      --list <LIST>              Build list or easystack [env: EB_PIPELINE_LIST=]\n      --package-plan <DIR>       Package plan directory\n      --verify-package-plan      Verify package plan checksums\n      --target <TARGET>          Target name [env: EB_PIPELINE_TARGET=]\n      --build-type <BUILD_TYPE>  Build type [env: EB_PIPELINE_BUILD_TYPE=]\n      --run-id <RUN_ID>          Run identifier [env: EB_PIPELINE_RUN_ID=]\n      --log-stamp <LOG_STAMP>    Log directory stamp [env: EB_PIPELINE_LOG_STAMP=]\n      --out <OUT>                Write plan JSON to FILE\n      --shard-plan <DIR>         Precomputed shard plan directory\n      --offline-bundle <DIR>     Offline bundle directory\n      --require-offline          Refuse to run without an offline bundle\n      --force <EASYCONFIG>       Add -f to lines starting with this easyconfig name\n  -h, --help                     Print help\n");
             return eb.Exit.ok;
         } else if (matchFlagName(arg, "--site")) {
             site_path = takeFlagVal(args, &i, "--site") orelse return failUsage("--site requires a value");
@@ -790,6 +1251,9 @@ fn cmdPlan(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc
             out_path = takeFlagVal(args, &i, "--out") orelse return failUsage("--out requires a value");
         } else if (matchFlagName(arg, "--shard-plan")) {
             shard_plan = takeFlagVal(args, &i, "--shard-plan") orelse return failUsage("--shard-plan requires a value");
+        } else if (matchFlagName(arg, "--force")) {
+            const fv = takeFlagVal(args, &i, "--force") orelse return failUsage("--force requires a value");
+            try force_list.append(a, fv);
         } else {
             return failUsage(try std.fmt.allocPrint(a, "unexpected argument `{s}`", .{arg}));
         }
@@ -842,10 +1306,20 @@ fn cmdPlan(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc
         }
     }
 
-    var s = switch (try loadValidSite(a, sp, null, env_map)) {
+    var s = switch (try site_mod.loadFor(a, sp, env_map, bt)) {
         .ok => |st| st,
-        .err => |e| return failWith(e.code, e.msg),
+        .err => |m| return failUsage(m),
     };
+    const errs = try site_mod.validate(a, &s, null);
+    if (errs.len > 0) {
+        var licence_only = true;
+        for (errs) |e| {
+            eb.logPrint("ERROR [check] {s}: {s}", .{ s.site.name, e });
+            if (!std.mem.startsWith(u8, e, "licences")) licence_only = false;
+        }
+        const code: u8 = if (licence_only) eb.Exit.refused else eb.Exit.usage;
+        return failWith(code, try std.fmt.allocPrint(a, "{d} problem(s) in the site file", .{errs.len}));
+    }
     try physicalLogRoot(a, &s);
 
     const target = switch (try s.targetOrErr(a, tn)) {
@@ -895,6 +1369,22 @@ fn cmdPlan(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc
         input_name = lp;
     }
 
+    if (s.list) |*policy| {
+        for (lines) |l| {
+            if (try plan_mod.writtenRefusal(a, policy, l)) |why| {
+                return failWith(eb.Exit.refused, why);
+            }
+        }
+    }
+    const forced_res = switch (try forceLines(a, lines, force_list.items)) {
+        .ok => |r| r,
+        .err => |msg| return failWith(eb.Exit.refused, msg),
+    };
+    lines = forced_res.lines;
+    if (try refuseStrays(a, &s, bt, lines)) |why| {
+        return failWith(eb.Exit.refused, why);
+    }
+
     if (lines.len == 0) {
         return failUsage(try std.fmt.allocPrint(a, "input {s} holds no lines", .{input_name}));
     }
@@ -910,9 +1400,10 @@ fn cmdPlan(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc
             .build_type = bt,
             .run_id = eff_run_id,
             .log_stamp = eff_stamp,
-            .self_bin = "eb-pipeline",
+            .self_bin = try eb.selfExeOrDefault(a),
         },
         .list_path = input_name,
+        .forced = forced_res.changed,
         .offline_bundle = offline_bundle,
         .offline_wrapper = if (require_offline) sources.?.offline_wrapper else &.{},
         .package_plan_input = pkg_input,
@@ -1119,6 +1610,12 @@ fn writeSummaryWithPendingSignal(
     return err;
 }
 
+fn anchorStop(_: ?*anyopaque) ?i32 {
+    const sig = run_mod.interrupted() orelse return null;
+    if (sig == @as(i32, @backingInt(linux.SIG.INT))) return eb.Exit.sigint;
+    return eb.Exit.sigterm;
+}
+
 // ---------- Subcommand: run ----------
 
 fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.proc.Envp) !u8 {
@@ -1141,13 +1638,18 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
     var dry_run = false;
     var oom_preflight = false;
     var oom_node: ?[]const u8 = null;
+    var summary_path: ?[]const u8 = null;
     var resume_result: ?[]const u8 = null;
+    var verify_install = false;
+    var check_licences = false;
+    var check_built_sources = false;
+    var force_list: std.ArrayList([]const u8) = .empty;
 
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
         if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
-            _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline run [OPTIONS] --site <SITE> --target <TARGET> --build-type <BUILD_TYPE>\n\nOptions:\n      --site <SITE>              Site file [env: EB_PIPELINE_SITE=]\n      --list <LIST>              Build list or easystack [env: EB_PIPELINE_LIST=]\n      --package-plan <DIR>       Package plan directory\n      --verify-package-plan      Verify package plan checksums\n      --target <TARGET>          Target name [env: EB_PIPELINE_TARGET=]\n      --build-type <BUILD_TYPE>  Build type [env: EB_PIPELINE_BUILD_TYPE=]\n      --run-id <RUN_ID>          Run identifier [env: EB_PIPELINE_RUN_ID=]\n      --log-stamp <LOG_STAMP>    Log directory stamp [env: EB_PIPELINE_LOG_STAMP=]\n      --result <FILE>            Write run result JSON to FILE\n      --plan-out <FILE>          Write plan JSON to FILE before running\n      --metrics-file <FILE>      Write Prometheus metrics textfile to FILE\n      --shard-plan <DIR>         Precomputed shard plan directory\n      --dry-run                  Print planned commands without executing\n      --oom-preflight            Check for known OOM recipes before building\n      --node <SPEC>              Node memory spec for --oom-preflight\n      --resume-result <FILE>     Resume from a previous run result JSON\n      --offline-bundle <DIR>     Offline bundle directory\n      --require-offline          Refuse to run without an offline bundle\n  -h, --help                     Print help\n");
+            _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline run [OPTIONS] --site <SITE> --target <TARGET> --build-type <BUILD_TYPE>\n\nOptions:\n      --site <SITE>              Site file [env: EB_PIPELINE_SITE=]\n      --list <LIST>              Build list or easystack [env: EB_PIPELINE_LIST=]\n      --package-plan <DIR>       Package plan directory\n      --verify-package-plan      Verify package plan checksums\n      --target <TARGET>          Target name [env: EB_PIPELINE_TARGET=]\n      --build-type <BUILD_TYPE>  Build type [env: EB_PIPELINE_BUILD_TYPE=]\n      --run-id <RUN_ID>          Run identifier [env: EB_PIPELINE_RUN_ID=]\n      --log-stamp <LOG_STAMP>    Log directory stamp [env: EB_PIPELINE_LOG_STAMP=]\n      --result <FILE>            Write run result JSON to FILE\n      --plan-out <FILE>          Write plan JSON to FILE before running\n      --metrics-file <FILE>      Write Prometheus metrics textfile to FILE\n      --shard-plan <DIR>         Precomputed shard plan directory\n      --dry-run                  Print planned commands without executing\n      --oom-preflight            Check for known OOM recipes before building\n      --node <SPEC>              Node memory spec for --oom-preflight\n      --summary <FILE>           Append one row per line of the result to FILE\n      --resume-result <FILE>     Resume from a previous run result JSON\n      --verify-install           Verify installed binaries before starting\n      --check-licences           Run check --licences before starting\n      --check-built-sources      Run check --built-sources before starting\n      --offline-bundle <DIR>     Offline bundle directory\n      --require-offline          Refuse to run without an offline bundle\n      --force <EASYCONFIG>       Add -f to lines starting with this easyconfig name\n  -h, --help                     Print help\n");
             return eb.Exit.ok;
         } else if (matchFlagName(arg, "--site")) {
             site_path = takeFlagVal(args, &i, "--site") orelse return failUsage("--site requires a value");
@@ -1185,8 +1687,19 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
             oom_preflight = true;
         } else if (matchFlagName(arg, "--node")) {
             oom_node = takeFlagVal(args, &i, "--node") orelse return failUsage("--node requires a value");
+        } else if (matchFlagName(arg, "--summary")) {
+            summary_path = takeFlagVal(args, &i, "--summary") orelse return failUsage("--summary requires a value");
         } else if (matchFlagName(arg, "--resume-result")) {
             resume_result = takeFlagVal(args, &i, "--resume-result") orelse return failUsage("--resume-result requires a value");
+        } else if (std.mem.eql(u8, arg, "--verify-install")) {
+            verify_install = true;
+        } else if (std.mem.eql(u8, arg, "--check-licences")) {
+            check_licences = true;
+        } else if (std.mem.eql(u8, arg, "--check-built-sources")) {
+            check_built_sources = true;
+        } else if (matchFlagName(arg, "--force")) {
+            const fv = takeFlagVal(args, &i, "--force") orelse return failUsage("--force requires a value");
+            try force_list.append(a, fv);
         } else {
             return failUsage(try std.fmt.allocPrint(a, "unexpected argument `{s}`", .{arg}));
         }
@@ -1195,6 +1708,7 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
     if (dry_run and resume_result != null) return failUsage("the argument '--dry-run' cannot be used with '--resume-result <FILE>'");
     if (oom_preflight and oom_node == null) return failUsage("--oom-preflight requires --node");
     if (oom_node != null and !oom_preflight) return failUsage("--node requires --oom-preflight");
+    if (summary_path != null and result_path == null) return failUsage("--summary requires --result");
 
     if (list_from_cli and pkg_from_cli) return failUsage("--list cannot be used with --package-plan");
     if (list_from_cli) pkg_plan_path = null;
@@ -1209,6 +1723,70 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
     const sp = site_path orelse return failUsage("the following required arguments were not provided:\n  --site <SITE>");
     const tn = target_name orelse return failUsage("the following required arguments were not provided:\n  --target <TARGET>");
     const bt = build_type orelse return failUsage("the following required arguments were not provided:\n  --build-type <BUILD_TYPE>");
+
+    if (try runGates(a, sp, verify_install, check_licences, check_built_sources, env_map, envp)) |refused| {
+        return refused;
+    }
+
+    const res_before: ?FileIdentity = if (result_path) |rp| fileIdentity(rp) else null;
+    const code = try cmdRunInner(
+        a,
+        sp,
+        list_path,
+        pkg_plan_path,
+        verify_pkg_plan,
+        tn,
+        bt,
+        run_id,
+        log_stamp,
+        offline_bundle,
+        require_offline,
+        result_path,
+        plan_out,
+        metrics_file,
+        shard_plan,
+        dry_run,
+        oom_node,
+        resume_result,
+        force_list.items,
+        env_map,
+        envp,
+    );
+    if (summary_path) |sum_p| {
+        if (result_path) |rp| {
+            const now = fileIdentity(rp);
+            const changed = if (now) |n| (if (res_before) |b| !n.eql(b) else true) else false;
+            if (changed) appendSummary(a, rp, sum_p);
+        }
+    }
+    return code;
+}
+
+fn cmdRunInner(
+    a: Allocator,
+    sp: []const u8,
+    list_path: ?[]const u8,
+    pkg_plan_path: ?[]const u8,
+    verify_pkg_plan: bool,
+    tn: []const u8,
+    bt: []const u8,
+    run_id: ?[]const u8,
+    log_stamp: ?[]const u8,
+    offline_bundle: ?[]const u8,
+    require_offline: bool,
+    result_path: ?[]const u8,
+    plan_out: ?[]const u8,
+    metrics_file: ?[]const u8,
+    shard_plan: ?[]const u8,
+    dry_run: bool,
+    oom_node: ?[]const u8,
+    resume_result: ?[]const u8,
+    force_list: []const []const u8,
+    init_env_map: zc.env.Env,
+    init_envp: zc.proc.Envp,
+) !u8 {
+    var env_map = init_env_map;
+    var envp = init_envp;
 
     if (validateOptionValue("--build-type", bt)) |opt| return failUsage(try std.fmt.allocPrint(a, "{s} must be non-empty and contain no control characters", .{opt}));
     if (validateOptionValue("--run-id", run_id)) |opt| return failUsage(try std.fmt.allocPrint(a, "{s} must be non-empty and contain no control characters", .{opt}));
@@ -1253,7 +1831,7 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
         }
     }
 
-    var s = switch (try site_mod.load(a, sp, env_map)) {
+    var s = switch (try site_mod.loadFor(a, sp, env_map, bt)) {
         .ok => |st| st,
         .err => |m| return failUsage(m),
     };
@@ -1267,6 +1845,38 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
         const code: u8 = if (licence_only) eb.Exit.refused else eb.Exit.usage;
         return failWith(code, try std.fmt.allocPrint(a, "{d} problem(s) in the site file", .{errs.len}));
     }
+
+    // Before anything starts: apply [environment] refuse/drop/keep/set.
+    if (s.environment) |*env_pol| {
+        for (env_pol.refuse) |n| {
+            if (env_map.get(n)) |v| {
+                if (v.len > 0) {
+                    return failWith(
+                        eb.Exit.refused,
+                        try std.fmt.allocPrint(a, "{s} is set, which environment.refuse names: a run does not start with code loaded through the environment", .{n}),
+                    );
+                }
+            }
+        }
+        var env_mutated = false;
+        for (env_pol.drop) |n| {
+            if (env_map.get(n)) |v| {
+                eb.logPrint("WARN [run] {s}: dropping the inherited {s} ({s})", .{ s.site.name, n, v });
+                const nz = try a.dupeSentinel(u8, n, 0);
+                _ = unsetenv(nz.ptr);
+                env_mutated = true;
+            }
+        }
+        if (env_pol.keep.len > 0 or env_pol.set.entries.len > 0) {
+            try nameTheEnvironment(a, s.site.name, env_pol.keep, env_pol.set);
+            env_mutated = true;
+        }
+        if (env_mutated) {
+            envp = @ptrCast(std.c.environ);
+            env_map = zc.env.Env.fromEnvp(envp);
+        }
+    }
+
     try physicalLogRoot(a, &s);
 
     const target = switch (try s.targetOrErr(a, tn)) {
@@ -1322,12 +1932,40 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
         input_name = lp;
     }
 
+    if (s.list) |*policy| {
+        for (lines) |l| {
+            if (try plan_mod.writtenRefusal(a, policy, l)) |why| {
+                return failWith(eb.Exit.refused, why);
+            }
+        }
+    }
+    const forced_res = switch (try forceLines(a, lines, force_list)) {
+        .ok => |r| r,
+        .err => |msg| return failWith(eb.Exit.refused, msg),
+    };
+    var mut_lines = forced_res.lines;
+    if (try refuseStrays(a, &s, bt, mut_lines)) |why| {
+        return failWith(eb.Exit.refused, why);
+    }
+    var pinned = false;
+    if (s.easyblocks_pins) |*conf| {
+        switch (try easyblocks_pins_mod.apply(a, conf, mut_lines, envp)) {
+            .ok => |r| {
+                mut_lines = r.lines;
+                pinned = r.changed;
+            },
+            .err => |msg| return failWith(eb.Exit.refused, try std.fmt.allocPrint(a, "easyblocks pins: {s}", .{msg})),
+        }
+    }
+    lines = mut_lines;
+
     if (lines.len == 0) {
         return failUsage(try std.fmt.allocPrint(a, "input {s} holds no lines", .{input_name}));
     }
 
     const eff_stamp = log_stamp orelse try eb.nowUtcStamp(a);
     const eff_run_id = run_id orelse eff_stamp;
+    const self_bin = try eb.selfExeOrDefault(a);
 
     var planner: plan_mod.Planner = .{
         .scope = .{
@@ -1337,9 +1975,11 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
             .build_type = bt,
             .run_id = eff_run_id,
             .log_stamp = eff_stamp,
-            .self_bin = "eb-pipeline",
+            .self_bin = self_bin,
         },
         .list_path = input_name,
+        .forced = forced_res.changed,
+        .pinned = pinned,
         .offline_bundle = offline_bundle,
         .offline_wrapper = if (require_offline) sources.?.offline_wrapper else &.{},
         .package_plan_input = pkg_input,
@@ -1358,6 +1998,37 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
     }
 
     run_mod.installHandlers();
+
+    // The admission anchor lives as long as this function: cancelling it on exit.
+    var held_anchor: ?anchor_mod.Anchor = null;
+    defer if (held_anchor) |*anc| anc.cancel(envp);
+    if (!dry_run) {
+        if (s.admissionOn()) |adm| {
+            if (adm.anchor.len > 0) {
+                const aname = try std.fmt.allocPrint(a, "{s}-{s}-admission", .{ planner.scope.run_id, tn });
+                const slurm: anchor_mod.Slurm = .{
+                    .sbatch = s.scheduler.sbatch orelse "",
+                    .squeue = s.scheduler.squeue orelse "",
+                    .scancel = s.scheduler.scancel orelse "",
+                };
+                switch (try anchor_mod.hold(a, slurm, self_bin, adm.anchor, aname, adm.anchor_wait_seconds, 15, anchorStop, null, envp)) {
+                    .ok => |anc| {
+                        held_anchor = anc;
+                        const kz = try a.dupeSentinel(u8, adm.job_id_env, 0);
+                        const vz = try a.dupeSentinel(u8, held_anchor.?.jobId(), 0);
+                        _ = setenv(kz.ptr, vz.ptr, 1);
+                        envp = @ptrCast(std.c.environ);
+                        env_map = zc.env.Env.fromEnvp(envp);
+                        eb.logPrint(
+                            "INFO [admission] {s}: anchor job {s} holds the inode reservations of this run",
+                            .{ tn, held_anchor.?.jobId() },
+                        );
+                    },
+                    .err => |f| return failWith(@intCast(@mod(f.code, 256)), f.msg),
+                }
+            }
+        }
+    }
     const before: ?watch_mod.Listings = if (!dry_run and s.watchOn() != null)
         try watch_mod.listings(a, &planner, lines)
     else
@@ -1505,10 +2176,10 @@ fn cmdVerify(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: 
 
     const sp = site_path orelse return failUsage("the following required arguments were not provided:\n  --site <SITE>");
     const tn = target_name orelse return failUsage("the following required arguments were not provided:\n  --target <TARGET>");
-    _ = build_type orelse return failUsage("the following required arguments were not provided:\n  --build-type <BUILD_TYPE>");
+    const bt = build_type orelse return failUsage("the following required arguments were not provided:\n  --build-type <BUILD_TYPE>");
     const fp = from_path orelse return failUsage("the following required arguments were not provided:\n  --from <FROM>");
 
-    const s = switch (try loadValidSite(a, sp, null, env_map)) {
+    const s = switch (try loadValidSiteFor(a, sp, null, bt, env_map)) {
         .ok => |st| st,
         .err => |e| return failWith(e.code, e.msg),
     };
@@ -1643,7 +2314,7 @@ fn cmdWatch(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: z
     };
     if (try eb.refuseOutputAlias(a, "--result", result_path, &res_inputs)) |e| return failUsage(e);
 
-    const s = switch (try loadValidSite(a, sp, null, env_map)) {
+    const s = switch (try loadValidSiteFor(a, sp, null, bt, env_map)) {
         .ok => |st| st,
         .err => |e| return failWith(e.code, e.msg),
     };
@@ -1667,7 +2338,7 @@ fn cmdWatch(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: z
         .build_type = bt,
         .run_id = eff_run_id,
         .log_stamp = eff_stamp,
-        .self_bin = "eb-pipeline",
+        .self_bin = try eb.selfExeOrDefault(a),
     };
     const log_dir = try scope.logDir(a);
     const list_file = try std.fmt.allocPrint(a, "{s}/watch.list", .{log_dir});
@@ -2306,6 +2977,373 @@ fn cmdClosure(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp:
     return failUsage(try std.fmt.allocPrint(a, "unrecognized closure subcommand '{s}'", .{sub}));
 }
 
+// ---------- Subcommand: install ----------
+
+fn installLogCb(_: ?*anyopaque, msg: []const u8) void {
+    eb.logPrint("INFO [install] -: {s}", .{msg});
+}
+
+fn runInstall(a: Allocator, site_path: []const u8, verify: bool, only: []const []const u8, env_map: zc.env.Env) !u8 {
+    const s = switch (try loadValidSite(a, site_path, null, env_map)) {
+        .ok => |st| st,
+        .err => |e| return failWith(e.code, e.msg),
+    };
+    const inst = if (s.install) |*i| i else return failUsage("the site file has no [install] table");
+    const sel = switch (try install_mod.selected(a, inst, only)) {
+        .ok => |list| list,
+        .err => |e| return failUsage(e),
+    };
+    if (verify) {
+        const bad = try install_mod.verify(a, inst, sel);
+        for (bad) |b| eb.logPrint("ERROR [install] -: {s}", .{b});
+        return if (bad.len == 0) eb.Exit.ok else eb.Exit.failed;
+    }
+    switch (try install_mod.install(a, inst, sel, .{ .func = installLogCb })) {
+        .ok => return eb.Exit.ok,
+        .err => |e| return failWith(eb.Exit.failed, e),
+    }
+}
+
+fn cmdInstall(a: Allocator, args: []const []const u8, env_map: zc.env.Env) !u8 {
+    var site_path: ?[]const u8 = env_map.get("EB_PIPELINE_SITE");
+    var verify = false;
+    var only: std.ArrayList([]const u8) = .empty;
+
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const arg = args[i];
+        if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
+            _ = try eb.writeStdoutChecked(a, "Install the release binaries the site file pins, or verify them\n\nUsage: eb-pipeline install [OPTIONS] --site <SITE>\n\nOptions:\n      --site <SITE>  Site file [env: EB_PIPELINE_SITE=]\n      --verify       Download and write nothing: exit 0 when every installed program has its pinned SHA-256, 1 otherwise\n      --tool <NAME>  Only this tool of [[install.tools]]; repeat for more\n  -h, --help         Print help\n");
+            return eb.Exit.ok;
+        } else if (matchFlagName(arg, "--site")) {
+            site_path = takeFlagVal(args, &i, "--site") orelse return failUsage("--site requires a value");
+        } else if (std.mem.eql(u8, arg, "--verify")) {
+            verify = true;
+        } else if (matchFlagName(arg, "--tool")) {
+            const v = takeFlagVal(args, &i, "--tool") orelse return failUsage("--tool requires a value");
+            try only.append(a, v);
+        } else {
+            return failUsage(try std.fmt.allocPrint(a, "unexpected argument `{s}`", .{arg}));
+        }
+    }
+    const sp = site_path orelse return failUsage("the following required arguments were not provided:\n  --site <SITE>");
+    return runInstall(a, sp, verify, only.items, env_map);
+}
+
+// ---------- Subcommand: exec (hidden node steps) ----------
+
+fn exitFromI32(code: i32) u8 {
+    return @intCast(@mod(code, 256));
+}
+
+fn execCache(
+    a: Allocator,
+    site_path: []const u8,
+    target_name: []const u8,
+    build_type: ?[]const u8,
+    run_id: []const u8,
+    out_path: []const u8,
+    env_map: zc.env.Env,
+) !u8 {
+    if (validateOptionValue("--build-type", build_type)) |opt| {
+        eb.logPrint("ERROR [caches] {s}: {s} must be non-empty and contain no control characters", .{ target_name, opt });
+        return eb.Exit.usage;
+    }
+    if (validateOptionValue("--run-id", run_id)) |opt| {
+        eb.logPrint("ERROR [caches] {s}: {s} must be non-empty and contain no control characters", .{ target_name, opt });
+        return eb.Exit.usage;
+    }
+    const s = switch (try loadValidSiteFor(a, site_path, null, build_type, env_map)) {
+        .ok => |st| st,
+        .err => |e| {
+            eb.logPrint("ERROR [caches] {s}: {s}", .{ target_name, e.msg });
+            return e.code;
+        },
+    };
+    const t = switch (try s.targetOrErr(a, target_name)) {
+        .ok => |tgt| tgt,
+        .err => |msg| {
+            eb.logPrint("ERROR [caches] {s}: {s}", .{ target_name, msg });
+            return eb.Exit.usage;
+        },
+    };
+    const scope: resolve.Scope = .{
+        .site = &s,
+        .site_file = try siteFileCanonical(a, site_path),
+        .target = t,
+        .build_type = build_type,
+        .run_id = run_id,
+        .log_stamp = try eb.nowUtcStamp(a),
+        .self_bin = try eb.selfExeOrDefault(a),
+    };
+    const planner = plan_mod.Planner.init(scope, "");
+    const cmd_opt = switch (try planner.cacheCmd(a)) {
+        .ok => |c| c,
+        .err => |f| {
+            eb.logPrint("ERROR [caches] {s}: {s}", .{ target_name, f.msg });
+            return f.code;
+        },
+    };
+    const cmd = cmd_opt orelse {
+        eb.logPrint("INFO [caches] {s}: no cache command for this target", .{target_name});
+        return eb.Exit.ok;
+    };
+    eb.logPrint("INFO [caches] {s}: start", .{target_name});
+    const env_vars = try planner.scope.env(a);
+    const unset_vars = try planner.scope.eessiUnsetEnv(a);
+    const code = switch (try run_mod.execLogged(a, &cmd, &env_vars, unset_vars, out_path, env_map)) {
+        .ok => |c| c,
+        .err => |f| {
+            eb.logPrint("ERROR [caches] {s}: {s}", .{ target_name, f.msg });
+            return f.code;
+        },
+    };
+    if (code == 0) {
+        eb.logPrint("INFO [caches] {s}: ok", .{target_name});
+    } else {
+        eb.logPrint("ERROR [caches] {s}: cache command exited {d}", .{ target_name, code });
+    }
+    return exitFromI32(code);
+}
+
+fn cmdExec(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.proc.Envp) !u8 {
+    if (args.len == 0) {
+        return failUsage("exec: missing subcommand");
+    }
+    const sub = args[0];
+    const rest = args[1..];
+
+    if (std.mem.eql(u8, sub, "-h") or std.mem.eql(u8, sub, "--help")) {
+        _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline exec <COMMAND>\n\nCommands:\n  rebuild          A staged rebuild when this node has the line's module file, else plain eb\n  job-dir          Resolve and check the job's directory, then run the command\n  commit-pins      Give a bare easybuild-easyconfigs repository the commits a list's --from-commit lines pin\n  shard-paths      Add the installed module trees and robot paths of this environment to a stack shard command\n  licence-apply    Apply the site's licence permissions to what one line installed\n  cache            Run a target's [caches] command\n  modules          Load the site's modules through Lmod, then run the command\n  log-dir          Create DIR and print its physical path as this node resolves it\n  clear-locks      Remove *.lock entries of $EASYBUILD_INSTALLPATH_SOFTWARE/.locks\n  clean-trees      Empty $EASYBUILD_INSTALLPATH_MODULES and $EASYBUILD_INSTALLPATH_SOFTWARE\n  kvm              Run one job script in a disposable KVM guest as this user\n  guest-job        Run a guest job spec (JSON)\n  staged-prepare   eb-staged-rebuild's preparation program\n  update-checkout  Move a checkout to its remote branch and set top-level permissions\n  force-flags      Name the lines of LIST that force a reinstall (-f, --force)\n  guest-home       Check the private home the host selected for a guest job\n  receipt          The admission receipt of a guest phase\n  cache-finalize   Run a site's cache finaliser as [caches] finalize describes it\n  env-dump         Write the environment to FILE, NUL-separated\n  capture          Run the command with its standard output in FILE\n");
+        return eb.Exit.ok;
+    }
+
+    if (std.mem.eql(u8, sub, "clear-locks")) {
+        for (rest) |arg| {
+            if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
+                _ = try eb.writeStdoutChecked(a, "Remove the `*.lock` entries of $EASYBUILD_INSTALLPATH_SOFTWARE/.locks, the EasyBuild installation locks an earlier run left, unless a build job that may hold them is alive.\n\nUsage: eb-pipeline exec clear-locks [OPTIONS] --squeue <SQUEUE> --job-name <JOB_NAMES>\n\nOptions:\n      --site-prefix <SITE_PREFIX>  Also remove *.lock entries under PREFIX/versions/*/software/linux\n      --squeue <SQUEUE>            Absolute path of Slurm's squeue, asked for this user's live jobs\n      --job-name <JOB_NAMES>       Name of a build job of this target; repeat for more\n  -h, --help                       Print help\n");
+                return eb.Exit.ok;
+            }
+        }
+        return exec_mod.dispatch(a, args);
+    }
+
+    if (std.mem.eql(u8, sub, "cache")) {
+        var site_path: ?[]const u8 = env_map.get("EB_PIPELINE_SITE");
+        var target_name: ?[]const u8 = env_map.get("EB_PIPELINE_TARGET");
+        var build_type: ?[]const u8 = null;
+        var run_id: ?[]const u8 = null;
+        var log_path: ?[]const u8 = null;
+        var i: usize = 0;
+        while (i < rest.len) : (i += 1) {
+            const arg = rest[i];
+            if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
+                _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline exec cache [OPTIONS] --site <SITE> --target <TARGET> --run-id <RUN_ID> --log <LOG>\n");
+                return eb.Exit.ok;
+            } else if (matchFlagName(arg, "--site")) {
+                site_path = takeFlagVal(rest, &i, "--site") orelse return failUsage("--site requires a value");
+            } else if (matchFlagName(arg, "--target")) {
+                target_name = takeFlagVal(rest, &i, "--target") orelse return failUsage("--target requires a value");
+            } else if (matchFlagName(arg, "--build-type")) {
+                build_type = takeFlagVal(rest, &i, "--build-type") orelse return failUsage("--build-type requires a value");
+            } else if (matchFlagName(arg, "--run-id")) {
+                run_id = takeFlagVal(rest, &i, "--run-id") orelse return failUsage("--run-id requires a value");
+            } else if (matchFlagName(arg, "--log")) {
+                log_path = takeFlagVal(rest, &i, "--log") orelse return failUsage("--log requires a value");
+            } else {
+                return failUsage(try std.fmt.allocPrint(a, "unexpected argument `{s}`", .{arg}));
+            }
+        }
+        const sp = site_path orelse return failUsage("--site is required");
+        const tn = target_name orelse return failUsage("--target is required");
+        const rid = run_id orelse return failUsage("--run-id is required");
+        const lp = log_path orelse return failUsage("--log is required");
+        return execCache(a, sp, tn, build_type, rid, lp, env_map);
+    }
+
+    if (std.mem.eql(u8, sub, "licence-apply")) {
+        var step_args: licence_mod.StepArgs = .{};
+        var has_ec = false;
+        var has_status = false;
+        var has_log_dir = false;
+        var has_stem = false;
+        var opts: std.ArrayList([]const u8) = .empty;
+        var licensed: std.ArrayList([]const u8) = .empty;
+        var groups: std.ArrayList([]const u8) = .empty;
+        var below: std.ArrayList([]const u8) = .empty;
+        var i: usize = 0;
+        while (i < rest.len) : (i += 1) {
+            const arg = rest[i];
+            if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
+                _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline exec licence-apply --easyconfig <EC> --status <STATUS> --log-dir <DIR> --stem <STEM> [OPTIONS]\n");
+                return eb.Exit.ok;
+            } else if (matchFlagName(arg, "--easyconfig")) {
+                step_args.easyconfig = takeFlagVal(rest, &i, "--easyconfig") orelse return failUsage("--easyconfig requires a value");
+                has_ec = true;
+            } else if (matchFlagName(arg, "--recipe")) {
+                step_args.recipe = takeFlagVal(rest, &i, "--recipe") orelse return failUsage("--recipe requires a value");
+            } else if (matchFlagName(arg, "--status")) {
+                step_args.status = takeFlagVal(rest, &i, "--status") orelse return failUsage("--status requires a value");
+                has_status = true;
+            } else if (matchFlagName(arg, "--line-option")) {
+                const v = takeFlagVal(rest, &i, "--line-option") orelse return failUsage("--line-option requires a value");
+                try opts.append(a, v);
+            } else if (matchFlagName(arg, "--log-dir")) {
+                step_args.log_dir = takeFlagVal(rest, &i, "--log-dir") orelse return failUsage("--log-dir requires a value");
+                has_log_dir = true;
+            } else if (matchFlagName(arg, "--stem")) {
+                step_args.stem = takeFlagVal(rest, &i, "--stem") orelse return failUsage("--stem requires a value");
+                has_stem = true;
+            } else if (matchFlagName(arg, "--licensed")) {
+                const v = takeFlagVal(rest, &i, "--licensed") orelse return failUsage("--licensed requires a value");
+                try licensed.append(a, v);
+            } else if (matchFlagName(arg, "--group")) {
+                const v = takeFlagVal(rest, &i, "--group") orelse return failUsage("--group requires a value");
+                try groups.append(a, v);
+            } else if (matchFlagName(arg, "--below")) {
+                const v = takeFlagVal(rest, &i, "--below") orelse return failUsage("--below requires a value");
+                try below.append(a, v);
+            } else if (std.mem.eql(u8, arg, "--robot-paths-from-eb")) {
+                step_args.robot_paths_from_eb = true;
+            } else {
+                return failUsage(try std.fmt.allocPrint(a, "unexpected argument `{s}`", .{arg}));
+            }
+        }
+        if (!has_ec or !has_status or !has_log_dir or !has_stem) {
+            return failUsage("exec licence-apply requires --easyconfig, --status, --log-dir, and --stem");
+        }
+        step_args.options = opts.items;
+        step_args.licensed = licensed.items;
+        step_args.groups = groups.items;
+        step_args.below = below.items;
+        return exitFromI32(licence_mod.step(a, &step_args));
+    }
+
+    if (std.mem.eql(u8, sub, "kvm")) {
+        return exitFromI32(kvm_mod.main(a, rest));
+    }
+
+    if (std.mem.eql(u8, sub, "guest-job")) {
+        if (rest.len == 1 and (std.mem.eql(u8, rest[0], "-h") or std.mem.eql(u8, rest[0], "--help"))) {
+            _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline exec guest-job <SPEC>\n");
+            return eb.Exit.ok;
+        }
+        if (rest.len != 1) return failUsage("exec guest-job requires <SPEC>");
+        return exitFromI32(guest_mod.guestJob(a, rest[0]));
+    }
+
+    if (std.mem.eql(u8, sub, "guest-home")) {
+        if (rest.len == 1 and (std.mem.eql(u8, rest[0], "-h") or std.mem.eql(u8, rest[0], "--help"))) {
+            _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline exec guest-home <SELECTED> <VERIFIED>\n");
+            return eb.Exit.ok;
+        }
+        if (rest.len != 2) return failUsage("exec guest-home requires <SELECTED> <VERIFIED>");
+        return exitFromI32(guest_mod.guestHome(a, rest[0], rest[1]));
+    }
+
+    if (std.mem.eql(u8, sub, "receipt")) {
+        if (rest.len == 0) return failUsage("exec receipt requires an operation and arguments");
+        if (rest.len == 1 and (std.mem.eql(u8, rest[0], "-h") or std.mem.eql(u8, rest[0], "--help"))) {
+            _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline exec receipt <ARGS>...\n");
+            return eb.Exit.ok;
+        }
+        return exitFromI32(receipt_mod.main(a, rest));
+    }
+
+    if (std.mem.eql(u8, sub, "staged-prepare")) {
+        var gid: ?u32 = null;
+        var context_path: ?[]const u8 = null;
+        var i: usize = 0;
+        while (i < rest.len) : (i += 1) {
+            const arg = rest[i];
+            if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
+                _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline exec staged-prepare [--gid <GID>] <CONTEXT>\n");
+                return eb.Exit.ok;
+            } else if (matchFlagName(arg, "--gid")) {
+                const raw = takeFlagVal(rest, &i, "--gid") orelse return failUsage("--gid requires a value");
+                gid = std.fmt.parseInt(u32, raw, 10) catch return failUsage(try std.fmt.allocPrint(a, "invalid value `{s}` for --gid", .{raw}));
+            } else if (std.mem.startsWith(u8, arg, "-")) {
+                return failUsage(try std.fmt.allocPrint(a, "unexpected argument `{s}`", .{arg}));
+            } else if (context_path == null) {
+                context_path = arg;
+            } else {
+                return failUsage(try std.fmt.allocPrint(a, "unexpected argument `{s}`", .{arg}));
+            }
+        }
+        const ctx = context_path orelse return failUsage("exec staged-prepare requires <CONTEXT>");
+        return exitFromI32(staged_prepare_mod.main(a, gid, ctx));
+    }
+
+    if (std.mem.eql(u8, sub, "update-checkout")) {
+        var git_bin: ?[]const u8 = null;
+        var repo: ?[]const u8 = null;
+        var branch: ?[]const u8 = null;
+        var modes: ?checkout_mod.Modes = null;
+        var i: usize = 0;
+        while (i < rest.len) : (i += 1) {
+            const arg = rest[i];
+            if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
+                _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline exec update-checkout --git <GIT> --repo <REPO> [--branch <BRANCH>] --modes easyconfigs|easyblocks\n");
+                return eb.Exit.ok;
+            } else if (matchFlagName(arg, "--git")) {
+                git_bin = takeFlagVal(rest, &i, "--git") orelse return failUsage("--git requires a value");
+            } else if (matchFlagName(arg, "--repo")) {
+                repo = takeFlagVal(rest, &i, "--repo") orelse return failUsage("--repo requires a value");
+            } else if (matchFlagName(arg, "--branch")) {
+                branch = takeFlagVal(rest, &i, "--branch") orelse return failUsage("--branch requires a value");
+            } else if (matchFlagName(arg, "--modes")) {
+                const raw = takeFlagVal(rest, &i, "--modes") orelse return failUsage("--modes requires a value");
+                if (std.mem.eql(u8, raw, "easyconfigs")) {
+                    modes = .easyconfigs;
+                } else if (std.mem.eql(u8, raw, "easyblocks")) {
+                    modes = .easyblocks;
+                } else {
+                    return failUsage(try std.fmt.allocPrint(a, "invalid value `{s}` for --modes", .{raw}));
+                }
+            } else {
+                return failUsage(try std.fmt.allocPrint(a, "unexpected argument `{s}`", .{arg}));
+            }
+        }
+        const g = git_bin orelse return failUsage("--git is required");
+        const r = repo orelse return failUsage("--repo is required");
+        const m = modes orelse return failUsage("--modes is required");
+        return exitFromI32(checkout_mod.main(a, g, r, branch, m));
+    }
+
+    if (std.mem.eql(u8, sub, "force-flags")) {
+        var git_bin: ?[]const u8 = null;
+        var sendmail: ?[]const u8 = null;
+        var repo: ?[]const u8 = null;
+        var list_file: ?[]const u8 = null;
+        var i: usize = 0;
+        while (i < rest.len) : (i += 1) {
+            const arg = rest[i];
+            if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
+                _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline exec force-flags --git <GIT> [--sendmail <SENDMAIL>] --repo <REPO> <LIST>\n");
+                return eb.Exit.ok;
+            } else if (matchFlagName(arg, "--git")) {
+                git_bin = takeFlagVal(rest, &i, "--git") orelse return failUsage("--git requires a value");
+            } else if (matchFlagName(arg, "--sendmail")) {
+                sendmail = takeFlagVal(rest, &i, "--sendmail") orelse return failUsage("--sendmail requires a value");
+            } else if (matchFlagName(arg, "--repo")) {
+                repo = takeFlagVal(rest, &i, "--repo") orelse return failUsage("--repo requires a value");
+            } else if (std.mem.startsWith(u8, arg, "-")) {
+                return failUsage(try std.fmt.allocPrint(a, "unexpected argument `{s}`", .{arg}));
+            } else if (list_file == null) {
+                list_file = arg;
+            } else {
+                return failUsage(try std.fmt.allocPrint(a, "unexpected argument `{s}`", .{arg}));
+            }
+        }
+        const g = git_bin orelse return failUsage("--git is required");
+        const r = repo orelse return failUsage("--repo is required");
+        const lf = list_file orelse return failUsage("exec force-flags requires <LIST>");
+        return exitFromI32(force_flags_mod.main(a, g, sendmail, r, lf, envp));
+    }
+
+    return exec_mod.dispatch(a, args);
+}
+
 // ---------- Subcommand: completions (hidden) ----------
 
 fn cmdCompletions(a: Allocator, args: []const []const u8) !u8 {
@@ -2407,4 +3445,16 @@ test "import all Phase 4A/4B modules for unit test discovery" {
     _ = @import("lint.zig");
     _ = @import("select.zig");
     _ = @import("eessi.zig");
+    _ = anchor_mod;
+    _ = built_source_mod;
+    _ = checkout_mod;
+    _ = easyblocks_pins_mod;
+    _ = exec_mod;
+    _ = force_flags_mod;
+    _ = guest_mod;
+    _ = install_mod;
+    _ = kvm_mod;
+    _ = licence_mod;
+    _ = receipt_mod;
+    _ = staged_prepare_mod;
 }

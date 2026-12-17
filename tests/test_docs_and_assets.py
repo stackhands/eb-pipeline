@@ -218,6 +218,17 @@ def test_publish_junit_howto_and_reference_match_eb_junit_cli() -> None:
     assert "=EB_PIPELINE_RESULT=" in ref
 
 
+def test_clear_locks_reference_matches_help() -> None:
+    help_result = run_bin("eb-pipeline", ["exec", "clear-locks", "--help"])
+    assert help_result.returncode == 0, help_result.stderr
+    cli = (REPO_ROOT / "docs/orgmode/reference/cli.org").read_text(encoding="utf-8")
+    section = cli.split("*** exec clear-locks", 1)[1].split("\n** ", 1)[0]
+    for flag in ("--squeue", "--job-name", "--site-prefix"):
+        assert flag in help_result.stdout, flag
+        assert f"={flag} " in section, flag
+    assert "-t RUNNING,SUSPENDED,STOPPED,COMPLETING -o %i:%j" in section
+
+
 def test_retry_list_reference_matches_help_on_resumed_skips() -> None:
     h = run_bin("eb-retry-list", ["--help"])
     assert h.returncode == 0
@@ -288,12 +299,12 @@ def test_ci_real_eb_stack_job_pins_release_and_runs_real_tests() -> None:
         job_lines.append(ln)
     job = "\n".join(job_lines)
 
-    assert "https://github.com/stackhands/eb-stack/releases/download/v0.10.0/" in job
+    assert "https://github.com/stackhands/eb-stack/releases/download/v0.16.0/" in job
     sum_line = next((l for l in job_lines if "sha256sum --check" in l), None)
     assert sum_line is not None
     assert any(len(w) == 64 and all(c in "0123456789abcdefABCDEF" for c in w) for w in sum_line.split())
     assert '>> "$GITHUB_ENV"' in job
-    assert 'grep -Fx "eb-stack 0.10.0"' in job
+    assert 'grep -Fx "eb-stack 0.16.0"' in job
     export_idx = job.find("EB_STACK_REAL=")
     assert export_idx != -1
     test_idx = job.find("pytest")
@@ -303,6 +314,9 @@ def test_ci_real_eb_stack_job_pins_release_and_runs_real_tests() -> None:
 
 def test_release_provenance_covers_binary_archives_and_assets() -> None:
     workflow = (REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    assert "x86_64-unknown-linux-gnu" in workflow
+    assert "GLIBC_2.34" in workflow
+    assert "eb-pipeline-guest-init" in workflow
     assert "uses: actions/attest-build-provenance@" in workflow
     attest = workflow.split("uses: actions/attest-build-provenance@", 1)[1].split("- name: draft release", 1)[0]
     assert "*.tar.xz" in attest

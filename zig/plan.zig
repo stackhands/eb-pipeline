@@ -1,8 +1,9 @@
 //! Plan construction: phases, launch lines, environments, tool calls.
 //!
-//! Emits native Zig library-backed subcommands (`__rebuild-dispatch`,
-//! `__job-dir`, `__module-exec`, `__inventory-emit`) in place of embedded
-//! `sh -c` / `bash -c` scripts and default `eb-where` shell-outs.
+//! The planner is pure. `run` executes the commands built here. Staged
+//! rebuilds go through `exec rebuild`, cache finalisers through
+//! `exec cache-finalize`, and built-in licence permissions through
+//! `exec licence-apply`. No step is an embedded shell script.
 
 const std = @import("std");
 const zc = @import("zig_common");
@@ -76,6 +77,14 @@ pub const PHASES = [_][]const u8{
     "logs",
 };
 
+/// The software tree of a staged rebuild whose trees come from the build
+/// node, as the plan shows it; `exec rebuild --roots-from-env` puts the
+/// node's tree in its place.
+pub const NODE_SOFTWARE = "<EASYBUILD_INSTALLPATH>/software";
+
+/// The module tree counterpart of `NODE_SOFTWARE`.
+pub const NODE_MODULES = "<EASYBUILD_INSTALLPATH>/modules";
+
 pub const Plan = struct {
     schema_version: u32 = 1,
     kind: []const u8 = "plan",
@@ -111,7 +120,17 @@ pub const Unit = struct {
     role: resolve.Role,
     lines: []const list_mod.ListLine,
     footprint: ?u64 = null,
+    /// The lines `eb` runs, one for each of `lines`, when `stack shard
+    /// --materialize` wrote the unit's `.local.list`. `lines` stays the
+    /// line's identity, for logs, selection and resume.
+    exec_lines: ?[]const list_mod.ListLine = null,
     waves: []const []const usize = &.{},
+
+    /// The line `eb` runs for `lines[i]`.
+    pub fn execLine(self: *const Unit, i: usize) list_mod.ListLine {
+        if (self.exec_lines) |e| return e[i];
+        return self.lines[i];
+    }
 };
 
 pub const BuildBatch = struct {
@@ -150,6 +169,11 @@ pub const Planner = struct {
     job_id: ?[]const u8 = null,
     route_digest: ?[]const u8 = null,
     runtime_env: ?resolve.EnvMap = null,
+    /// Whether `--force` gave a line `-f`: the run then builds a copy of
+    /// the list, which `stack shard` reads.
+    forced: bool = false,
+    /// Whether `run` replaced easyblocks pins of the list with their files.
+    pinned: bool = false,
     offline_bundle: ?[]const u8 = null,
     offline_wrapper: []const []const u8 = &.{},
     package_plan_input: ?package_plan.Input = null,
@@ -226,6 +250,10 @@ pub const Planner = struct {
             "package-plan"
         else if (easystack.isEasystack(self.list_path))
             "easystack"
+        else if (self.forced)
+            "forced"
+        else if (self.pinned)
+            "pinned"
         else
             return null;
         const ld = try self.scope.logDir(a);
@@ -331,7 +359,41 @@ pub const Planner = struct {
 
     pub fn shardCmd(self: *const Planner, a: Allocator) !Result(Cmd) {
         const sh = self.site().shardsOn().?;
+        // The trees and robot paths of the shard phase's own environment
+        // are read there, by `exec shard-paths`, which appends them.
         var argv: std.ArrayList([]const u8) = .empty;
+        if (sh.easyconfigs_url != null and sh.easyconfigs_repo != null) {
+            const url = sh.easyconfigs_url.?;
+            const repo = sh.easyconfigs_repo.?;
+            try argv.appendSlice(a, &.{
+                self.scope.self_bin,
+                "exec",
+                "commit-pins",
+                try std.fmt.allocPrint(a, "--git={s}", .{sh.git orelse ""}),
+                try std.fmt.allocPrint(a, "--repo={s}", .{repo}),
+                try std.fmt.allocPrint(a, "--url={s}", .{url}),
+            });
+            for (sh.easyconfigs_fallback_urls) |f| {
+                try argv.append(a, try std.fmt.allocPrint(a, "--fallback-url={s}", .{f}));
+            }
+            try argv.append(a, try std.fmt.allocPrint(a, "--branch={s}", .{sh.easyconfigs_branch}));
+            try argv.append(a, try std.fmt.allocPrint(a, "--list={s}", .{try self.shardList(a)}));
+            try argv.append(a, "--");
+        }
+        if (sh.planning_module_dirs.len > 0 or sh.planning_modulepath_match.len > 0 or sh.planning_robot_paths) {
+            try argv.appendSlice(a, &.{ self.scope.self_bin, "exec", "shard-paths" });
+            for (sh.planning_modulepath_match) |g| {
+                try argv.append(a, try std.fmt.allocPrint(a, "--modulepath-match={s}", .{g}));
+            }
+            for (sh.planning_module_dirs) |d| {
+                try argv.append(a, try std.fmt.allocPrint(a, "--module-dir={s}", .{d}));
+            }
+            if (sh.planning_robot_paths) {
+                try argv.append(a, "--robot-paths");
+                if (sh.easyconfigs_repo != null) try argv.append(a, "--build-robot-paths");
+            }
+            try argv.append(a, "--");
+        }
         try argv.appendSlice(a, &.{
             tools.Tool.eb_stack.bin(self.site()),
             "stack",
@@ -658,8 +720,6 @@ pub const Planner = struct {
             tools.Tool.eb_stack.bin(self.site()),
             "stack",
             "admit",
-            "--quota-cmd",
-            adm.quota_cmd orelse "",
             "--reservations",
             adm.reservations orelse "",
             "--footprint",
@@ -672,7 +732,23 @@ pub const Planner = struct {
         if (adm.lock) |l| try argv.appendSlice(a, &.{ "--lock", l });
         if (adm.margin) |m| try argv.appendSlice(a, &.{ "--margin", try std.fmt.allocPrint(a, "{d}", .{m}) });
         if (adm.unknown_reserve) |u| try argv.appendSlice(a, &.{ "--unknown-reserve", try std.fmt.allocPrint(a, "{d}", .{u}) });
-        if (adm.live_jobs_cmd) |c| try argv.appendSlice(a, &.{ "--live-jobs-cmd", c });
+        if (adm.quota_gpfs) |fs| {
+            try argv.appendSlice(a, &.{
+                "--quota-gpfs",
+                fs,
+                "--quota-user",
+                adm.quota_user orelse "",
+                "--mmlsquota",
+                adm.mmlsquota orelse "",
+            });
+        } else if (adm.quota_json) |j| {
+            try argv.appendSlice(a, &.{ "--quota-json", j });
+        }
+        if (adm.live_jobs_user) |u| {
+            try argv.appendSlice(a, &.{ "--live-jobs-user", u });
+            for (adm.live_jobs_skip) |p| try argv.appendSlice(a, &.{ "--live-jobs-skip", p });
+            try argv.appendSlice(a, &.{ "--squeue", self.site().scheduler.squeue orelse "" });
+        }
         const w = switch (try self.wrapped(a, .short, "admission", argv.items, false)) {
             .ok => |v| v,
             .err => |f| return .{ .err = f },
@@ -699,9 +775,27 @@ pub const Planner = struct {
         return self.stagedEnabled() and wantsRebuild(line) and (try eb.moduleRel(a, line.easyconfig)) != null;
     }
 
+    /// Whether a staged rebuild takes its trees from the node that builds
+    /// the line: with `modules.eessi.site_install`, `exec rebuild --roots-from-env`
+    /// reads the install path there.
+    pub fn stagedRootsFromNode(self: *const Planner) bool {
+        const e = self.site().eessiOn() orelse return false;
+        return e.site_install;
+    }
+
+    fn stagedSoftwareRoot(self: *const Planner, a: Allocator) ![]const u8 {
+        if (self.stagedRootsFromNode()) return NODE_SOFTWARE;
+        return try self.scope.softwareRoot(a);
+    }
+
+    fn stagedModulesRoot(self: *const Planner, a: Allocator) ![]const u8 {
+        if (self.stagedRootsFromNode()) return NODE_MODULES;
+        return try self.scope.modulesRoot(a);
+    }
+
     pub fn moduleBase(self: *const Planner, a: Allocator, line: list_mod.ListLine) !?[]u8 {
         const rel = (try eb.moduleRel(a, line.easyconfig)) orelse return null;
-        const mr = try self.scope.modulesRoot(a);
+        const mr = try self.stagedModulesRoot(a);
         return try std.fmt.allocPrint(a, "{s}/all/{s}", .{ mr, rel });
     }
 
@@ -709,8 +803,21 @@ pub const Planner = struct {
         return try std.fmt.allocPrint(a, "{s}/{s}.rebuild-mode", .{ try self.scope.logDir(a), st });
     }
 
+    /// `ebp-` and the first 16 hex digits of SHA-256(`<run-id>-<stem>`).
+    /// The original `<run-id>-<stem>` is too long for EasyBuild's install lock
+    /// file name under a deep tree; the command note still records it.
     pub fn stagedRunId(self: *const Planner, a: Allocator, st: []const u8) ![]u8 {
-        return try std.fmt.allocPrint(a, "{s}-{s}", .{ self.scope.run_id, st });
+        const material = try std.fmt.allocPrint(a, "{s}-{s}", .{ self.scope.run_id, st });
+        var digest: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(material, &digest, .{});
+        const hex = "0123456789abcdef";
+        var out = try a.alloc(u8, 4 + 16);
+        @memcpy(out[0..4], "ebp-");
+        for (digest[0..8], 0..) |b, i| {
+            out[4 + i * 2] = hex[b >> 4];
+            out[5 + i * 2] = hex[b & 0x0f];
+        }
+        return out;
     }
 
     pub fn inPlaceReason(self: *const Planner, a: Allocator, line: list_mod.ListLine) !?[]u8 {
@@ -718,7 +825,7 @@ pub const Planner = struct {
         return try std.fmt.allocPrint(
             a,
             "no module file {s}/all/<Name>/<version>[.lua] to look for; the rebuild runs as plain eb",
-            .{try self.scope.modulesRoot(a)},
+            .{try self.stagedModulesRoot(a)},
         );
     }
 
@@ -764,12 +871,12 @@ pub const Planner = struct {
             sr
         else if (env_root) |er|
             (if (er.len > 0) er else blk: {
-                const sw = try self.scope.softwareRoot(a);
+                const sw = try self.stagedSoftwareRoot(a);
                 const parent = std.fs.path.dirname(sw) orelse "/";
                 break :blk try std.fs.path.join(a, &.{ parent, ".eb-staged-rebuild" });
             })
         else blk: {
-            const sw = try self.scope.softwareRoot(a);
+            const sw = try self.stagedSoftwareRoot(a);
             const parent = std.fs.path.dirname(sw) orelse "/";
             break :blk try std.fs.path.join(a, &.{ parent, ".eb-staged-rebuild" });
         };
@@ -936,57 +1043,98 @@ pub const Planner = struct {
         return try out.toOwnedSlice(a);
     }
 
-    fn buildLineInner(self: *const Planner, a: Allocator, line: list_mod.ListLine, st: []const u8) !Result(LineInner) {
+    fn buildLineInner(self: *const Planner, a: Allocator, line: list_mod.ListLine, run: list_mod.ListLine, st: []const u8) !Result(LineInner) {
         if (try self.checkLine(a, line)) |f| return .{ .err = f };
         var staged: std.ArrayList([]const u8) = .empty;
         var note: ?[]const u8 = try self.inPlaceReason(a, line);
 
         if (try self.isStaged(a, line)) {
             const r = self.site().rebuildOn().?;
+            const run_id = try self.stagedRunId(a, st);
             try staged.appendSlice(a, &.{
                 tools.Tool.eb_staged_rebuild.bin(self.site()),
                 "run",
                 "--software",
-                try self.scope.softwareRoot(a),
+                try self.stagedSoftwareRoot(a),
                 "--modules",
-                try self.scope.modulesRoot(a),
+                try self.stagedModulesRoot(a),
                 "--backend",
                 r.backend,
                 "--run-id",
-                try self.stagedRunId(a, st),
+                run_id,
             });
             if (try self.scope.stateRoot(a)) |sr| try staged.appendSlice(a, &.{ "--state-root", sr });
             try staged.appendSlice(a, &.{ "--lock-timeout", try std.fmt.allocPrint(a, "{d}", .{r.lock_timeout}) });
             if (r.grace_hours) |g| try staged.appendSlice(a, &.{ "--grace-hours", try std.fmt.allocPrint(a, "{d}", .{g}) });
-            if (r.prepare) |p| try staged.appendSlice(a, &.{ "--prepare", p });
+            if (r.prepare) |p| {
+                try staged.appendSlice(a, &.{ "--prepare", p });
+            } else if (self.site().licencesOn()) |lic| if (!lic.gids.isEmpty()) {
+                try staged.appendSlice(a, &.{
+                    "--prepare",
+                    self.scope.self_bin,
+                    "--prepare-arg=exec",
+                    "--prepare-arg=staged-prepare",
+                });
+                const pkg = try eb.packageOf(a, line.easyconfig);
+                if (try resolve.licenceGroup(a, lic, pkg.name, pkg.version)) |gname| {
+                    if (lic.gids.get(gname)) |gid| {
+                        try staged.append(a, try std.fmt.allocPrint(a, "--prepare-arg=--gid={d}", .{gid}));
+                    }
+                }
+            };
             if (self.scope.ledgerConfig()) |c| try staged.appendSlice(a, &.{ "--ledger-config", c });
             try staged.append(a, "--");
-            note = "a staged rebuild when the build node has the module file, else plain eb; a staged rebuild's exit 2 is a refusal, 75 is pending";
+            note = try std.fmt.allocPrint(
+                a,
+                "a staged rebuild when the build node has the module file, else plain eb; a staged rebuild's exit 2 is a refusal, 75 is pending; eb-staged-rebuild run id {s} is {s}-{s}",
+                .{ run_id, self.scope.run_id, st },
+            );
         }
 
         var options: std.ArrayList([]const u8) = .empty;
-        try options.appendSlice(a, line.args);
+        try options.appendSlice(a, run.args);
         if (self.site().logsOn()) |l| if (l.keep_failed) {
             try options.append(a, try std.fmt.allocPrint(a, "--tmp-logdir={s}", .{try self.tmpLogdir(a, st)}));
         };
 
         var env = try self.scope.lineEnv(a, line.easyconfig);
         const final_opts = try self.withHooksChain(a, options.items, &env);
+        const wrapper = self.site().buildWrapper(line.easyconfig);
 
         var plain: std.ArrayList([]const u8) = .empty;
+        if (wrapper) |w| try plain.appendSlice(a, w);
         try plain.append(a, "eb");
-        try pushEbLine(a, &plain, line.easyconfig, final_opts);
+        try pushEbLine(a, &plain, run.easyconfig, final_opts);
 
         if (staged.items.len > 0) {
-            try pushEbLine(a, &staged, line.easyconfig, final_opts);
-            // Native Zig rebuild dispatcher (replaces `sh -c REBUILD_DISPATCH`!)
+            if (wrapper != null) {
+                return .{ .err = Fail.usage(try std.fmt.allocPrint(
+                    a,
+                    "{s}: build_wrappers names a wrapper for a line that is a staged rebuild; eb-staged-rebuild runs eb itself, so drop the wrapper or the rebuild",
+                    .{line.easyconfig},
+                )) };
+            }
+            try pushEbLine(a, &staged, run.easyconfig, final_opts);
+            const node = self.stagedRootsFromNode();
+            const module: []const u8 = if (node)
+                (try eb.moduleRel(a, line.easyconfig)).?
+            else
+                (try self.moduleBase(a, line)).?;
             var inner: std.ArrayList([]const u8) = .empty;
             try inner.appendSlice(a, &.{
                 self.scope.self_bin,
-                "__rebuild-dispatch",
-                (try self.moduleBase(a, line)).?,
+                "exec",
+                "rebuild",
+                "--module",
+                module,
+                "--mode-file",
                 try self.rebuildModeFile(a, st),
+            });
+            if (node) try inner.append(a, "--roots-from-env");
+            try inner.appendSlice(a, &.{
+                "--staged",
                 try std.fmt.allocPrint(a, "{d}", .{staged.items.len}),
+                "--",
             });
             try inner.appendSlice(a, staged.items);
             try inner.appendSlice(a, plain.items);
@@ -995,8 +1143,8 @@ pub const Planner = struct {
         return .{ .ok = .{ .argv = try plain.toOwnedSlice(a), .env = env, .note = note } };
     }
 
-    pub fn buildCmd(self: *const Planner, a: Allocator, role: resolve.Role, line: list_mod.ListLine, st: []const u8) !Result(Cmd) {
-        var inner = switch (try self.buildLineInner(a, line, st)) {
+    pub fn buildCmd(self: *const Planner, a: Allocator, role: resolve.Role, line: list_mod.ListLine, run: list_mod.ListLine, st: []const u8) !Result(Cmd) {
+        var inner = switch (try self.buildLineInner(a, line, run, st)) {
             .ok => |v| v,
             .err => |f| return .{ .err = f },
         };
@@ -1019,17 +1167,16 @@ pub const Planner = struct {
     pub fn buildBatchSpec(
         self: *const Planner,
         a: Allocator,
-        unit_name: []const u8,
+        unit: *const Unit,
         batch: *const BuildBatch,
-        lines: []const list_mod.ListLine,
         stems: []const []const u8,
     ) !Result(BatchSpec) {
-        const dir = try self.batchDir(a, unit_name, batch.index);
+        const dir = try self.batchDir(a, unit.name, batch.index);
         var waves_out: std.ArrayList([]const BatchItem) = .empty;
         for (batch.waves) |w| {
             var items: std.ArrayList(BatchItem) = .empty;
             for (w) |li| {
-                const inner = switch (try self.buildLineInner(a, lines[li], stems[li])) {
+                const inner = switch (try self.buildLineInner(a, unit.lines[li], unit.execLine(li), stems[li])) {
                     .ok => |v| v,
                     .err => |f| return .{ .err = f },
                 };
@@ -1051,17 +1198,17 @@ pub const Planner = struct {
     pub fn buildBatchCmd(
         self: *const Planner,
         a: Allocator,
-        role: resolve.Role,
-        unit_name: []const u8,
+        unit: *const Unit,
         batch: *const BuildBatch,
-        lines: []const list_mod.ListLine,
         stems: []const []const u8,
         runner_bin: []const u8,
     ) !Result(Cmd) {
-        const spec = switch (try self.buildBatchSpec(a, unit_name, batch, lines, stems)) {
+        const spec = switch (try self.buildBatchSpec(a, unit, batch, stems)) {
             .ok => |v| v,
             .err => |f| return .{ .err = f },
         };
+        const unit_name = unit.name;
+        const role = unit.role;
         var total_lines: usize = 0;
         for (spec.waves) |w| total_lines += w.len;
         const dir = try self.batchDir(a, unit_name, batch.index);
@@ -1131,13 +1278,23 @@ pub const Planner = struct {
         self: *const Planner,
         a: Allocator,
         line: list_mod.ListLine,
+        run: list_mod.ListLine,
         st: []const u8,
         status: []const u8,
         code: []const u8,
     ) !Result(?Cmd) {
         const l = self.site().licencesOn() orelse return .{ .ok = null };
-        const cmd_str = l.apply orelse return .{ .ok = null };
         if (!try self.isLicensed(a, line)) return .{ .ok = null };
+        const inner: []const []const u8 = blk: {
+            if (l.apply) |cmd_str| {
+                switch (try list_mod.splitArgs(a, cmd_str)) {
+                    .ok => |v| break :blk v,
+                    .err => |msg| return .{ .err = Fail.usage(msg) },
+                }
+            }
+            if (l.gids.isEmpty()) return .{ .ok = null };
+            break :blk try self.licenceStep(a, l, line, run, st, status);
+        };
 
         var env = try self.scope.lineEnv(a, line.easyconfig);
         try env.put(a, "EB_PIPELINE_LINE_STATUS", status);
@@ -1150,10 +1307,6 @@ pub const Planner = struct {
         }
         try env.put(a, "EB_PIPELINE_LINE_OPTIONS", try opts_joined.toOwnedSlice(a));
 
-        const inner = switch (try list_mod.splitArgs(a, cmd_str)) {
-            .ok => |v| v,
-            .err => |msg| return .{ .err = Fail.usage(msg) },
-        };
         const w = switch (try self.wrapped(a, .short, "licences", inner, true)) {
             .ok => |v| v,
             .err => |f| return .{ .err = f },
@@ -1164,6 +1317,63 @@ pub const Planner = struct {
             .env = env,
             .note = "runs after every build of a licensed line",
         } };
+    }
+
+    /// `eb-pipeline exec licence-apply` for `line`, which `eb` ran as `run`.
+    fn licenceStep(
+        self: *const Planner,
+        a: Allocator,
+        l: *const schema.Licences,
+        line: list_mod.ListLine,
+        run: list_mod.ListLine,
+        st: []const u8,
+        status: []const u8,
+    ) ![]const []const u8 {
+        var argv: std.ArrayList([]const u8) = .empty;
+        try argv.appendSlice(a, &.{
+            self.scope.self_bin,
+            "exec",
+            "licence-apply",
+            try std.fmt.allocPrint(a, "--easyconfig={s}", .{line.easyconfig}),
+        });
+        if (std.mem.startsWith(u8, run.easyconfig, "/")) {
+            try argv.append(a, try std.fmt.allocPrint(a, "--recipe={s}", .{run.easyconfig}));
+        } else {
+            try argv.append(a, "--robot-paths-from-eb");
+        }
+        try argv.append(a, try std.fmt.allocPrint(a, "--status={s}", .{status}));
+        for (run.args) |o| try argv.append(a, try std.fmt.allocPrint(a, "--line-option={s}", .{o}));
+        try argv.append(a, try std.fmt.allocPrint(a, "--log-dir={s}", .{try self.scope.logDir(a)}));
+        try argv.append(a, try std.fmt.allocPrint(a, "--stem={s}", .{st}));
+
+        var licensed: std.ArrayList([]const u8) = .empty;
+        for (l.groups.entries) |e| try licensed.append(a, e.key);
+        if (l.required) |req| for (req.software) |n| try licensed.append(a, n);
+        sortStrs(licensed.items);
+        var prev: ?[]const u8 = null;
+        for (licensed.items) |n| {
+            if (prev) |p| if (std.mem.eql(u8, p, n)) continue;
+            prev = n;
+            try argv.append(a, try std.fmt.allocPrint(a, "--licensed={s}", .{n}));
+        }
+
+        var group_keys: std.ArrayList([]const u8) = .empty;
+        for (l.groups.entries) |e| try group_keys.append(a, e.key);
+        sortStrs(group_keys.items);
+        for (group_keys.items) |n| {
+            const g = l.groups.get(n).?;
+            const gid = l.gids.get(g) orelse 0;
+            try argv.append(a, try std.fmt.allocPrint(a, "--group={s}={s}:{d}", .{ n, g, gid }));
+        }
+
+        var below_keys: std.ArrayList([]const u8) = .empty;
+        for (l.below_version.entries) |e| try below_keys.append(a, e.key);
+        sortStrs(below_keys.items);
+        for (below_keys.items) |n| {
+            const v = l.below_version.get(n).?;
+            try argv.append(a, try std.fmt.allocPrint(a, "--below={s}={s}", .{ n, v }));
+        }
+        return try argv.toOwnedSlice(a);
     }
 
     pub fn rotateCmd(self: *const Planner, a: Allocator, lock_timeout: bool) !Result(?Cmd) {
@@ -1296,7 +1506,7 @@ pub const Planner = struct {
 
     pub fn cacheCmd(self: *const Planner, a: Allocator) !Result(?Cmd) {
         const c = self.site().cachesOn() orelse return .{ .ok = null };
-        const cmd_str = c.command orelse return .{ .ok = null };
+        if (c.command == null and c.finalize.len == 0) return .{ .ok = null };
         var found_entry: ?schema.CacheTarget = null;
         for (c.targets) |t| {
             if (std.mem.eql(u8, t.target, self.scope.target.name)) {
@@ -1309,10 +1519,25 @@ pub const Planner = struct {
         try env.put(a, "EB_PIPELINE_CACHE_CONFIG", entry.config);
         if (c.bindings) |b| try env.put(a, "EB_PIPELINE_CACHE_BINDINGS", b);
         if (entry.init_module orelse c.init_module) |m| try env.put(a, "EB_PIPELINE_CACHE_INIT_MODULE", m);
+        if (entry.config_sha256) |s| try env.put(a, "EB_PIPELINE_CACHE_CONFIG_SHA256", s);
+        if (c.bindings_sha256) |s| try env.put(a, "EB_PIPELINE_CACHE_BINDINGS_SHA256", s);
+        if (c.modules.len > 0) try env.put(a, "EB_PIPELINE_CACHE_MODULES", try joinWords(a, c.modules));
+        if (entry.keep_env.len > 0) try env.put(a, "EB_PIPELINE_CACHE_KEEP_ENV", try joinWords(a, entry.keep_env));
+        if (self.site().modules.env.len > 0) {
+            try env.put(a, "EB_PIPELINE_CACHE_MODULE_ENV", try moduleEnvJson(a, self.site().modules.env));
+        }
 
-        const inner = switch (try list_mod.splitArgs(a, cmd_str)) {
-            .ok => |v| v,
-            .err => |msg| return .{ .err = Fail.usage(msg) },
+        const inner: []const []const u8 = blk: {
+            if (c.command) |cmd_str| {
+                switch (try list_mod.splitArgs(a, cmd_str)) {
+                    .ok => |v| break :blk v,
+                    .err => |msg| return .{ .err = Fail.usage(msg) },
+                }
+            }
+            var v: std.ArrayList([]const u8) = .empty;
+            try v.appendSlice(a, &.{ self.scope.self_bin, "exec", "cache-finalize", "--" });
+            try v.appendSlice(a, c.finalize);
+            break :blk try v.toOwnedSlice(a);
         };
         const lr = try self.scope.launchWith(a, .cache, "caches", entry.alloc);
         const launch = switch (lr) {
@@ -1330,9 +1555,8 @@ pub const Planner = struct {
         } };
     }
 
-    /// Emit signed per-shard module inventory.
-    /// Uses native `eb-pipeline __inventory-emit` (backed directly by
-    /// `zig_common.inventory`) unless `[site.tools.eb_where] bin` is explicitly set.
+    /// Emit a signed per-shard module inventory after a clean build when
+    /// `[inventory]` is enabled, so login nodes can answer `eb-stack where`.
     pub fn inventoryCmd(self: *const Planner, a: Allocator) !Result(?Cmd) {
         const inv = self.site().inventoryOn() orelse return .{ .ok = null };
         const out_dir = inv.out_dir orelse return .{ .ok = null };
@@ -1348,11 +1572,7 @@ pub const Planner = struct {
             self.scope.run_id;
 
         var inner: std.ArrayList([]const u8) = .empty;
-        if (tools.Tool.eb_where.hasExplicitBin(self.site())) {
-            try inner.appendSlice(a, &.{ tools.Tool.eb_where.bin(self.site()), "emit" });
-        } else {
-            try inner.appendSlice(a, &.{ self.scope.self_bin, "__inventory-emit" });
-        }
+        try inner.appendSlice(a, &.{ tools.Tool.eb_where.bin(self.site()), "emit" });
         try inner.appendSlice(a, &.{
             "--target",
             self.scope.target.name,
@@ -1401,6 +1621,27 @@ pub fn validJobId(s: []const u8) bool {
     if (s.len == 0 or s[0] == '0') return false;
     for (s) |c| if (!std.ascii.isDigit(c)) return false;
     return true;
+}
+
+/// Why `line`, as the build list has it, is refused by `list.refuse_written`,
+/// or null. Run it on the list as read, before `run --force` adds its `-f`.
+pub fn writtenRefusal(a: Allocator, policy: *const schema.ListPolicy, line: list_mod.ListLine) !?[]u8 {
+    for (line.args) |word| {
+        const name = if (std.mem.startsWith(u8, word, "--")) blk: {
+            if (std.mem.indexOfScalar(u8, word, '=')) |eq| break :blk word[0..eq];
+            break :blk word;
+        } else word;
+        for (policy.refuse_written) |r| {
+            if (std.mem.eql(u8, r, name)) {
+                return try std.fmt.allocPrint(
+                    a,
+                    "build list line `{s}`: `{s}` is written in the list, which list.refuse_written refuses; `run --force` forces a line for one run, so take the flag out of the list",
+                    .{ line.raw, name },
+                );
+            }
+        }
+    }
+    return null;
 }
 
 pub fn lineRefusal(a: Allocator, policy: *const schema.ListPolicy, line: list_mod.ListLine) !?[]u8 {
@@ -1570,6 +1811,61 @@ pub fn missingRecipes(a: Allocator, output: []const u8) ![]const []const u8 {
         if (!dup) try out.append(a, try a.dupe(u8, file));
     }
     return try out.toOwnedSlice(a);
+}
+
+fn sortStrs(items: [][]const u8) void {
+    std.mem.sort([]const u8, items, {}, struct {
+        fn less(_: void, x: []const u8, y: []const u8) bool {
+            return std.mem.order(u8, x, y) == .lt;
+        }
+    }.less);
+}
+
+fn joinWords(a: Allocator, parts: []const []const u8) Allocator.Error![]u8 {
+    var buf: std.ArrayList(u8) = .empty;
+    for (parts, 0..) |p, i| {
+        if (i > 0) try buf.append(a, ' ');
+        try buf.appendSlice(a, p);
+    }
+    return buf.toOwnedSlice(a);
+}
+
+/// Compact JSON of `[[modules.env]]`, field order matching serde.
+fn moduleEnvJson(a: Allocator, entries: []const schema.ModuleEnv) Allocator.Error![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.append(a, '[');
+    for (entries, 0..) |e, i| {
+        if (i > 0) try out.append(a, ',');
+        try out.appendSlice(a, "{\"module\":");
+        try eb.writeJsonString(&out, a, e.module);
+        try out.appendSlice(a, ",\"provider\":");
+        if (e.provider) |p| {
+            try eb.writeJsonString(&out, a, p);
+        } else {
+            try out.appendSlice(a, "null");
+        }
+        try out.appendSlice(a, ",\"reason\":");
+        try eb.writeJsonString(&out, a, e.reason);
+        try out.appendSlice(a, ",\"set\":");
+        var keys: std.ArrayList([]const u8) = .empty;
+        for (e.set.entries) |kv| try keys.append(a, kv.key);
+        sortStrs(keys.items);
+        if (keys.items.len == 0) {
+            try out.appendSlice(a, "{}");
+        } else {
+            try out.append(a, '{');
+            for (keys.items, 0..) |k, ki| {
+                if (ki > 0) try out.append(a, ',');
+                try eb.writeJsonString(&out, a, k);
+                try out.append(a, ':');
+                try eb.writeJsonString(&out, a, e.set.get(k).?);
+            }
+            try out.append(a, '}');
+        }
+        try out.append(a, '}');
+    }
+    try out.append(a, ']');
+    return out.toOwnedSlice(a);
 }
 
 fn stemOf(easyconfig: []const u8) []const u8 {
@@ -1909,12 +2205,12 @@ pub fn buildPlan(
 
     // 5. admission
     if (site.admissionOn()) |adm| {
-        if (adm.quota_cmd == null or adm.reservations == null) {
+        if (!adm.observesQuota() or adm.reservations == null) {
             if (adm.required) {
                 try phases.append(a, .{
                     .name = "admission",
                     .status = "refused",
-                    .reason = "admission.required is set but quota_cmd or reservations is missing",
+                    .reason = "admission.required is set but the quota source (quota_gpfs or quota_json) or reservations is missing",
                 });
             } else {
                 try phases.append(a, .{ .name = "admission", .status = "not configured", .reason = "not configured" });
@@ -1952,7 +2248,7 @@ pub fn buildPlan(
                 const li = indices[0];
                 const l = u.lines[li];
                 const s = ss[li];
-                switch (try p.buildCmd(a, u.role, l, s)) {
+                switch (try p.buildCmd(a, u.role, l, u.execLine(li), s)) {
                     .ok => |c| try build_cmds.append(a, c),
                     .err => |f| return .{ .err = f },
                 }
@@ -1962,12 +2258,12 @@ pub fn buildPlan(
                         .err => |f| return .{ .err = f },
                     }
                 }
-                switch (try p.licenceApplyCmd(a, l, s, "<line-status>", "<exit-status>")) {
+                switch (try p.licenceApplyCmd(a, l, u.execLine(li), s, "<line-status>", "<exit-status>")) {
                     .ok => |maybe| if (maybe) |c| try build_cmds.append(a, c),
                     .err => |f| return .{ .err = f },
                 }
             } else {
-                switch (try p.buildBatchCmd(a, u.role, u.name, batch, u.lines, ss, "eb-pipeline")) {
+                switch (try p.buildBatchCmd(a, u, batch, ss, "eb-pipeline")) {
                     .ok => |c| try build_cmds.append(a, c),
                     .err => |f| return .{ .err = f },
                 }
@@ -1980,7 +2276,7 @@ pub fn buildPlan(
                             .err => |f| return .{ .err = f },
                         }
                     }
-                    switch (try p.licenceApplyCmd(a, l, s, "<line-status>", "<exit-status>")) {
+                    switch (try p.licenceApplyCmd(a, l, u.execLine(li), s, "<line-status>", "<exit-status>")) {
                         .ok => |maybe| if (maybe) |c| try build_cmds.append(a, c),
                         .err => |f| return .{ .err = f },
                     }
@@ -2194,6 +2490,26 @@ pub fn readUnits(a: Allocator, dir: []const u8) !Result([]const Unit) {
         }
     }
 
+    // `stack shard --materialize` names the `.local.list` it wrote for
+    // each unit; the build runs those. Absent or null means the verbatim list.
+    const local: ?[]const []const u8 = blk: {
+        const mv = v.object.get("materialized") orelse break :blk null;
+        if (mv == .null) break :blk null;
+        const lists_v = if (mv == .object) mv.object.get("lists") else null;
+        const lists = lists_v orelse return .{ .err = Fail.failed(try std.fmt.allocPrint(a, "{s}: materialized.lists must be an array of file names", .{plan_path})) };
+        if (lists != .array) {
+            return .{ .err = Fail.failed(try std.fmt.allocPrint(a, "{s}: materialized.lists must be an array of file names", .{plan_path})) };
+        }
+        var names: std.ArrayList([]const u8) = .empty;
+        for (lists.array.items) |item| {
+            if (item != .string) {
+                return .{ .err = Fail.failed(try std.fmt.allocPrint(a, "{s}: materialized.lists must be an array of file names", .{plan_path})) };
+            }
+            try names.append(a, item.string);
+        }
+        break :blk try names.toOwnedSlice(a);
+    };
+
     var units: std.ArrayList(Unit) = .empty;
     const addUnit = struct {
         fn call(
@@ -2204,6 +2520,7 @@ pub fn readUnits(a: Allocator, dir: []const u8) !Result([]const Unit) {
             name: []const u8,
             kind: UnitKind,
             role: resolve.Role,
+            local_lists: ?[]const []const u8,
             entry: ?std.json.Value,
         ) !?Fail {
             const ev = entry orelse return null;
@@ -2228,20 +2545,55 @@ pub fn readUnits(a: Allocator, dir: []const u8) !Result([]const Unit) {
                 .err => |f| return f,
             };
             const fp: ?u64 = if (ev.object.get("inode_footprint")) |iv| eb.jsonAsU64(iv) else null;
+            var exec_lines: ?[]const list_mod.ListLine = null;
+            if (local_lists) |names| {
+                const stem_file = if (std.mem.endsWith(u8, file, ".list")) file[0 .. file.len - ".list".len] else file;
+                const local_name = try std.fmt.allocPrint(alloc, "{s}.local.list", .{stem_file});
+                var listed = false;
+                for (names) |n| if (std.mem.eql(u8, n, local_name)) {
+                    listed = true;
+                    break;
+                };
+                if (!listed) {
+                    return Fail.failed(try std.fmt.allocPrint(alloc, "{s}: materialized.lists has no {s} for {s}", .{ pp, local_name, file }));
+                }
+                if (!isOneName(local_name)) {
+                    return Fail.failed(try std.fmt.allocPrint(alloc, "shard plan file `{s}` is not a file name in {s}", .{ local_name, d }));
+                }
+                const lp2 = try std.fs.path.join(alloc, &.{ d, local_name });
+                const lst2 = eb.readTextFile(alloc, lp2, 32 * 1024 * 1024) catch |e| {
+                    return Fail.failed(try std.fmt.allocPrint(alloc, "cannot read {s}: {s}", .{ lp2, @errorName(e) }));
+                };
+                const exec_parsed = switch (try list_mod.parseList(alloc, lst2)) {
+                    .ok => |pl| pl,
+                    .err => |msg| return Fail.usage(msg),
+                };
+                const same = exec_parsed.len == parsed_lines.len and blk: {
+                    for (exec_parsed, parsed_lines) |el, ll| {
+                        if (!std.mem.eql(u8, stemOf(el.easyconfig), stemOf(ll.easyconfig))) break :blk false;
+                    }
+                    break :blk true;
+                };
+                if (!same) {
+                    return Fail.failed(try std.fmt.allocPrint(alloc, "{s}: {s} does not have the lines of {s}, one easyconfig for each, in order", .{ pp, local_name, file }));
+                }
+                exec_lines = exec_parsed;
+            }
             try out.append(alloc, .{
                 .name = name,
                 .kind = kind,
                 .role = role,
                 .lines = parsed_lines,
                 .footprint = fp,
+                .exec_lines = exec_lines,
                 .waves = waves,
             });
             return null;
         }
     }.call;
 
-    if (try addUnit(a, &units, dir, plan_path, "cpu-prerequisites", .cpu_prerequisites, .cpu, v.object.get("cpu_prerequisites"))) |f| return .{ .err = f };
-    if (try addUnit(a, &units, dir, plan_path, "prelude", .prelude, .build, v.object.get("prelude"))) |f| return .{ .err = f };
+    if (try addUnit(a, &units, dir, plan_path, "cpu-prerequisites", .cpu_prerequisites, .cpu, local, v.object.get("cpu_prerequisites"))) |f| return .{ .err = f };
+    if (try addUnit(a, &units, dir, plan_path, "prelude", .prelude, .build, local, v.object.get("prelude"))) |f| return .{ .err = f };
 
     if (v.object.get("shards")) |sv| if (sv == .array) {
         for (sv.array.items, 0..) |s_ent, i| {
@@ -2256,7 +2608,7 @@ pub fn readUnits(a: Allocator, dir: []const u8) !Result([]const Unit) {
             if (!isOneName(name)) {
                 return .{ .err = Fail.failed(try std.fmt.allocPrint(a, "{s}: shards[{d}].name `{s}` is not one file name", .{ plan_path, i, name })) };
             }
-            if (try addUnit(a, &units, dir, plan_path, name, .shard, .build, s_ent)) |f| return .{ .err = f };
+            if (try addUnit(a, &units, dir, plan_path, name, .shard, .build, local, s_ent)) |f| return .{ .err = f };
         }
     };
 

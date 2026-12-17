@@ -211,7 +211,8 @@ fn probeTargetEnv(
     work: []const u8,
     env_map: zc.env.Env,
 ) !union(enum) { ok: struct { probe: eessi.Probe, env: resolve.EnvMap }, err: Fail } {
-    const inner = [_][]const u8{ "env", "-0" };
+    const self_bin = try eb.selfExeOrDefault(a);
+    const inner = [_][]const u8{ self_bin, "exec", "env-dump", "-" };
     const cmd = switch (try planner.planRoleCmd(a, PHASE, &inner)) {
         .ok => |c| c,
         .err => |f| return .{ .err = f },

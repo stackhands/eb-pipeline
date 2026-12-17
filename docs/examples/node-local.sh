@@ -37,7 +37,7 @@ done
 SLURM_JOB_ID=4242 SLURM_JOB_USER=alice exec "$@"
 EOF
 chmod +x run/bin/srun
-sed -e "s#^launch = \"srun\"#launch = \"$WORK/run/bin/srun\"#" \
+sed -e "s#^launch = \"/opt/slurm/bin/srun\"#launch = \"$WORK/run/bin/srun\"#" \
     -e "s#\"/local/#\"$WORK/node/#" \
     -e "s#/opt/site#$WORK/site#g" \
     -e "s#/scratch/alice#$WORK/scratch#g" \

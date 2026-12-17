@@ -83,6 +83,90 @@ pub const StringListMap = struct {
     }
 };
 
+/// Ordered map from string key to a `u32` (`licences.gids`).
+pub const U32Map = struct {
+    entries: []Entry = &.{},
+
+    pub const Entry = struct {
+        key: []const u8,
+        value: u32,
+    };
+
+    pub fn get(self: U32Map, key: []const u8) ?u32 {
+        for (self.entries) |e| {
+            if (std.mem.eql(u8, e.key, key)) return e.value;
+        }
+        return null;
+    }
+
+    pub fn containsKey(self: U32Map, key: []const u8) bool {
+        return self.get(key) != null;
+    }
+
+    pub fn isEmpty(self: U32Map) bool {
+        return self.entries.len == 0;
+    }
+};
+
+/// A TOML value kept for `[build_types.*.set]`, which may set any site value.
+pub const TomlVal = union(enum) {
+    string: []const u8,
+    integer: i64,
+    whole: u64,
+    float: f64,
+    boolean: bool,
+    array: []const TomlVal,
+    table: []const TomlPair,
+    datetime: []const u8,
+};
+
+pub const TomlPair = struct {
+    key: []const u8,
+    value: TomlVal,
+};
+
+/// A `watch.abi_drift.probe` value: a program and its arguments. A string,
+/// a shell command line before 0.11.0, is read only to be refused.
+pub const ProbeCommand = union(enum) {
+    /// The program and its arguments, run with no shell.
+    argv: []const []const u8,
+    /// A shell command line; refused.
+    text: []const u8,
+
+    /// The program and its arguments; empty for a refused string.
+    pub fn argvOf(self: ProbeCommand) []const []const u8 {
+        return switch (self) {
+            .argv => |v| v,
+            .text => &.{},
+        };
+    }
+};
+
+/// Ordered map from fingerprint field to `ProbeCommand`.
+pub const ProbeMap = struct {
+    entries: []Entry = &.{},
+
+    pub const Entry = struct {
+        key: []const u8,
+        value: ProbeCommand,
+    };
+
+    pub fn get(self: ProbeMap, key: []const u8) ?ProbeCommand {
+        for (self.entries) |e| {
+            if (std.mem.eql(u8, e.key, key)) return e.value;
+        }
+        return null;
+    }
+
+    pub fn containsKey(self: ProbeMap, key: []const u8) bool {
+        return self.get(key) != null;
+    }
+
+    pub fn isEmpty(self: ProbeMap) bool {
+        return self.entries.len == 0;
+    }
+};
+
 /// Ordered map from build-type name to `BuildTypeOverride`.
 pub const BuildTypeMap = struct {
     entries: []Entry = &.{},
@@ -174,17 +258,23 @@ pub const SiteInfo = struct {
 
 pub const Scheduler = struct {
     kind: []const u8,
-    launch: []const u8 = "srun",
+    launch: []const u8 = "",
     common_args: []const []const u8 = &.{},
     env: StringMap = .{},
     job_name_template: []const u8 = "{project}-{build}-{phase}",
+    sbatch: ?[]const u8 = null,
+    squeue: ?[]const u8 = null,
+    scancel: ?[]const u8 = null,
 
     pub const fields = [_]FieldDoc{
         .{ .key = "kind", .ty = "string", .default = "", .required = true, .doc = "`slurm` (phases launch through `launch`) or `local` (phases run directly, phase arguments ignored)." },
-        .{ .key = "launch", .ty = "string", .default = "srun", .required = false, .doc = "Launch command for `slurm`." },
+        .{ .key = "launch", .ty = "string", .default = "none", .required = false, .doc = "Launch command for `slurm`, its program by absolute path; required with `slurm`. No program is looked up on PATH." },
         .{ .key = "common_args", .ty = "array of string", .default = "[]", .required = false, .doc = "Arguments added to every launch line, before the per-phase arguments." },
         .{ .key = "env", .ty = "table of string", .default = "{}", .required = false, .doc = "Environment exported to every phase." },
         .{ .key = "job_name_template", .ty = "string", .default = "{project}-{build}-{phase}", .required = false, .doc = "Job name. Placeholders: {project}, {build}, {phase}, {target}." },
+        .{ .key = "sbatch", .ty = "string", .default = "none", .required = false, .doc = "Absolute path of Slurm's sbatch, which submits the admission anchor; required with `admission.anchor`." },
+        .{ .key = "squeue", .ty = "string", .default = "none", .required = false, .doc = "Absolute path of Slurm's squeue, which tells whether the anchor runs and, with `admission.live_jobs_user`, which jobs run; required with either." },
+        .{ .key = "scancel", .ty = "string", .default = "none", .required = false, .doc = "Absolute path of Slurm's scancel, which cancels the anchor when the run ends; required with `admission.anchor`." },
     };
 };
 
@@ -199,7 +289,7 @@ pub const PhaseArgs = struct {
         .{ .key = "plan", .ty = "string", .default = "none", .required = false, .doc = "Launch arguments of the planning phase (`stack shard`), split on whitespace with quotes honoured." },
         .{ .key = "build", .ty = "string", .default = "none", .required = false, .doc = "Launch arguments of build phases." },
         .{ .key = "short", .ty = "string", .default = "none", .required = false, .doc = "Launch arguments of short phases: admission, source prefetch, log handling." },
-        .{ .key = "cpu", .ty = "string", .default = "none", .required = false, .doc = "Launch arguments of CPU-only prerequisite builds; the target's `route` wraps these." },
+        .{ .key = "cpu", .ty = "string", .default = "none", .required = false, .doc = "Launch arguments of CPU-only prerequisite builds; the target's `route` wraps these. Without them, the build role's." },
         .{ .key = "cache", .ty = "string", .default = "none", .required = false, .doc = "Launch arguments of the module cache phase when a cache entry sets none." },
     };
 };
@@ -305,8 +395,8 @@ pub const Target = struct {
         .{ .key = "cpu_target", .ty = "string", .default = "none", .required = false, .doc = "CPU software subdirectory in EESSI form (`x86_64/amd/zen4`, `aarch64/neoverse_v1`), exported through `modules.eessi.cpu_override_var`." },
         .{ .key = "accel_target", .ty = "string", .default = "none", .required = false, .doc = "Accelerator subdirectory in EESSI form (`accel/nvidia/cc90`, `accel/amd/gfx90a`), exported through `modules.eessi.accel_override_var`; empty means none." },
         .{ .key = "site_prefix", .ty = "string", .default = "none", .required = false, .doc = "Install prefix of the target; EASYBUILD_INSTALLPATH and EESSI_SITE_SOFTWARE_PREFIX. Falls back to `filesystems.install_root`. With `modules.eessi.site_install`, EESSI-extend replaces EASYBUILD_INSTALLPATH when it loads; `explain` shows its path as `install_note`." },
-        .{ .key = "software_root", .ty = "string", .default = "<install prefix>/software", .required = false, .doc = "Live software root of the target; passed to eb-staged-rebuild `--software`. Required for staged rebuilds with `modules.eessi.site_install`: the `software` directory under the EESSI-extend install path." },
-        .{ .key = "modules_root", .ty = "string", .default = "<install prefix>/modules", .required = false, .doc = "Live modules root of the target; passed to eb-staged-rebuild `--modules` and searched for installed modules at `<modules_root>/all/<Name>/<version>[.lua]`. Required for staged rebuilds with `modules.eessi.site_install`: the `modules` directory under the EESSI-extend install path." },
+        .{ .key = "software_root", .ty = "string", .default = "<install prefix>/software", .required = false, .doc = "Live software root of the target; passed to eb-staged-rebuild `--software`. With `modules.eessi.site_install` a staged rebuild takes the software tree EasyBuild installs into on the build node instead, under the path EESSI-extend sets." },
+        .{ .key = "modules_root", .ty = "string", .default = "<install prefix>/modules", .required = false, .doc = "Live modules root of the target; passed to eb-staged-rebuild `--modules` and searched for installed modules at `<modules_root>/all/<Name>/<version>[.lua]`. With `modules.eessi.site_install` a staged rebuild takes the module tree EasyBuild installs into on the build node instead, under the path EESSI-extend sets." },
         .{ .key = "staged", .ty = "boolean", .default = "rebuild.staged", .required = false, .doc = "Overrides `rebuild.staged` for this target." },
         .{ .key = "ledger_config", .ty = "string", .default = "rebuild.ledger_config", .required = false, .doc = "Overrides `rebuild.ledger_config` for this target. A ledger configuration names one `target`, so two targets that take staged rebuilds cannot share one." },
         .{ .key = "default", .ty = "boolean", .default = "false", .required = false, .doc = "Marks the default target of the site; informational." },
@@ -339,7 +429,7 @@ pub const Filesystems = struct {
         .{ .key = "scratch", .ty = "string", .default = "", .required = true, .doc = "Scratch root." },
         .{ .key = "tmp", .ty = "string", .default = "", .required = true, .doc = "EASYBUILD_TMPDIR. `{job_dir}` stands for `job_dir`, which gives each job a directory of its own." },
         .{ .key = "build_path", .ty = "string", .default = "", .required = true, .doc = "EASYBUILD_BUILDPATH. `{target}` expands to the target name, which gives each target a build directory of its own, and `{job_dir}` stands for `job_dir`, which gives each job one; no other placeholder is allowed." },
-        .{ .key = "job_dir", .ty = "string", .default = "none", .required = false, .doc = "A directory that each Slurm job has to itself on its node, such as the node-local mount a prolog makes: `{job}` is the job id, which it must hold, and `{user}` the job's user. Each command resolves `{job_dir}` in `build_path` and `tmp` inside its job, from SLURM_JOB_ID and SLURM_JOB_USER, else `id -un`, and exits 1 before it starts when the job has no such directory that its user owns and can write to, or when the name is a symbolic link. Needs `scheduler.kind = \"slurm\"`." },
+        .{ .key = "job_dir", .ty = "string", .default = "none", .required = false, .doc = "A directory that each Slurm job has to itself on its node, such as the node-local mount a prolog makes: `{job}` is the job id, which it must hold, and `{user}` the job's user. Each command resolves `{job_dir}` in `build_path` and `tmp` inside its job, from SLURM_JOB_ID and SLURM_JOB_USER (no user database is read), and exits 1 before it starts when the job has no such directory that its user owns and can write to, or when the name is a symbolic link. Needs `scheduler.kind = \"slurm\"`." },
         .{ .key = "source_paths", .ty = "array of string", .default = "[]", .required = false, .doc = "EASYBUILD_SOURCEPATH and EASYBUILD_SOURCEPATH_DATA entries, joined with `:`. EasyBuild looks for a source in every entry and downloads a missing one into the first; `{target}` expands to the target name, so `{target}` in the first entry gives each target a download directory of its own. A data file uses that same directory. No other placeholder is allowed." },
         .{ .key = "install_root", .ty = "string", .default = "", .required = true, .doc = "EASYBUILD_INSTALLPATH unless a target sets `site_prefix`." },
         .{ .key = "export_install_vars", .ty = "string", .default = "single", .required = false, .doc = "`single` exports EASYBUILD_INSTALLPATH; `split` exports EASYBUILD_INSTALLPATH_SOFTWARE and EASYBUILD_INSTALLPATH_MODULES from the target's software and modules roots instead." },
@@ -353,11 +443,13 @@ pub const Filesystems = struct {
 
 pub const ListPolicy = struct {
     allowed_options: ?[]const []const u8 = null,
+    refuse_written: []const []const u8 = &.{},
     easyconfig_trees: ?[]const []const u8 = null,
     require_module: bool = false,
 
     pub const fields = [_]FieldDoc{
         .{ .key = "allowed_options", .ty = "array of string", .default = "none", .required = false, .doc = "The options a build list line, or the `options` of an easystack entry, may carry, each with its leading dashes: `[\"--rebuild\", \"-f\", \"--force\"]`. A word matches as `NAME` or `NAME=VALUE` with exactly a listed `NAME`; an abbreviation that EasyBuild would complete is a different name. A line with any other option, with `--`, or with a second word that is not an option, is refused with exit 78 before any command starts, so a value is written `NAME=VALUE`. An empty array allows no option. The options that the pipeline adds, a `targets.select` option that `strip` removes, and `sources.extra_args` are not checked. Absent, every word of a line reaches `eb`." },
+        .{ .key = "refuse_written", .ty = "array of string", .default = "[]", .required = false, .doc = "Options a line may not carry as it is written in the build list, though `allowed_options` lists them for what the pipeline adds: with `[\"-f\", \"--force\"]` a forced build comes only from `run --force`, which adds `-f` to the lines it names for one run, never from a flag left in the list. `plan` and `run` refuse a line written with one with exit 78 before any command starts. Names match as in `allowed_options`." },
         .{ .key = "easyconfig_trees", .ty = "array of string", .default = "none", .required = false, .doc = "When set, the easyconfig of a line is a file name without a directory, which EasyBuild finds on its robot path, or an absolute path without `..` under one of these absolute directories, compared as text. Any other is refused with exit 78 before any command starts. An empty array allows file names only. Absent, any path is accepted." },
         .{ .key = "require_module", .ty = "boolean", .default = "false", .required = false, .doc = "Set true to count a line whose command exited 0 as built only when its module file is there afterwards: `<modules_root>/all/<Name>/<version>.lua`, or that name without `.lua`, the file a staged rebuild looks for. Without it the line is `failed`, with exit code 0 and a note, as after `--dry-run`, `--stop` or `--fetch` on the line. A dry run checks nothing. Needs easyconfig file names of the form `Name-version.eb` and a module naming scheme that writes that file." },
     };
@@ -366,7 +458,15 @@ pub const ListPolicy = struct {
 pub const Admission = struct {
     enabled: bool = true,
     required: bool = false,
+    quota_gpfs: ?[]const u8 = null,
+    quota_user: ?[]const u8 = null,
+    mmlsquota: ?[]const u8 = null,
+    quota_json: ?[]const u8 = null,
+    live_jobs_user: ?[]const u8 = null,
+    live_jobs_skip: []const []const u8 = &.{},
+    /// Removed in 0.11.0. Parsed so `check` can refuse it; never executed.
     quota_cmd: ?[]const u8 = null,
+    /// Removed in 0.11.0. Parsed so `check` can refuse it; never executed.
     live_jobs_cmd: ?[]const u8 = null,
     lock: ?[]const u8 = null,
     lock_kind: []const u8 = "flock",
@@ -381,12 +481,20 @@ pub const Admission = struct {
     attempts: u32 = 5,
     wait_seconds: u64 = 60,
     max_wait_seconds: u64 = 600,
+    anchor: []const []const u8 = &.{},
+    anchor_wait_seconds: u64 = 3600,
 
     pub const fields = [_]FieldDoc{
         .{ .key = "enabled", .ty = "boolean", .default = "true", .required = false, .doc = "Set false to skip the phase." },
-        .{ .key = "required", .ty = "boolean", .default = "false", .required = false, .doc = "When true, a missing `quota_cmd` or `reservations` refuses the run with exit 78. When false, the phase is skipped as not configured." },
-        .{ .key = "quota_cmd", .ty = "string", .default = "none", .required = false, .doc = "Shell command printing the quota JSON, passed to `stack admit --quota-cmd`." },
-        .{ .key = "live_jobs_cmd", .ty = "string", .default = "none", .required = false, .doc = "Shell command printing live job ids, passed to `stack admit --live-jobs-cmd`. Without it every other job's reservation counts, including those of jobs that ended without removing theirs; `check` warns." },
+        .{ .key = "required", .ty = "boolean", .default = "false", .required = false, .doc = "When true, a missing quota source (`quota_gpfs` or `quota_json`) or `reservations` refuses the run with exit 78. When false, the phase is skipped as not configured." },
+        .{ .key = "quota_gpfs", .ty = "string", .default = "none", .required = false, .doc = "GPFS file system whose user inode quota `stack admit` reads with `mmlsquota -u USER -Y FS`, without a shell: `stack admit --quota-gpfs`. Needs `quota_user`, and eb-stack 0.16.0 or later." },
+        .{ .key = "quota_user", .ty = "string", .default = "none", .required = false, .doc = "The account whose quota is read: `stack admit --quota-user`." },
+        .{ .key = "mmlsquota", .ty = "string", .default = "none", .required = false, .doc = "Absolute path of GPFS's mmlsquota: `stack admit --mmlsquota`. Required with `quota_gpfs`." },
+        .{ .key = "quota_json", .ty = "string", .default = "none", .required = false, .doc = "A file that holds the quota as JSON, which something else keeps current: `stack admit --quota-json`. Not with `quota_gpfs`." },
+        .{ .key = "live_jobs_user", .ty = "string", .default = "none", .required = false, .doc = "The account whose running jobs count: inside its lock `stack admit` runs `scheduler.squeue --all -h -t RUNNING -u USER -o %i:%j`, without a shell: `stack admit --live-jobs-user`. Without it every other job's reservation counts, including those of jobs that ended without removing theirs; `check` warns. Needs eb-stack 0.16.0 or later." },
+        .{ .key = "live_jobs_skip", .ty = "array of string", .default = "[]", .required = false, .doc = "Job name prefixes whose jobs do not count as live, such as the phase jobs of a run whose anchor job holds their reservation: `stack admit --live-jobs-skip`, once each." },
+        .{ .key = "quota_cmd", .ty = "string", .default = "none", .required = false, .doc = "Removed in 0.11.0: a shell command line, which eb-pipeline no longer has run. `check` refuses it; set `quota_gpfs` and `quota_user`, or `quota_json`." },
+        .{ .key = "live_jobs_cmd", .ty = "string", .default = "none", .required = false, .doc = "Removed in 0.11.0: a shell command line, which eb-pipeline no longer has run. `check` refuses it; set `live_jobs_user` and `live_jobs_skip`." },
         .{ .key = "lock", .ty = "string", .default = "none", .required = false, .doc = "Lock file shared by all admission controllers; `run` also takes it to remove the job's reservation." },
         .{ .key = "lock_kind", .ty = "string", .default = "flock", .required = false, .doc = "`flock` or `posix`; must match the other lock holders." },
         .{ .key = "reservations", .ty = "string", .default = "none", .required = false, .doc = "Directory of reservations." },
@@ -400,7 +508,14 @@ pub const Admission = struct {
         .{ .key = "attempts", .ty = "integer", .default = "5", .required = false, .doc = "Admission attempts before the run is refused." },
         .{ .key = "wait_seconds", .ty = "integer", .default = "60", .required = false, .doc = "Seconds before the second attempt; doubles on each further attempt." },
         .{ .key = "max_wait_seconds", .ty = "integer", .default = "600", .required = false, .doc = "Upper bound of the wait between attempts." },
+        .{ .key = "anchor", .ty = "array of string", .default = "[]", .required = false, .doc = "`sbatch` arguments of a job that `run` holds for the whole run, so that the run's reservations carry a job id that lives as long as the run: before any phase, `run` submits it (its batch script is `#!EB-PIPELINE anchor-hold`, no shell), waits until it runs, puts its id in `job_id_env`, and cancels it when the run ends. A dry run submits none." },
+        .{ .key = "anchor_wait_seconds", .ty = "integer", .default = "3600", .required = false, .doc = "How long `run` waits for the anchor job to start before it refuses with 78." },
     };
+
+    /// Whether the table names where `stack admit` reads the quota.
+    pub fn observesQuota(self: *const Admission) bool {
+        return self.quota_gpfs != null or self.quota_json != null;
+    }
 };
 
 pub const Shards = struct {
@@ -415,6 +530,13 @@ pub const Shards = struct {
     easyconfigs_from_env: []const []const u8 = &.{},
     easyconfigs_repo: ?[]const u8 = null,
     build_robot_paths_from_env: []const []const u8 = &.{},
+    easyconfigs_url: ?[]const u8 = null,
+    easyconfigs_fallback_urls: []const []const u8 = &.{},
+    easyconfigs_branch: []const u8 = "develop",
+    git: ?[]const u8 = null,
+    planning_module_dirs: []const []const u8 = &.{},
+    planning_modulepath_match: []const []const u8 = &.{},
+    planning_robot_paths: bool = false,
     prelude_batching: PreludeBatching = .waves,
     prelude_max_batch: u32 = 0,
     prelude_concurrency: u32 = 1,
@@ -431,6 +553,13 @@ pub const Shards = struct {
         .{ .key = "easyconfigs_from_env", .ty = "array of string", .default = "[]", .required = false, .doc = "Unique environment variables whose colon-separated values are appended to `easyconfigs` at run time, as `installed_modules_dirs_from_env` is to its key." },
         .{ .key = "easyconfigs_repo", .ty = "string", .default = "none", .required = false, .doc = "An easybuild-easyconfigs repository holding the commits of `--from-commit` lines: `stack shard --easyconfigs-repo` with `--materialize`. Needs `build_robot_paths_from_env`." },
         .{ .key = "build_robot_paths_from_env", .ty = "array of string", .default = "[]", .required = false, .doc = "Unique environment variables whose colon-separated values are EasyBuild's robot paths on the build host, in EasyBuild's order: `stack shard --build-robot-path`, once each, with `easyconfigs_repo`." },
+        .{ .key = "easyconfigs_url", .ty = "string", .default = "none", .required = false, .doc = "Where `easyconfigs_repo` comes from: before `stack shard` runs, the shard phase clones it from here when it is missing (blobless, `easyconfigs_branch` only) and fetches each commit a `--from-commit` line pins that it lacks, under a lock on `<easyconfigs_repo>.lock`. A pin that is not a full 40-digit commit stops the phase with 78. Needs `easyconfigs_repo`." },
+        .{ .key = "easyconfigs_fallback_urls", .ty = "array of string", .default = "[]", .required = false, .doc = "Where to fetch a pinned commit that `easyconfigs_url` does not have, in order." },
+        .{ .key = "easyconfigs_branch", .ty = "string", .default = "develop", .required = false, .doc = "The branch a new clone of `easyconfigs_url` takes." },
+        .{ .key = "git", .ty = "string", .default = "none", .required = false, .doc = "Absolute path of the git program the shard phase clones and fetches `easyconfigs_repo` with; required with `easyconfigs_url`. It runs without the host's system and global git configuration." },
+        .{ .key = "planning_module_dirs", .ty = "array of string", .default = "[]", .required = false, .doc = "Installed module trees read in the shard phase's own environment, with its modules loaded: `${NAME}` is the variable's value there. A tree whose variable is unset or empty, or that is not a directory, is left out; an entry that ends in `/modules` stands for its `all` tree." },
+        .{ .key = "planning_modulepath_match", .ty = "array of string", .default = "[]", .required = false, .doc = "Patterns, as fnmatch(3) reads them (`*` matches `/` too), for the `MODULEPATH` entries of the shard phase's environment that are installed module trees, as `planning_module_dirs` are." },
+        .{ .key = "planning_robot_paths", .ty = "boolean", .default = "false", .required = false, .doc = "Read EasyBuild's robot paths with `eb --show-config` in the shard phase's environment: appended to `easyconfigs` last first (the last tree wins in `stack shard`, the first in EasyBuild), and with `easyconfigs_repo` given to `--build-robot-path` in EasyBuild's order." },
         .{ .key = "prelude_batching", .ty = "string", .default = "waves", .required = false, .doc = "How `cpu-prerequisites` and `prelude` lines share scheduler allocations: `waves` (default) groups each independent dependency wave from `plan.json` into one allocation (or all lines of the unit into one allocation when `plan.json` omits `waves`); `unit` runs all waves of a prelude unit inside one allocation with wave barriers between waves; `line` keeps one allocation per line." },
         .{ .key = "prelude_max_batch", .ty = "integer", .default = "0", .required = false, .doc = "Maximum lines per grouped `cpu-prerequisites` or `prelude` allocation; `0` places no cap beyond the wave or unit boundary." },
         .{ .key = "prelude_concurrency", .ty = "integer", .default = "1", .required = false, .doc = "Independent lines from the same dependency wave to build concurrently inside one grouped `cpu-prerequisites` or `prelude` allocation. Values above `1` divide `EASYBUILD_PARALLEL` across concurrent builds and isolate `EASYBUILD_BUILDPATH` per line; clamped to `1` when `plan.json` omits `waves`." },
@@ -507,35 +636,60 @@ pub const Eessi = struct {
     };
 };
 
+/// Settings a site adds to a module it does not build, one `[[modules.env]]` entry.
+pub const ModuleEnv = struct {
+    module: []const u8,
+    provider: ?[]const u8 = null,
+    reason: []const u8,
+    set: StringMap,
+
+    pub const fields = [_]FieldDoc{
+        .{ .key = "module", .ty = "string", .default = "", .required = true, .doc = "Module name glob, `Name/version` with `*` and `?`, matched against each module of the cache projection, such as `OpenMPI/*`." },
+        .{ .key = "provider", .ty = "string", .default = "none", .required = false, .doc = "Projection provider key (`providers[].key` in the cache configuration) whose modules may match; without it, every provider." },
+        .{ .key = "reason", .ty = "string", .default = "", .required = true, .doc = "Why the site adds the settings, one line, such as a ticket; written into the module as a comment." },
+        .{ .key = "set", .ty = "table", .default = "", .required = true, .doc = "Variables the module sets, appended to its projected modulefile as `setenv` lines, so Lmod sets them on load and unsets them on unload, as for any line of the module." },
+    };
+};
+
 pub const Modules = struct {
     init: []const []const u8 = &.{},
     unuse_path: bool = false,
-    shell: []const u8 = "bash",
+    lmod_cmd: ?[]const u8 = null,
+    /// Removed in 0.11.0. Parsed so validation can refuse it; never executed.
+    shell: ?[]const u8 = null,
+    /// Removed in 0.11.0. Parsed so validation can refuse it; never sourced.
     shell_init: ?[]const u8 = null,
     eessi: ?Eessi = null,
     package_env: NestedStringMap = .{},
+    env: []const ModuleEnv = &.{},
 
     pub const fields = [_]FieldDoc{
         .{ .key = "init", .ty = "array of string", .default = "[]", .required = false, .doc = "Modules loaded, in order, after `module purge` in every EasyBuild phase and around `stack shard`, one name per entry, without white space. May be empty." },
-        .{ .key = "unuse_path", .ty = "boolean", .default = "false", .required = false, .doc = "Clears MODULEPATH after `shell_init` and before loading `init`, so the first `init` module needs an absolute path." },
-        .{ .key = "shell", .ty = "string", .default = "bash", .required = false, .doc = "POSIX shell that runs the module wrapper, by name or by path: `sh`, `bash`, `dash`, `ash`, `ksh`, `ksh93`, `mksh` or `yash`." },
-        .{ .key = "shell_init", .ty = "string", .default = "none", .required = false, .doc = "File sourced before `module` is called, for shells that do not define it. It is sourced without `set -e` or `set -u`; a `module` call that fails still stops the step." },
+        .{ .key = "unuse_path", .ty = "boolean", .default = "false", .required = false, .doc = "Clears MODULEPATH before the purge and before loading `init`, so the first `init` module needs an absolute path." },
+        .{ .key = "lmod_cmd", .ty = "string", .default = "none", .required = false, .doc = "Lmod command, its `libexec/lmod`, that loads `init` on the node that runs a step, through Lmod's JSON interface (`lmod json load ...`); without it, the step's LMOD_CMD. Lmod 8.4 or later." },
+        .{ .key = "shell", .ty = "string", .default = "none", .required = false, .doc = "Removed in 0.11.0 and refused: eb-pipeline runs no shell around a step; modules load through `lmod_cmd`." },
+        .{ .key = "shell_init", .ty = "string", .default = "none", .required = false, .doc = "Removed in 0.11.0 and refused: nothing sources a file before a step. Set `lmod_cmd` for a job without LMOD_CMD, and `build_wrappers` for a command that wraps one line's build." },
         .{ .key = "eessi", .ty = "table", .default = "none", .required = false, .doc = "EESSI site layer." },
         .{ .key = "package_env", .ty = "table of tables", .default = "{}", .required = false, .doc = "Environment per package name, `[modules.package_env.<Name>]`, exported for lines of that package." },
+        .{ .key = "env", .ty = "array of tables", .default = "[]", .required = false, .doc = "Settings for modules the site does not build, `[[modules.env]]`: passed to the cache finaliser as `projection.module_env` of its bound configuration (EB_PIPELINE_CACHE_MODULE_ENV), for the projection to write into the modules each entry matches." },
     };
 };
 
 pub const CacheTarget = struct {
     target: []const u8,
     config: []const u8,
+    config_sha256: ?[]const u8 = null,
     alloc: ?[]const u8 = null,
     init_module: ?[]const u8 = null,
+    keep_env: []const []const u8 = &.{},
 
     pub const fields = [_]FieldDoc{
         .{ .key = "target", .ty = "string", .default = "", .required = true, .doc = "Name of a `[[targets]]` entry." },
         .{ .key = "config", .ty = "string", .default = "", .required = true, .doc = "Cache configuration file; EB_PIPELINE_CACHE_CONFIG." },
+        .{ .key = "config_sha256", .ty = "string", .default = "none", .required = false, .doc = "SHA-256 of `config`, 64 lowercase hex digits; required with `[caches] finalize`, which hands the finaliser a private copy with this digest." },
         .{ .key = "alloc", .ty = "string", .default = "phase_defaults.cache", .required = false, .doc = "Launch arguments of the cache phase." },
         .{ .key = "init_module", .ty = "string", .default = "none", .required = false, .doc = "EB_PIPELINE_CACHE_INIT_MODULE." },
+        .{ .key = "keep_env", .ty = "array of string", .default = "[]", .required = false, .doc = "Variables that loading the init module must leave as they were, with `[caches] finalize`; a change refuses the phase." },
     };
 };
 
@@ -554,15 +708,21 @@ pub const Checks = struct {
 pub const Caches = struct {
     enabled: bool = true,
     command: ?[]const u8 = null,
+    finalize: []const []const u8 = &.{},
     bindings: ?[]const u8 = null,
+    bindings_sha256: ?[]const u8 = null,
     init_module: ?[]const u8 = null,
+    modules: []const []const u8 = &.{},
     targets: []const CacheTarget = &.{},
 
     pub const fields = [_]FieldDoc{
         .{ .key = "enabled", .ty = "boolean", .default = "true", .required = false, .doc = "Set false to skip the phase." },
-        .{ .key = "command", .ty = "string", .default = "none", .required = false, .doc = "Cache writer, run once per run for the selected target with EB_PIPELINE_CACHE_* in the environment. Without it the phase is not configured." },
+        .{ .key = "command", .ty = "string", .default = "none", .required = false, .doc = "Cache writer, run once per run for the selected target with EB_PIPELINE_CACHE_* in the environment. Without it or `finalize` the phase is not configured." },
+        .{ .key = "finalize", .ty = "array of string", .default = "[]", .required = false, .doc = "Cache finaliser argv, in place of `command`, run through `exec cache-finalize`: module purge, the init module, `modules`, then the pinned configuration's private copy. `${NAME}` in a word expands from the environment after the loads; the program is an absolute path or starts with `${`." },
         .{ .key = "bindings", .ty = "string", .default = "none", .required = false, .doc = "EB_PIPELINE_CACHE_BINDINGS." },
+        .{ .key = "bindings_sha256", .ty = "string", .default = "none", .required = false, .doc = "SHA-256 of `bindings`; required with `finalize` when `bindings` is set." },
         .{ .key = "init_module", .ty = "string", .default = "none", .required = false, .doc = "Default EB_PIPELINE_CACHE_INIT_MODULE for entries that set none." },
+        .{ .key = "modules", .ty = "array of string", .default = "[]", .required = false, .doc = "Modules `finalize` loads after the init module, in order." },
         .{ .key = "targets", .ty = "array of table", .default = "[]", .required = false, .doc = "`[[caches.targets]]` entries." },
     };
 };
@@ -606,7 +766,7 @@ pub const Rebuild = struct {
         .{ .key = "lock_timeout", .ty = "integer", .default = "600", .required = false, .doc = "`--lock-timeout`: seconds a staged line waits for the state root's lock, which another eb-staged-rebuild holds for the whole of its build and publish; 0 refuses at once. A line whose wait runs out is `refused`." },
         .{ .key = "backend", .ty = "string", .default = "auto", .required = false, .doc = "`auto`, `bwrap`, `userns` or `installpath`." },
         .{ .key = "grace_hours", .ty = "integer", .default = "tool default", .required = false, .doc = "`--grace-hours`." },
-        .{ .key = "prepare", .ty = "string", .default = "none", .required = false, .doc = "Executable passed as `--prepare`." },
+        .{ .key = "prepare", .ty = "string", .default = "none", .required = false, .doc = "Executable passed as `--prepare`. Without it and with `[licences.gids]`, eb-pipeline is the preparation program (`exec staged-prepare`): a licensed line's staged tree and module file get its group and lose others' access before the swap." },
         .{ .key = "ledger_config", .ty = "string", .default = "none", .required = false, .doc = "JSON file passed as `--ledger-config`. A target can override this with `ledger_config`." },
     };
 };
@@ -626,7 +786,10 @@ pub const Licences = struct {
     below_version: StringMap = .{},
     required: ?LicenceRequired = null,
     exempt: []const []const u8 = &.{},
+    evidence: StringMap = .{},
+    audit_roots: []const []const u8 = &.{},
     env: NestedStringMap = .{},
+    gids: U32Map = .{},
     apply: ?[]const u8 = null,
 
     pub const fields = [_]FieldDoc{
@@ -636,8 +799,130 @@ pub const Licences = struct {
         .{ .key = "below_version", .ty = "table of string", .default = "{}", .required = false, .doc = "Package name to version; the group applies below that version only." },
         .{ .key = "required", .ty = "table", .default = "none", .required = false, .doc = "Independent second list of licensed packages." },
         .{ .key = "exempt", .ty = "array of string", .default = "[]", .required = false, .doc = "Required names that deliberately have no group." },
+        .{ .key = "evidence", .ty = "table of string", .default = "{}", .required = false, .doc = "Package name to a string its own licence check compiles into its binaries, such as the revoked-keys path. `check --installed` calls a version at or above `below_version` exempt only when a file under its `bin/` holds it." },
+        .{ .key = "audit_roots", .ty = "array of string", .default = "[]", .required = false, .doc = "Absolute software trees `check --installed` reads when it names none; `*` in a component matches any name that does not start with `.`. Each tree's sibling `logs` directory is read too." },
         .{ .key = "env", .ty = "table of tables", .default = "{}", .required = false, .doc = "Environment per package name, `[licences.env.<Name>]`." },
+        .{ .key = "gids", .ty = "table of integer", .default = "{}", .required = false, .doc = "Unix group name to its numeric id, for every group of `groups`. With it and no `apply`, eb-pipeline applies the licence permissions itself after the build of every licensed line (`exec licence-apply`); no group database of the node is read." },
         .{ .key = "apply", .ty = "string", .default = "none", .required = false, .doc = "Command run after the build of every line whose package is in `groups` or `[licences.required]`, whatever the line's result, with EB_PIPELINE_LICENCE_GROUP (absent when the package has no group at that version), EB_PIPELINE_LINE_STATUS, EB_PIPELINE_LINE_EXIT, EB_PIPELINE_EASYCONFIG and EB_PIPELINE_LINE_OPTIONS. It applies the site's permissions to what the line installed. A non-zero status fails the line." },
+    };
+};
+
+/// Where `run` keeps the easyblocks that `--include-easyblocks-from-commit` lines pin.
+pub const EasyblocksPins = struct {
+    cache: []const u8,
+    url: []const u8,
+    git: []const u8,
+    timeout_seconds: u64 = 120,
+
+    pub const fields = [_]FieldDoc{
+        .{ .key = "cache", .ty = "string", .default = "", .required = true, .doc = "Absolute directory that holds one blobless bare repository per `url` and the files each pinned commit adds or changes, under `files/<commit>/`." },
+        .{ .key = "url", .ty = "string", .default = "", .required = true, .doc = "The easybuild-easyblocks repository the commits are fetched from: `https://`, `ssh://` or `file://`." },
+        .{ .key = "git", .ty = "string", .default = "", .required = true, .doc = "Absolute path of the git program; it runs without the host's system and global git configuration." },
+        .{ .key = "timeout_seconds", .ty = "integer", .default = "120", .required = false, .doc = "The longest one git command may take." },
+    };
+};
+
+/// A source tarball built from the recipe repository's own tracked files.
+pub const BuiltSource = struct {
+    tree: []const u8,
+    tarball: []const u8,
+    top: []const u8,
+    mtime: u64,
+    recipes: []const u8,
+    git: []const u8,
+
+    pub const fields = [_]FieldDoc{
+        .{ .key = "tree", .ty = "string", .default = "", .required = true, .doc = "Directory of `filesystems.configs_repo`, relative to it, whose files at `HEAD` the tarball holds." },
+        .{ .key = "tarball", .ty = "string", .default = "", .required = true, .doc = "The committed tarball, relative to `filesystems.configs_repo`." },
+        .{ .key = "top", .ty = "string", .default = "", .required = true, .doc = "Name of the one directory the tarball holds the files under." },
+        .{ .key = "mtime", .ty = "integer", .default = "", .required = true, .doc = "Modification time of every member, in seconds since 1970." },
+        .{ .key = "recipes", .ty = "string", .default = "", .required = true, .doc = "Directory, relative to `filesystems.configs_repo`, whose `.eb` files that name the tarball declare its SHA-256; one of them has to name it." },
+        .{ .key = "git", .ty = "string", .default = "", .required = true, .doc = "Absolute path of the git program `git archive` runs from; it runs without the host's system and global git configuration." },
+    };
+};
+
+/// What `run` does with variables of its own environment before it starts anything.
+pub const EnvironmentPolicy = struct {
+    refuse: []const []const u8 = &.{},
+    drop: []const []const u8 = &.{},
+    keep: []const []const u8 = &.{},
+    set: StringMap = .{},
+
+    pub const fields = [_]FieldDoc{
+        .{ .key = "refuse", .ty = "array of string", .default = "[]", .required = false, .doc = "Variables that stop `run` with 78 when they are set and not empty: each loads code into the programs a run starts, such as `LD_PRELOAD` or `PYTHONSTARTUP`, which the build account's environment does not set." },
+        .{ .key = "drop", .ty = "array of string", .default = "[]", .required = false, .doc = "Variables `run` removes from its own environment, and so from every command it starts, with a WARN for each that was set, such as `PYTHONPATH` or `EASYBUILD_HOOKS`." },
+        .{ .key = "keep", .ty = "array of string", .default = "[]", .required = false, .doc = "Variables `run` takes from the environment of the job, such as `HOME` or `USER`. With `keep` or `set` given, `run` removes every other variable of its own environment before it starts anything, so the commands it starts see what the site file names and nothing the job happened to inherit." },
+        .{ .key = "set", .ty = "table", .default = "{}", .required = false, .doc = "Variables `run` sets in its own environment, by name and value, such as `MODULEPATH` or `PATH`: the environment a login shell would have given, written down. A name here is not also in `keep`, `refuse` or `drop`." },
+    };
+};
+
+/// What `--build-type NAME` changes over the whole site file, from `[build_types.NAME]`.
+pub const SiteBuildType = struct {
+    install_root: ?[]const u8 = null,
+    set: []const TomlPair = &.{},
+    refuse_text: []const []const u8 = &.{},
+    refuse_options: []const []const u8 = &.{},
+    refuse_easyconfigs: []const []const u8 = &.{},
+
+    pub const fields = [_]FieldDoc{
+        .{ .key = "install_root", .ty = "string", .default = "none", .required = false, .doc = "Sets `filesystems.install_root`, and in every target the `site_prefix`, `software_root`, `modules_root` and `fetch_profile.software_prefix` it sets, to this path: one root for every install of the build type." },
+        .{ .key = "set", .ty = "table", .default = "{}", .required = false, .doc = "Values set over the file by dotted key, after `install_root`: `\"caches.enabled\" = false`. A key reaches tables only, never into `targets`; `site.env_overrides` and `build_types` are not set here." },
+        .{ .key = "refuse_text", .ty = "array of string", .default = "[]", .required = false, .doc = "Text no value of the result may hold, such as the name of the production tree: a value left behind is a usage error that names its key." },
+        .{ .key = "refuse_options", .ty = "array of string", .default = "[]", .required = false, .doc = "Patterns, `fnmatch(3)`, of option names a list line may not carry in this build type, such as `--installp*`: matched against each `--word` of a line, before any `=`." },
+        .{ .key = "refuse_easyconfigs", .ty = "array of string", .default = "[]", .required = false, .doc = "Patterns, `fnmatch(3)`, of easyconfig file names this build type does not build, matched against the file name of each line." },
+    };
+};
+
+/// Ordered map from build-type name to `SiteBuildType`.
+pub const SiteBuildTypeMap = struct {
+    entries: []Entry = &.{},
+
+    pub const Entry = struct {
+        key: []const u8,
+        value: SiteBuildType,
+    };
+
+    pub fn get(self: SiteBuildTypeMap, key: []const u8) ?*const SiteBuildType {
+        for (self.entries) |*e| {
+            if (std.mem.eql(u8, e.key, key)) return &e.value;
+        }
+        return null;
+    }
+};
+
+/// The release binaries `install` puts in place and `install --verify` checks.
+pub const Install = struct {
+    root: []const u8,
+    proxy: ?[]const u8 = null,
+    asset_dir: ?[]const u8 = null,
+    timeout_seconds: u64 = 600,
+    tools: []const InstallTool = &.{},
+
+    pub const fields = [_]FieldDoc{
+        .{ .key = "root", .ty = "string", .default = "", .required = true, .doc = "Absolute directory each tool goes under, as `<root>/<name>/<version>/<name>`." },
+        .{ .key = "proxy", .ty = "string", .default = "none", .required = false, .doc = "HTTP proxy URL each download goes through, such as `http://proxy:3128`; without it none is used, whatever the environment says." },
+        .{ .key = "asset_dir", .ty = "string", .default = "none", .required = false, .doc = "Directory that holds the assets, each under the last part of its URL, read in place of downloading them: for a host without network access." },
+        .{ .key = "timeout_seconds", .ty = "integer", .default = "600", .required = false, .doc = "Longest one download may take." },
+        .{ .key = "tools", .ty = "array of table", .default = "[]", .required = false, .doc = "The pinned tools, `[[install.tools]]`." },
+    };
+};
+
+/// One pinned release binary.
+pub const InstallTool = struct {
+    name: []const u8,
+    version: []const u8,
+    url: []const u8,
+    sha256: []const u8,
+    member: ?[]const u8 = null,
+    program_sha256: ?[]const u8 = null,
+
+    pub const fields = [_]FieldDoc{
+        .{ .key = "name", .ty = "string", .default = "", .required = true, .doc = "The tool's name: its directory, and the file name of the program." },
+        .{ .key = "version", .ty = "string", .default = "", .required = true, .doc = "Its version: a directory under the name, and text `<program> --version` must print." },
+        .{ .key = "url", .ty = "string", .default = "", .required = true, .doc = "The `https://` URL of the release asset." },
+        .{ .key = "sha256", .ty = "string", .default = "", .required = true, .doc = "SHA-256 of the asset, in lowercase hex, pinned here and never fetched beside it." },
+        .{ .key = "member", .ty = "string", .default = "none", .required = false, .doc = "Path of the program inside a `.tar.xz` asset, read without extracting anything else; absent when the asset is the program." },
+        .{ .key = "program_sha256", .ty = "string", .default = "none", .required = false, .doc = "SHA-256 of the program taken out of the archive; required with `member`, and only then." },
     };
 };
 
@@ -661,12 +946,12 @@ pub const Notify = struct {
 
 pub const AbiDrift = struct {
     enabled: bool = false,
-    probe: StringMap = .{},
+    probe: ProbeMap = .{},
     providers: StringListMap = .{},
 
     pub const fields = [_]FieldDoc{
         .{ .key = "enabled", .ty = "boolean", .default = "false", .required = false, .doc = "Set true to compare a host ABI fingerprint during `watch`; false leaves `watch` byte-identical to earlier behavior." },
-        .{ .key = "probe", .ty = "table of string", .default = "{}", .required = false, .doc = "One shell command per fingerprint field; `watch` runs each in the target environment and stores the field's trimmed standard output." },
+        .{ .key = "probe", .ty = "table of array of string", .default = "{}", .required = false, .doc = "One command per fingerprint field, as a program and its arguments: `glibc = [\"ldd\", \"--version\"]`; `watch` runs each in the target environment, with no shell, and stores the field's trimmed standard output." },
         .{ .key = "providers", .ty = "table of array of string", .default = "{}", .required = false, .doc = "One list of provider easyconfig file names per field; when a field changes, `watch` gives these names to `eb-stack rebuild-set --changed`." },
     };
 };
@@ -803,10 +1088,16 @@ pub const Site = struct {
     logs: ?Logs = null,
     rebuild: ?Rebuild = null,
     licences: ?Licences = null,
+    easyblocks_pins: ?EasyblocksPins = null,
+    environment: ?EnvironmentPolicy = null,
     notify: ?Notify = null,
     sbom: ?Sbom = null,
     watch: ?Watch = null,
     closure: ?Closure = null,
+    build_wrappers: StringListMap = .{},
+    install: ?Install = null,
+    built_sources: []const BuiltSource = &.{},
+    build_types: SiteBuildTypeMap = .{},
     inventory: ?Inventory = null,
 
     pub const fields = [_]FieldDoc{
@@ -829,12 +1120,31 @@ pub const Site = struct {
         .{ .key = "logs", .ty = "table", .default = "none", .required = false, .doc = "Log handling." },
         .{ .key = "rebuild", .ty = "table", .default = "none", .required = false, .doc = "Staged rebuild." },
         .{ .key = "licences", .ty = "table", .default = "none", .required = false, .doc = "Licence enforcement." },
+        .{ .key = "easyblocks_pins", .ty = "table", .default = "none", .required = false, .doc = "Where `run` materializes `--include-easyblocks-from-commit` pins; without it such a line goes to EasyBuild as it stands." },
+        .{ .key = "environment", .ty = "table", .default = "none", .required = false, .doc = "Variables of eb-pipeline's own environment that `run` refuses or drops before it starts anything; none without the table." },
         .{ .key = "notify", .ty = "table", .default = "none", .required = false, .doc = "Webhook POST of each run's summary; none without the table." },
         .{ .key = "sbom", .ty = "table", .default = "none", .required = false, .doc = "After a clean build, `eb-stack stack sbom --lock` writes `sbom.cdx.json` beside `summary.json`." },
         .{ .key = "watch", .ty = "table", .default = "none", .required = false, .doc = "Records what each install was built against in EESSI, for `watch`; none without the table." },
         .{ .key = "closure", .ty = "table", .default = "none", .required = false, .doc = "Signed relocatable closure publication and verification, for `closure publish` and `closure verify`; none without the table." },
+        .{ .key = "build_wrappers", .ty = "table of arrays", .default = "{}", .required = false, .doc = "A command that runs one line's build in place of `eb`, by easyconfig file name: `\"X.eb\" = [\"bash\", \"wrap.sh\"]` builds X.eb as `bash wrap.sh eb X.eb ...`. Only the build: source fetches and probes run `eb` itself. Refused for a staged rebuild, which runs `eb` through eb-staged-rebuild." },
+        .{ .key = "install", .ty = "table", .default = "none", .required = false, .doc = "The release binaries `install` puts in place, each pinned by its SHA-256; none without the table." },
+        .{ .key = "built_sources", .ty = "array of table", .default = "[]", .required = false, .doc = "Source tarballs the recipe repository builds from its own tracked files, which `check --built-sources` rebuilds from `HEAD` and compares." },
+        .{ .key = "build_types", .ty = "table of tables", .default = "{}", .required = false, .doc = "Values a build type changes over the whole file, `[build_types.NAME]`, applied when a command reads the file with `--build-type NAME`." },
         .{ .key = "inventory", .ty = "table", .default = "none", .required = false, .doc = "Signed per-shard module inventory emission after a clean build, for `eb-stack where`; none without the table." },
     };
+
+    /// The `build_wrappers` command of the line building `easyconfig`, by its file name.
+    pub fn buildWrapper(self: *const Site, easyconfig: []const u8) ?[]const []const u8 {
+        if (easyconfig.len == 0 or std.mem.endsWith(u8, easyconfig, "/")) return null;
+        const name = std.fs.path.basename(easyconfig);
+        if (name.len == 0) return null;
+        return self.build_wrappers.get(name);
+    }
+
+    /// `filesystems.install_root`, before a target's `site_prefix`.
+    pub fn defaultInstallRoot(self: *const Site) []const u8 {
+        return self.filesystems.install_root;
+    }
 
     pub fn admissionOn(self: *const Site) ?*const Admission {
         if (self.admission) |*a| if (a.enabled) return a;
@@ -975,6 +1285,7 @@ pub const sections = [_]Section{
     .{ .path = "sources.foreign[]", .fields = &ForeignInput.fields },
     .{ .path = "modules", .fields = &Modules.fields },
     .{ .path = "modules.eessi", .fields = &Eessi.fields },
+    .{ .path = "modules.env[]", .fields = &ModuleEnv.fields },
     .{ .path = "caches", .fields = &Caches.fields },
     .{ .path = "caches.targets[]", .fields = &CacheTarget.fields },
     .{ .path = "checks", .fields = &Checks.fields },
@@ -982,12 +1293,18 @@ pub const sections = [_]Section{
     .{ .path = "logs.rotate", .fields = &Rotate.fields },
     .{ .path = "rebuild", .fields = &Rebuild.fields },
     .{ .path = "licences", .fields = &Licences.fields },
+    .{ .path = "easyblocks_pins", .fields = &EasyblocksPins.fields },
     .{ .path = "licences.required", .fields = &LicenceRequired.fields },
+    .{ .path = "environment", .fields = &EnvironmentPolicy.fields },
     .{ .path = "notify", .fields = &Notify.fields },
     .{ .path = "sbom", .fields = &Sbom.fields },
     .{ .path = "watch", .fields = &Watch.fields },
     .{ .path = "watch.abi_drift", .fields = &AbiDrift.fields },
     .{ .path = "closure", .fields = &Closure.fields },
+    .{ .path = "install", .fields = &Install.fields },
+    .{ .path = "install.tools[]", .fields = &InstallTool.fields },
+    .{ .path = "build_types.<name>", .fields = &SiteBuildType.fields },
+    .{ .path = "built_sources[]", .fields = &BuiltSource.fields },
     .{ .path = "inventory", .fields = &Inventory.fields },
 };
 

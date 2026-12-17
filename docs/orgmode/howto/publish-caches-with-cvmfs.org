@@ -36,14 +36,8 @@ eb-cvmfs --dry-run \
 
 The complete CMD is one argument to =--verify-cmd=, so quote it in the outer shell.
 The example is parsed into a command and argument vector and starts =/opt/site/bin/check-module-cache= directly, without a shell.
-If a verifier needs shell operations, quote the expression so that the outer shell does not evaluate it:
-
-#+begin_src bash
-eb-cvmfs --verify-cmd 'test -s "$CACHE_ROOT/spiderT.lua" && test -r "$CACHE_ROOT/moduleT.lua"' \
-  repo.example -- /opt/site/bin/sync-module-cache
-#+end_src
-
-That expression contains expansion and =&&=, so =eb-cvmfs= runs it as =sh -c CMD= inside the transaction.
+=eb-cvmfs= runs no shell: a value with expansion, =&&=, a pipeline, redirection, globbing, an assignment or a shell built-in is refused with exit 2 before the transaction opens.
+A check that needs those belongs in a program of its own, which =--verify-cmd= then names.
 A failed verifier keeps its standard output and standard error visible, triggers =cvmfs_server abort -f= and returns its status.
 The synchronization command and verifier are not retried by =eb-cvmfs=.
 

@@ -315,7 +315,7 @@ def test_real_eb_stack_refuses_a_known_oom_before_easybuild(tmp_path: Path) -> N
             "20260101_000000",
             "--oom-preflight",
             "--node",
-            "8:32768:x86_64/amd/zen4",
+            "16:32768:x86_64/amd/zen4",
             "--result",
             result_path,
         ],
@@ -333,6 +333,14 @@ def test_real_eb_stack_shards_admits_and_resumes_a_run(tmp_path: Path) -> None:
     stubs = tmp_path / "stubs"
     stubs.mkdir()
     write_exec(stubs / "eb", EB_INSTALL_STUB)
+    # stack admit --live-jobs-user asks squeue for ID:NAME; a skipped prefix stays out.
+    write_exec(
+        stubs / "squeue",
+        "#!/bin/sh\nprintf '%s\\n' 4411:eb-pipeline 4500:rfm_check\n",
+    )
+    (tmp_path / "quota.json").write_text(
+        '{"inodes_available": 5000000}\n', encoding="utf-8"
+    )
     lines: list[str] = []
     for name, version, extra in RECIPES:
         recipe_dir = tmp_path / "easyconfigs" / name[0].lower() / name
@@ -361,6 +369,7 @@ name = "example"
 bin = "@BIN@"
 [scheduler]
 kind = "local"
+squeue = "@ROOT@/stubs/squeue"
 [[targets]]
 name = "cpu"
 [filesystems]
@@ -375,8 +384,9 @@ init = []
 count = 2
 easyconfigs = ["@ROOT@/easyconfigs"]
 [admission]
-quota_cmd = "echo '{\"inodes_available\": 5000000}'"
-live_jobs_cmd = "echo 4411"
+quota_json = "@ROOT@/quota.json"
+live_jobs_user = "builder"
+live_jobs_skip = ["rfm_"]
 lock = "@ROOT@/admission.lock"
 reservations = "@ROOT@/res"
 default_footprint = 60000
@@ -502,7 +512,7 @@ def test_real_eb_stack_classifies_and_drops_a_predicted_oom(tmp_path: Path) -> N
             "--class",
             "timeout",
             "--node",
-            "8:32768:x86_64/amd/zen4",
+            "16:32768:x86_64/amd/zen4",
             "--arch",
             "x86_64/amd/zen4",
             "--drop-oom",

@@ -29,11 +29,17 @@ pub fn logPrint(comptime fmt: []const u8, args: anytype) void {
     cli.print(2, fmt ++ "\n", args);
 }
 
-/// Format a `sys.Error` in Rust's `std::io::Error` style (`"<strerror> (os error N)"`),
-/// or `"not a regular file"` for `error.NotRegularFile`.
-pub fn formatOsError(gpa: Allocator, err: sys.Error) ![]u8 {
+/// Format a `sys.Error` (or broader read/file error) in Rust's `std::io::Error`
+/// style (`"<strerror> (os error N)"`), or `"not a regular file"` for `error.NotRegularFile`.
+pub fn formatOsError(gpa: Allocator, err: anyerror) Allocator.Error![]u8 {
     if (err == error.NotRegularFile) {
         return gpa.dupe(u8, "not a regular file");
+    }
+    if (err == error.InvalidUtf8) {
+        return gpa.dupe(u8, "stream did not contain valid UTF-8");
+    }
+    if (err == error.StreamTooLong) {
+        return gpa.dupe(u8, "file is too large");
     }
     var e = sys.last_errno;
     if (e == .SUCCESS) {
@@ -57,8 +63,7 @@ pub fn formatOsError(gpa: Allocator, err: sys.Error) ![]u8 {
             error.Range => .RANGE,
             error.NoChild => .CHILD,
             error.NoProcess => .SRCH,
-            error.NotRegularFile => unreachable,
-            error.Unexpected => .IO,
+            else => .IO,
         };
     }
     return formatErrno(gpa, e);
@@ -604,15 +609,14 @@ pub fn isLogStamp(s: []const u8) bool {
 
 var temp_dir_seq: std.atomic.Value(u64) = .init(0);
 
-/// Create a fresh mode-0700 private temporary directory under `$TMPDIR` (or
-/// `/tmp`), refusing any pre-existing path or symlink (`util::private_temp_dir`).
-pub fn privateTempDir(gpa: Allocator, env_map: env.Env, prefix: []const u8) !union(enum) { ok: []u8, err: []u8 } {
-    const parent = blk: {
-        if (env_map.get("TMPDIR")) |d| {
-            if (d.len > 0) break :blk d;
-        }
-        break :blk "/tmp";
-    };
+pub const DirResult = union(enum) {
+    ok: []u8,
+    err: []u8,
+};
+
+/// Create a fresh mode-0700 private directory under `parent`, refusing any
+/// pre-existing path or symlink (`util::private_dir_in`).
+pub fn privateDirIn(gpa: Allocator, parent: []const u8, prefix: []const u8) !DirResult {
     const now_ns: u128 = blk: {
         var ts: linux.timespec = undefined;
         _ = linux.clock_gettime(.REALTIME, &ts);
@@ -648,6 +652,18 @@ pub fn privateTempDir(gpa: Allocator, env_map: env.Env, prefix: []const u8) !uni
     const shown = try displayLossy(gpa, parent);
     defer gpa.free(shown);
     return .{ .err = try std.fmt.allocPrint(gpa, "no unused name for a `{s}` directory in {s}", .{ prefix, shown }) };
+}
+
+/// Create a fresh mode-0700 private temporary directory under `$TMPDIR` (or
+/// `/tmp`), refusing any pre-existing path or symlink (`util::private_temp_dir`).
+pub fn privateTempDir(gpa: Allocator, env_map: env.Env, prefix: []const u8) !DirResult {
+    const parent = blk: {
+        if (env_map.get("TMPDIR")) |d| {
+            if (d.len > 0) break :blk d;
+        }
+        break :blk "/tmp";
+    };
+    return privateDirIn(gpa, parent, prefix);
 }
 
 /// Best-effort recursive removal of a directory tree without following symlinks.
@@ -765,6 +781,17 @@ pub fn selfExePath(gpa: Allocator) Allocator.Error!?[]u8 {
     const e = linux.errno(rc);
     if (e != .SUCCESS or rc == 0) return null;
     return try gpa.dupe(u8, buf[0..rc]);
+}
+
+/// Canonical path of the running executable, falling back to `"eb-pipeline"`
+/// (`util::self_exe`).
+pub fn selfExeOrDefault(gpa: Allocator) Allocator.Error![]u8 {
+    if (try selfExePath(gpa)) |p| {
+        const canon = realpathAlloc(gpa, p) catch return p;
+        gpa.free(p);
+        return canon;
+    }
+    return gpa.dupe(u8, "eb-pipeline");
 }
 
 /// UTC civil date/time decomposed from Unix epoch seconds (Howard Hinnant).
