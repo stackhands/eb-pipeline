@@ -1,0 +1,21 @@
+.{
+    .name = .eb_pipeline,
+    .version = "0.12.0",
+    .fingerprint = 0x2a23d7cc7d8fe7c0,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .zig_common = .{
+            .url = "git+https://github.com/stackhands/zig-common?ref=v0.22.1#5b02afea37a0c17b7839afc2117bee7aec4e61d7",
+            .hash = "zig_common-0.22.1-kBaPeWmYGQD6EWERppj4bgmnaLWNlU1jPd6qJdqe-7Wd",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "zig",
+        "templates",
+        "share",
+        "LICENSE",
+        "README.md",
+    },
+}

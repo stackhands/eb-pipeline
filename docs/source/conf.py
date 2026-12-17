@@ -64,7 +64,7 @@ smartquotes_action = "qe"
 # -- API reference -----------------------------------------------------------
 # Zig: docs/tools/zig_api.zig writes reference/api/zig/ (pixi task mkapi), and
 # `zig build docs` puts the autodoc site at api/ (pixi task autodoc).
-zig_autodoc_root = ""
+zig_autodoc_root = "api/"
 
 # Python: sphinx-autoapi reads the packages listed here, without importing
 # them, into reference/api/python/.

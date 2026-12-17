@@ -496,4 +496,4 @@ EasyBuild leaves a new log in the =easybuild= directory each time it builds a mo
 - [[file:cli.org][The eb-pipeline command]] and [[file:exit-status.org][Exit status]], for the options and exit statuses of =watch=
 - [[file:environment.org][Environment variables]], for what a record and =watch= read from the module environment
 - [[file:log-tree.org][The log tree and its locks]], for =STATE_DIR/TARGET.lock=, =STATE_DIR/TARGET.watch.lock= and the files of a rebuild
-- [[file:../api/eb_pipeline/watch/struct.State.html][eb_pipeline::watch::State]] and [[file:../api/eb_pipeline/watch/struct.PlanDoc.html][eb_pipeline::watch::PlanDoc]], the types behind the state file and the plan
+- [[file:api/zig/eb-pipeline.watch_mod.md][zig/watch.zig]], the module behind the watch state file and rebuild plan

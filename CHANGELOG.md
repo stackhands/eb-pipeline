@@ -4,6 +4,13 @@ All notable changes to this project are documented here.
 
 <!-- towncrier release notes start -->
 
+## 0.12.0 (2026-12-17)
+
+### Features
+
+- Port all seven executables (`eb-pipeline`, `eb-cvmfs`, `eb-junit`, `eb-admin-report`, `eb-shard-weights`, `eb-retry-list`, `eb-test-map`) to Zig 0.17.1 on `zig-common` v0.22.1 with full 0.11.2 parity across every `exec` step (`rebuild`, `job-dir`, `modules`, `cache-finalize`, `commit-pins`, `shard-paths`, `licence-apply`, `staged-prepare`, `update-checkout`, `force-flags`, `clear-locks`, `clean-trees`, `log-dir`, `env-dump`, `capture`, `receipt`, `guest-job`, `guest-home`, `kvm`, `cache`), `install`, `[build_types]`, `[built_sources]`, `[easyblocks_pins]`, `[admission]` anchors, static musl + glibc 2.34 (`eb-pipeline-guest-init`) release archives, and the Python black-box CLI integration suite, retiring the Cargo crate.
+
+
 ## 0.11.2 (2026-12-16)
 
 ### Fixes
@@ -44,26 +51,15 @@ All notable changes to this project are documented here.
 - `eb-pipeline install` puts the release binaries `[install]` pins in place, each checked against the SHA-256 the site file holds, under a lock, written beside the old program, asked for its version and renamed over it; `install --verify` checks the installed ones and writes nothing. It downloads over HTTPS with built-in root certificates, or reads `asset_dir`, and reads `.tar.xz` assets itself: it runs no other program.
 - `exec cache --site S --target T --run-id R --log FILE` runs one target's `[caches] command` as `run` runs it after a clean build: in the target's cache allocation, with its module wrapper and environment, for a refresh once every target of a run has ended.
 - `exec clean-trees` empties the module and software install trees before a regression build, refusing a path fewer than three levels deep (78). It replaces the shell script the Jenkins pipeline wrote and ran.
-- `exec force-flags` names the lines of a build list that force a reinstall
-  (`-f`, `--force`), with the commit and author git blame records for
-  each, and with `--sendmail` reminds each author by mail. git and sendmail
-  are named by absolute path.
+- `exec force-flags` names the lines of a build list that force a reinstall (`-f`, `--force`), with the commit and author git blame records for each, and with `--sendmail` reminds each author by mail. git and sendmail are named by absolute path.
 - `exec kvm --guest-init` boots a static eb-pipeline as the guest's PID 1 from an initramfs built at launch with the runtime's kernel modules, and runs a JSON guest job spec as the build user through system calls; no shell runs in the guest. `exec guest-job` runs such a spec in place.
 - `exec kvm` runs one job script in a disposable KVM guest as the calling user. It shares directories with virtiofsd at the same absolute paths, with POSIX ACLs (`--posix-acl`) so that a staged rebuild in the guest can read and keep the access metadata of the tree it publishes into. QEMU runs with `,enforce` on the CPU model and no network; the admission receipt digest and the site architecture root go on the kernel command line, and the job's status comes from the guest's status port (124 on a timeout, 125 with none). A `--ro` or `--rw` directory that lies inside another share, once both are resolved, is dropped, so no mount shadows another, and the kernel command line length is checked before any virtiofsd starts. The children die with eb-pipeline.
 - `exec log-dir DIR` creates a log directory and prints its physical path as the node it runs on resolves it, and `exec clear-locks` removes the EasyBuild installation locks under `$EASYBUILD_INSTALLPATH_SOFTWARE`, refusing a path less than three levels deep. With `--site-prefix PREFIX` it also removes the `*.lock` entries of the software trees under `PREFIX/versions/*/software/linux`, where EESSI-extend installs, and keeps every other entry of their `.locks`.
 - `exec receipt` seals and checks the admission receipt of a guest phase (`freeze`, `check`, `verify`, `check-running`) and `exec guest-home` checks the private home of a guest job, so a guest job needs no interpreter for its checks.
-- `exec staged-prepare` is eb-staged-rebuild's preparation program when a site
-  sets `[licences.gids]` and no `[rebuild] prepare`: a licensed line's staged
-  tree and module file get its group and lose others' access before the swap,
-  walked by directory descriptor without following a link.
-- `exec update-checkout` moves a site checkout to its remote branch with
-  `git fetch` and `git reset --keep`, then sets the easyconfigs or easyblocks
-  permissions on it through directory descriptors, without following a link.
+- `exec staged-prepare` is eb-staged-rebuild's preparation program when a site sets `[licences.gids]` and no `[rebuild] prepare`: a licensed line's staged tree and module file get its group and lose others' access before the swap, walked by directory descriptor without following a link.
+- `exec update-checkout` moves a site checkout to its remote branch with `git fetch` and `git reset --keep`, then sets the easyconfigs or easyblocks permissions on it through directory descriptors, without following a link.
 - `run` gains `--force EASYCONFIG`, which adds `-f` to each line that starts with the name in a copy of the list the run builds, and `--summary FILE`, which appends one `EASYCONFIG STATUS[: note]` row per line of the result the run wrote; a run refused before it writes a result appends nothing. A new `[environment]` table names variables that refuse a run (`refuse`) or that it drops from its own environment (`drop`), before it starts anything.
-- `run` gains `--verify-install`, `--check-licences` and `--check-built-sources`:
-  the checks of `install --verify` and `check` run before anything starts, and a
-  problem refuses the run with status 78, so one command replaces the three a
-  driver ran in a shell.
+- `run` gains `--verify-install`, `--check-licences` and `--check-built-sources`: the checks of `install --verify` and `check` run before anything starts, and a problem refuses the run with status 78, so one command replaces the three a driver ran in a shell.
 
 ### Fixes
 

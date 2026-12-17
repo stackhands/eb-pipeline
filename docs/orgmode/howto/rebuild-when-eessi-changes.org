@@ -96,7 +96,7 @@ Its target =zen4= installs hiredis, which builds with the CMake of EESSI and lin
 4. Have cron start =watch= for each target as the build account, here at 17 minutes past each hour:
 
    #+begin_example
-   PATH=/home/alice/.cargo/bin:/usr/bin:/bin
+   PATH=/home/alice/.local/bin:/usr/bin:/bin
    17 * * * * eb-pipeline watch --site /home/alice/site.toml --target zen4 --build-type production
    #+end_example
 

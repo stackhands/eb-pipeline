@@ -4,14 +4,13 @@
 # usage: tools/release-prepare NEW_VERSION
 #
 # `cog bump` runs this with the version it is about to tag, then commits what
-# changed and creates the tag. For NEW_VERSION and the version Cargo.toml
+# changed and creates the tag. For NEW_VERSION and the version build.zig.zon
 # still names (OLD) it sets:
 #   - CHANGELOG.md: `towncrier build` writes the fragments of changelog.d/
 #     under a heading for NEW_VERSION and removes them; the release workflow
 #     takes the release notes from that section;
-#   - Cargo.toml and the eb-pipeline entry of Cargo.lock: the version, which
-#     the release workflow compares with the tag. Nothing is compiled, and no
-#     dependency moves;
+#   - build.zig.zon: the `.version` field, which the release workflow compares
+#     with the tag;
 #   - share/man/eb-pipeline.1: the two places the generated page prints the
 #     version, so the page matches what `eb-pipeline man` writes and CI's
 #     comparison passes;
@@ -43,9 +42,9 @@ set_in() {
 }
 
 [[ ${new} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "'${new}' is not X.Y.Z"
-old=$(awk '/^\[package\]/{p=1; next} /^\[/{p=0} p && /^version[[:space:]]*=/{gsub(/^[^"]*"|".*$/, ""); print; exit}' Cargo.toml)
-[ -n "${old}" ] || die "Cargo.toml names no [package] version"
-[ "${old}" != "${new}" ] || die "Cargo.toml already names ${new}"
+old=$(sed -nE 's/^ *\.version = "([^"]+)".*/\1/p' build.zig.zon)
+[ -n "${old}" ] || die "build.zig.zon names no .version"
+[ "${old}" != "${new}" ] || die "build.zig.zon already names ${new}"
 old_re=${old//./\\.}
 
 if command -v towncrier > /dev/null 2>&1; then
@@ -54,8 +53,7 @@ else
     uvx towncrier build --version "${new}" --yes
 fi
 
-set_in Cargo.toml "0,/^version = /s/^(version = )\"${old_re}\"\$/\1\"${new}\"/"
-set_in Cargo.lock "/^name = \"eb-pipeline\"\$/{n;s/^(version = )\"${old_re}\"\$/\1\"${new}\"/}"
+set_in build.zig.zon "0,/^ *\.version = /s/^( *\.version = )\"${old_re}\",\$/\1\"${new}\",/"
 set_in share/man/eb-pipeline.1 \
     -e "s/(\"eb-pipeline )${old_re}\"/\1${new}\"/" \
     -e "s/^v${old_re}\$/v${new}/"

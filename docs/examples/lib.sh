@@ -4,7 +4,7 @@
 # A script runs the commands of one page in order, the way a reader types
 # them: in a home directory of its own, which mktemp makes and the script
 # removes on exit, with the eb-pipeline of this checkout on PATH as
-# ~/.cargo/bin/eb-pipeline. Build it first with `cargo build --locked`, or
+# ~/.local/bin/eb-pipeline. Build it first with `zig build`, or
 # name another binary in DOCS_EB_PIPELINE.
 #
 # Each command prints as `+ COMMAND`, then what it wrote to stdout and
@@ -16,9 +16,9 @@ set -euo pipefail
 root=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 # shellcheck disable=SC2034 # for the scripts that source this file
 pages=$root/docs/orgmode
-bin=${DOCS_EB_PIPELINE:-$root/target/debug/eb-pipeline}
+bin=${DOCS_EB_PIPELINE:-$root/zig-out/bin/eb-pipeline}
 if [ ! -x "$bin" ]; then
-    echo "no eb-pipeline at $bin; run cargo build --locked first" >&2
+    echo "no eb-pipeline at $bin; run zig build first" >&2
     exit 2
 fi
 bin=$(CDPATH='' cd -- "$(dirname -- "$bin")" && pwd)/$(basename -- "$bin")
@@ -31,9 +31,9 @@ done
 HOME=$(mktemp -d /tmp/eb-pipeline-docs.XXXXXX)
 export HOME
 trap 'rm -rf "$HOME"' EXIT
-mkdir -p "$HOME/.cargo/bin"
-ln -s "$bin" "$HOME/.cargo/bin/eb-pipeline"
-export PATH=$HOME/.cargo/bin:/usr/bin:/bin
+mkdir -p "$HOME/.local/bin"
+ln -s "$bin" "$HOME/.local/bin/eb-pipeline"
+export PATH=$HOME/.local/bin:/usr/bin:/bin
 export LC_ALL=C
 cd "$HOME"
 
@@ -82,7 +82,7 @@ expect_line() {
     fi
 }
 
-# The version in Cargo.toml, which `eb-pipeline --version` prints.
+# The version in build.zig.zon, which `eb-pipeline --version` prints.
 crate_version() {
-    sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml" | head -n 1
+    sed -nE 's/^ *\.version = "([^"]+)".*/\1/p' "$root/build.zig.zon" | head -n 1
 }

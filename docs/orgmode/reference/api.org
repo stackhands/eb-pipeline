@@ -7,7 +7,14 @@
 The API pages are generated from the code on every build, so they match the commit the site was built from.
 A declaration's doc comment is its description.
 
-- [[file:../api/eb_pipeline/index.html][eb_pipeline]]: the Rust library the =eb-pipeline= program is built on, as =cargo doc= documents it, with search and source views.
-  It lists every =pub= item of the crate: the site file schema, its loading and validation, the planner, the runner and the tool contracts.
+- [[file:api/zig/index.md][Zig API]]: every =pub= declaration, one page per source file, read with the compiler's own parser by =docs/tools/zig_api.zig=, each linked to its source line at that commit.
+- [[autodoc:/][Zig autodoc]]: the same declarations in the browser =zig build docs= makes, with search and source views.
 
-The program itself, =src/main.rs=, is not part of the library; [[file:cli.org][The eb-pipeline command]] describes it.
+#+begin_export rst
+.. toctree::
+   :hidden:
+
+   api/zig/index
+#+end_export
+
+For command-line usage of =eb-pipeline= and its companion binaries, see [[file:cli.org][The eb-pipeline command]].

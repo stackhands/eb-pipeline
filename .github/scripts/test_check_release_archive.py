@@ -31,6 +31,10 @@ class ReleaseArchiveTests(unittest.TestCase):
 
             self.assertEqual(CHECK.archive_bins(archive), {"eb-pipeline"})
 
+    def test_workspace_bins_matches_declared_release_binaries(self):
+        declared = CHECK.read_declared(CHECK.REPO_ROOT / ".github" / "release-binaries.txt")
+        self.assertEqual(CHECK.workspace_bins(), declared)
+
 
 if __name__ == "__main__":
     unittest.main()

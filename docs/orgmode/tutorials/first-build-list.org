@@ -10,35 +10,28 @@ A stand-in for EasyBuild's =eb= command, six lines of shell, takes the place of 
 
 ** What you will need
 
-- A Linux machine with =git= and Rust 1.90 or newer:
+- A Linux machine with =git= and Zig 0.17.1:
 
   #+begin_src bash
-  cargo --version
+  zig version
   #+end_src
 
   #+begin_example
-  cargo 1.90.0 (840b83a10 2025-07-30)
+  0.17.1
   #+end_example
-
-  If the shell answers =cargo: command not found=, install Rust with [[https://rustup.rs][rustup]] first.
-  If =cargo --version= names a release older than 1.90, as on a host whose default toolchain has not been updated, install 1.90 before the build below:
-
-  #+begin_src bash
-  rustup toolchain install 1.90 --profile minimal
-  #+end_src
 
 ** Install eb-pipeline
 
-Clone the repository, check out its main branch, and install the program from it:
+Clone the repository, check out its main branch, and install the static musl binaries from it:
 
 #+begin_src bash
 git clone https://github.com/stackhands/eb-pipeline.git
 cd eb-pipeline
 git checkout main
-cargo +1.90 install --locked --path . --root ~/.local
+zig build -Drelease=true --prefix ~/.local
 #+end_src
 
-Cargo installs =eb-pipeline= and the companion commands =eb-retry-list=, =eb-shard-weights=, =eb-test-map=, =eb-junit= and =eb-cvmfs= in =~/.local/bin= when that directory is on your =PATH=, as [[file:../howto/install.org][Install eb-pipeline]] describes.
+=zig build --prefix ~/.local= installs =eb-pipeline= and the companion commands =eb-retry-list=, =eb-shard-weights=, =eb-test-map=, =eb-junit=, =eb-cvmfs= and =eb-admin-report= in =~/.local/bin= when that directory is on your =PATH=, as [[file:../howto/install.org][Install eb-pipeline]] describes.
 Ask it for its version:
 
 #+begin_src bash
@@ -46,7 +39,7 @@ eb-pipeline --version
 #+end_src
 
 #+begin_example
-eb-pipeline 0.11.1
+eb-pipeline 0.12.0
 #+end_example
 
 ** Make a directory to work in
@@ -350,4 +343,4 @@ rm -rf "$WORK"
 - [[file:../reference/index.org][The reference]], for every command, site file key and exit status.
 - [[file:../explanation/index.org][The explanation]], for why eb-pipeline works the way it does.
 
-Checked with Rust 1.90.0 and eb-pipeline at commit ef2fbe2 on 2026-11-17.
+Checked with Zig 0.17.1 and eb-pipeline on 2026-12-16.

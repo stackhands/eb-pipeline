@@ -9,10 +9,10 @@
 
 junit=$(dirname -- "$bin")/eb-junit
 if [ ! -x "$junit" ]; then
-    echo "no eb-junit at $junit; run cargo build --locked first" >&2
+    echo "no eb-junit at $junit; run zig build first" >&2
     exit 2
 fi
-ln -s "$junit" "$HOME/.cargo/bin/eb-junit"
+ln -s "$junit" "$HOME/.local/bin/eb-junit"
 
 export WORK=$HOME/junit
 mkdir -p "$WORK"
