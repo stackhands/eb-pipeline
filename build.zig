@@ -1,9 +1,9 @@
 const std = @import("std");
 const zon = @import("build.zig.zon");
 
-/// Build the Zig binaries of `eb-pipeline` as static musl executables on top
-/// of `zig-common`, coexisting with Cargo during the staged migration
-/// (`stackhands-w054`).
+/// Build the seven static musl executables of `eb-pipeline` on top of
+/// `zig-common`, install shell completions and the section 1 man page,
+/// and expose `zig build test` and `zig build docs`.
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{ .default_target = .{ .abi = .musl, .cpu_model = .baseline } });
     const optimize = b.standardOptimizeOption(.{ .preferred_optimize_mode = .ReleaseSafe });
@@ -29,7 +29,7 @@ pub fn build(b: *std.Build) void {
         },
     });
 
-    // Phase 1: `eb-cvmfs` (+ `cvmfs_archive`).
+    // `eb-cvmfs` (+ `cvmfs_archive`).
     const cvmfs_archive_mod = b.createModule(.{
         .root_source_file = b.path("zig/cvmfs_archive.zig"),
         .target = target,
@@ -54,7 +54,7 @@ pub fn build(b: *std.Build) void {
         },
     });
     cvmfs_mod.addAnonymousImport("eb_cvmfs_help", .{
-        .root_source_file = b.path("src/bin/eb-cvmfs-help.txt"),
+        .root_source_file = b.path("zig/help/eb-cvmfs-help.txt"),
     });
     const cvmfs_exe = b.addExecutable(.{
         .name = "eb-cvmfs",
@@ -63,7 +63,7 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(cvmfs_exe);
 
-    // Phase 2: `classify`, `eb-admin-report`, `eb-junit`, `eb-shard-weights`.
+    // `classify`, `eb-admin-report`, `eb-junit`, `eb-shard-weights`.
     const classify_mod = b.createModule(.{
         .root_source_file = b.path("zig/classify.zig"),
         .target = target,
@@ -88,7 +88,7 @@ pub fn build(b: *std.Build) void {
         },
     });
     admin_report_mod.addAnonymousImport("eb_admin_report_help", .{
-        .root_source_file = b.path("src/bin/eb-admin-report-help.txt"),
+        .root_source_file = b.path("zig/help/eb-admin-report-help.txt"),
     });
     b.installArtifact(b.addExecutable(.{
         .name = "eb-admin-report",
@@ -108,7 +108,7 @@ pub fn build(b: *std.Build) void {
         },
     });
     junit_mod.addAnonymousImport("eb_junit_help", .{
-        .root_source_file = b.path("src/bin/eb-junit-help.txt"),
+        .root_source_file = b.path("zig/help/eb-junit-help.txt"),
     });
     b.installArtifact(b.addExecutable(.{
         .name = "eb-junit",
@@ -128,7 +128,7 @@ pub fn build(b: *std.Build) void {
         },
     });
     shard_weights_mod.addAnonymousImport("eb_shard_weights_help", .{
-        .root_source_file = b.path("src/bin/eb-shard-weights-help.txt"),
+        .root_source_file = b.path("zig/help/eb-shard-weights-help.txt"),
     });
     b.installArtifact(b.addExecutable(.{
         .name = "eb-shard-weights",
@@ -136,7 +136,7 @@ pub fn build(b: *std.Build) void {
         .linkage = .static,
     }));
 
-    // Phase 3B: `list`, `easystack`, `eb-test-map`, `eb-retry-list`.
+    // `list`, `easystack`, `eb-test-map`, `eb-retry-list`.
     const list_mod = b.createModule(.{
         .root_source_file = b.path("zig/list.zig"),
         .target = target,
@@ -170,7 +170,7 @@ pub fn build(b: *std.Build) void {
         },
     });
     test_map_mod.addAnonymousImport("eb_test_map_help", .{
-        .root_source_file = b.path("src/bin/eb-test-map-help.txt"),
+        .root_source_file = b.path("zig/help/eb-test-map-help.txt"),
     });
     b.installArtifact(b.addExecutable(.{
         .name = "eb-test-map",
@@ -193,7 +193,7 @@ pub fn build(b: *std.Build) void {
         },
     });
     retry_list_mod.addAnonymousImport("eb_retry_list_help", .{
-        .root_source_file = b.path("src/bin/eb-retry-list-help.txt"),
+        .root_source_file = b.path("zig/help/eb-retry-list-help.txt"),
     });
     b.installArtifact(b.addExecutable(.{
         .name = "eb-retry-list",
@@ -201,8 +201,7 @@ pub fn build(b: *std.Build) void {
         .linkage = .static,
     }));
 
-    // Phase 4A: `eb-pipeline` core driver with native Zig library wrappers
-    // (`__rebuild-dispatch`, `__job-dir`, `__module-exec`, `__env0`, `__inventory-emit`).
+    // `eb-pipeline` driver with native zig-common wrappers.
     const pipeline_mod = b.createModule(.{
         .root_source_file = b.path("zig/eb_pipeline.zig"),
         .target = target,
@@ -231,6 +230,22 @@ pub fn build(b: *std.Build) void {
         .root_module = pipeline_mod,
         .linkage = .static,
     }));
+
+    b.installFile("share/completions/eb-pipeline.bash", "share/completions/eb-pipeline.bash");
+    b.installFile("share/completions/_eb-pipeline", "share/completions/_eb-pipeline");
+    b.installFile("share/completions/eb-pipeline.fish", "share/completions/eb-pipeline.fish");
+    b.installFile("share/man/eb-pipeline.1", "share/man/eb-pipeline.1");
+
+    const doc_exe = b.addExecutable(.{
+        .name = "eb-pipeline",
+        .root_module = pipeline_mod,
+    });
+    const docs = b.addInstallDirectory(.{
+        .source_dir = doc_exe.getEmittedDocs(),
+        .install_dir = .prefix,
+        .install_subdir = "docs",
+    });
+    b.step("docs", "Generate the API reference").dependOn(&docs.step);
 
     const test_step = b.step("test", "Run Zig unit tests for eb-pipeline modules");
     for ([_]*std.Build.Module{

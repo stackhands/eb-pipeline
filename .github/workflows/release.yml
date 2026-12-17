@@ -1,9 +1,9 @@
 name: release
 # On a tag vX.Y.Z: refuse a tag whose commit is not on main, a tag that
-# differs from the Cargo.toml version or has no CHANGELOG.md section, build static musl archives with dist
-# on each architecture, attest every archive, and open a DRAFT release
-# with the archives, their checksums and the tag's changelog notes.
-# Publishing the draft stays manual.
+# differs from the build.zig.zon version or has no CHANGELOG.md section, build
+# static musl archives with Zig 0.17.1 on each architecture, attest every
+# archive, and open a DRAFT release with the archives, their checksums and the
+# tag's changelog notes. Publishing the draft stays manual.
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
@@ -19,10 +19,10 @@ jobs:
   guard:
     name: tag, version and notes
     runs-on: ubuntu-22.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       # Full history: the ancestry check below needs origin/main.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -36,12 +36,12 @@ jobs:
             echo "::error::tag ${GITHUB_REF_NAME} points at ${GITHUB_SHA}, which is not an ancestor of origin/main; merge the release commit to main, then tag that commit"
             exit 1
           fi
-      - name: tag equals the Cargo.toml version
+      - name: tag equals the build.zig.zon version
         run: |
-          crate=$(awk '/^\[package\]/{p=1; next} /^\[/{p=0} p && /^version[[:space:]]*=/{gsub(/^[^"]*"|".*$/, ""); print; exit}' Cargo.toml)
-          if [ -z "${crate}" ]; then echo "no [package] version in Cargo.toml"; exit 1; fi
-          if [ "${GITHUB_REF_NAME}" != "v${crate}" ]; then
-            echo "tag ${GITHUB_REF_NAME} does not equal v${crate} from Cargo.toml"; exit 1
+          zon=$(sed -nE 's/^ *\.version = "([^"]+)".*/\1/p' build.zig.zon)
+          if [ -z "${zon}" ]; then echo "no .version in build.zig.zon"; exit 1; fi
+          if [ "${GITHUB_REF_NAME}" != "v${zon}" ]; then
+            echo "tag ${GITHUB_REF_NAME} does not equal v${zon} from build.zig.zon"; exit 1
           fi
       # The notes are the tag's section of CHANGELOG.md, "## X.Y.Z" or
       # "## [X.Y.Z] - date"; a tag without one is not released.
@@ -55,24 +55,42 @@ jobs:
         with:
           name: release-notes
           path: release-notes.md
-      # The dist archive is checked against a committed SHA-256 before it runs.
-      - name: install dist
-        shell: bash
-        run: .github/scripts/install-dist.sh
-      - name: dist plan accepts the tag
-        run: dist plan --tag="${GITHUB_REF_NAME}" --output-format=json > /dev/null
+      # No Zig cache in a release job: a cache entry is writable by any
+      # workflow run on the default branch, and a release builds from source.
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+          use-cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: install pytest
+        run: python -m pip install --disable-pip-version-check pytest
       - name: test suite passes before release
-        run: cargo test --locked
+        run: |
+          zig build --summary all
+          zig build test --summary all
+          EB_PIPELINE_TEST_BIN_DIR="$PWD/zig-out/bin" pytest -q tests/
+          python3 .github/scripts/test_check_release_archive.py
       - name: generate completion and manpage assets
         run: |
-          cargo run --quiet --locked --bin eb-pipeline -- completions --shell bash --out-dir cli-assets/completions
-          cargo run --quiet --locked --bin eb-pipeline -- completions --shell zsh --out-dir cli-assets/completions
-          cargo run --quiet --locked --bin eb-pipeline -- completions --shell fish --out-dir cli-assets/completions
-          cargo run --quiet --locked --bin eb-pipeline -- man --out-dir cli-assets/man
+          ./zig-out/bin/eb-pipeline completions --shell bash --out-dir cli-assets/completions
+          ./zig-out/bin/eb-pipeline completions --shell zsh --out-dir cli-assets/completions
+          ./zig-out/bin/eb-pipeline completions --shell fish --out-dir cli-assets/completions
+          ./zig-out/bin/eb-pipeline man --out-dir cli-assets/man
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: cli-assets
           path: cli-assets/
+      - name: build source archive
+        run: |
+          mkdir -p source-dist
+          git archive --format=tar.gz --prefix="eb-pipeline-${GITHUB_REF_NAME#v}/" "${GITHUB_SHA}" -o source-dist/source.tar.gz
+          (cd source-dist && sha256sum --binary source.tar.gz > source.tar.gz.sha256)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: artifacts-build-source
+          path: source-dist/
 
   build-local:
     name: build ${{ matrix.target }}
@@ -84,68 +102,58 @@ jobs:
       matrix:
         include:
           - target: x86_64-unknown-linux-musl
+            zig_target: x86_64-linux-musl
             runner: ubuntu-22.04
           - target: aarch64-unknown-linux-musl
-            runner: ubuntu-22.04-arm
+            zig_target: aarch64-linux-musl
+            runner: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The dist archive is checked against a committed SHA-256 before it runs.
-      - name: install dist
-        shell: bash
-        run: .github/scripts/install-dist.sh
-      - name: build archive
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+          use-cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: install pytest
+        run: python -m pip install --disable-pip-version-check pytest
+      - name: run Zig unit tests
+        run: zig build test --summary all
+      - name: build static musl release archive
         shell: bash
         run: |
-          dist build --tag="${GITHUB_REF_NAME}" --artifacts=local --target="${{ matrix.target }}" --print=linkage --output-format=json > dist-manifest.json
-          echo "paths<<EOF" >> "$GITHUB_ENV"
-          dist print-upload-files-from-manifest --manifest dist-manifest.json >> "$GITHUB_ENV"
-          echo "EOF" >> "$GITHUB_ENV"
+          set -euo pipefail
+          zig build -Drelease=true -Dcommit="${GITHUB_SHA::7}" -Dtarget="${{ matrix.zig_target }}" --prefix out --summary all
+          got=$(out/bin/eb-pipeline --version)
+          want="eb-pipeline ${GITHUB_REF_NAME#v}"
+          if [ "${got}" != "${want}" ]; then
+            echo "version '${got}' does not match expected '${want}'"; exit 1
+          fi
+          EB_PIPELINE_TEST_BIN_DIR="$PWD/out/bin" pytest -q tests/
+          stage="stage/eb-pipeline-${{ matrix.target }}"
+          mkdir -p "${stage}" dist
+          cp out/bin/* "${stage}/"
+          cp CHANGELOG.md LICENSE README.md "${stage}/"
+          tar -C stage --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 \
+            -cJf "dist/eb-pipeline-${{ matrix.target }}.tar.xz" "eb-pipeline-${{ matrix.target }}"
+          (cd dist && sha256sum --binary "eb-pipeline-${{ matrix.target }}.tar.xz" > "eb-pipeline-${{ matrix.target }}.tar.xz.sha256")
       - name: archive has every declared workspace binary
         shell: bash
         run: |
           python3 .github/scripts/check-release-archive.py \
             --declared .github/release-binaries.txt \
-            --archive "target/distrib/eb-pipeline-${{ matrix.target }}.tar.xz"
+            --archive "dist/eb-pipeline-${{ matrix.target }}.tar.xz"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: artifacts-build-local-${{ matrix.target }}
-          path: ${{ env.paths }}
-
-  build-global:
-    name: unified checksums
-    needs: build-local
-    runs-on: ubuntu-22.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      # The dist archive is checked against a committed SHA-256 before it runs.
-      - name: install dist
-        shell: bash
-        run: .github/scripts/install-dist.sh
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          pattern: artifacts-build-local-*
-          path: target/distrib/
-          merge-multiple: true
-      - name: build global artifacts
-        shell: bash
-        run: |
-          dist build --tag="${GITHUB_REF_NAME}" --artifacts=global --output-format=json > dist-manifest.json
-          echo "paths<<EOF" >> "$GITHUB_ENV"
-          jq --raw-output '.upload_files[]' dist-manifest.json >> "$GITHUB_ENV"
-          echo "EOF" >> "$GITHUB_ENV"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: artifacts-build-global
-          path: ${{ env.paths }}
+          path: dist/
 
   publish:
     name: attest and draft release
-    needs: [guard, build-local, build-global]
+    needs: [guard, build-local]
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     # The only job with write permissions runs in the `release` environment:
@@ -177,9 +185,6 @@ jobs:
           tar -C cli-assets --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 \
             -czf artifacts/eb-pipeline-cli-assets.tar.gz completions man
           tar -tzf artifacts/eb-pipeline-cli-assets.tar.gz
-      # dist's global step hashes only the files it builds itself (source.tar.gz),
-      # so sha256.sum is written here over every asset, after each per-file
-      # .sha256 has been checked.
       - name: check assets and write sha256.sum
         working-directory: artifacts
         run: |

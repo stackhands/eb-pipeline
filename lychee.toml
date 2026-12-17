@@ -11,7 +11,7 @@ max_cache_age = "1d"
 no_progress = true
 
 exclude_path = [
-  # The rustdoc site links within itself and to the Rust documentation.
+  # The Zig autodoc site links within itself.
   "docs/build/html/api/",
 ]
 

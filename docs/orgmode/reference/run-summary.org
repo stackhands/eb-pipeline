@@ -416,4 +416,4 @@ exit 1
 - [[file:plan-and-result.org][The plan and result files]], for the statuses of a phase and a line, and what =duration_seconds= counts
 - [[file:log-tree.org][The log tree and its locks]]
 - [[file:exit-status.org][Exit status]]
-- [[file:../api/eb_pipeline/summary/struct.Summary.html][eb_pipeline::summary::Summary]], the type behind =summary.json=
+- [[file:api/zig/eb-pipeline.summary_mod.md][zig/summary.zig]], the module behind =summary.json=

@@ -5,7 +5,7 @@
 * Exit status
 
 The exit statuses of =eb-pipeline=, what leads to each, how =run= picks one when several apply, and how it reads the exit statuses of the tools it starts.
-The constants are in [[file:../api/eb_pipeline/exit/index.html][eb_pipeline::exit]].
+The exit-status constants are defined in =zig/common.zig= (=Exit=) and documented in [[file:api/zig/index.md][the Zig API reference]].
 
 ** Statuses
 

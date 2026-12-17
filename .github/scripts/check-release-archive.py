@@ -1,19 +1,24 @@
 #!/usr/bin/env python3
 """Fail when a release archive misses a declared binary.
 
-The declaration file is also checked against the workspace's built binaries, so
-the release check fails when a new src/bin tool is added without updating the
-release declaration.
+The declaration file is also checked against the executables declared in
+build.zig, so the release check fails when a new Zig binary is added without
+updating .github/release-binaries.txt.
 """
 
 from __future__ import annotations
 
 import argparse
-import json
 import pathlib
-import subprocess
+import re
 import sys
 import tarfile
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
+ADD_EXE_NAME_RE = re.compile(
+    r'b\.addExecutable\(\.\{[^}]*?\.name\s*=\s*"([^"]+)"',
+    re.S,
+)
 
 
 def read_declared(path: pathlib.Path) -> list[str]:
@@ -34,17 +39,13 @@ def read_declared(path: pathlib.Path) -> list[str]:
     return declared
 
 
-def workspace_bins() -> list[str]:
-    out = subprocess.check_output(
-        ["cargo", "metadata", "--format-version=1", "--no-deps"],
-        text=True,
-    )
-    meta = json.loads(out)
-    bins: set[str] = set()
-    for package in meta["packages"]:
-        for target in package["targets"]:
-            if "bin" in target["kind"]:
-                bins.add(target["name"])
+def workspace_bins(build_zig: pathlib.Path | None = None) -> list[str]:
+    path = build_zig or (REPO_ROOT / "build.zig")
+    text = path.read_text(encoding="utf-8")
+    bins = set(ADD_EXE_NAME_RE.findall(text))
+    if not bins:
+        print(f"no executables declared in {path}", file=sys.stderr)
+        sys.exit(1)
     return sorted(bins)
 
 
@@ -71,11 +72,11 @@ def main() -> int:
     built = workspace_bins()
     if declared != built:
         print(
-            "declared release binaries differ from workspace binaries",
+            "declared release binaries differ from build.zig executables",
             file=sys.stderr,
         )
         print("declared: " + ", ".join(declared), file=sys.stderr)
-        print("workspace: " + ", ".join(built), file=sys.stderr)
+        print("build.zig: " + ", ".join(built), file=sys.stderr)
         return 1
 
     archived = archive_bins(args.archive)

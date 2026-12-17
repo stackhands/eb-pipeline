@@ -23,9 +23,9 @@ planning (`stack shard`, `stack admit`, `stack order`, `stack sbom`,
 [eb-staged-rebuild](https://github.com/stackhands/eb-staged-rebuild) for `run`,
 and [eb-local](https://github.com/stackhands/eb-local) for `closure publish` and
 `closure verify`.
-It never links those four in. It does link the
-[rfc9162](https://github.com/stackhands/rfc9162) library, which `verify` uses
-to check an inclusion proof, and attestation starts `rfc9162-sidecar`. Nothing
+It never links those four in. Inclusion-proof verification for RFC 9162 logs
+is implemented directly in Zig (`zig/attest.zig`), and attestation starts
+`rfc9162-sidecar`. Nothing
 about a site lives in this repository: the templates carry placeholders only,
 and a test rejects any template value that looks site-specific.
 
@@ -92,7 +92,8 @@ Each of those is a phase the site file turns on, and `plan` prints every command
   [the site file templates](docs/orgmode/reference/templates.org),
   [environment variables](docs/orgmode/reference/environment.org),
   [exit status](docs/orgmode/reference/exit-status.org), and the
-  [API](docs/orgmode/reference/api.org) of the crate, from rustdoc.
+  [API](docs/orgmode/reference/api.org) reference, generated from the Zig
+  source.
 
 ```console
 pixi run -e docs docbld
@@ -104,16 +105,16 @@ the tests and record a change.
 
 ## Install
 
-Rust 1.90 or newer, in a checkout:
+Zig 0.17.1, in a checkout:
 
 ```bash
-cargo install --locked --path . --root ~/.local
+zig build -Drelease=true --prefix ~/.local
 eb-pipeline --version
 ```
 
-That install puts seven commands in `~/.local/bin`, one per binary the crate
-builds (`eb-pipeline` and `eb-test-map` from `[[bin]]` entries, the rest from
-`src/bin`):
+That install puts seven static musl executables in `~/.local/bin`, along with
+shell completions in `~/.local/share/completions` and the man page in
+`~/.local/share/man`:
 
 ```bash
 for cmd in eb-pipeline eb-retry-list eb-shard-weights eb-test-map eb-junit eb-cvmfs eb-admin-report; do

@@ -4,15 +4,16 @@ A release is a signed tag `vX.Y.Z` on `main`. The `release` workflow runs
 on the tag and:
 
 1. refuses the tag unless its commit is an ancestor of `main`, it equals
-   `v` plus the `version` in `Cargo.toml`, and `CHANGELOG.md` has a section
-   for that version;
-2. builds static `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`
-   `tar.xz` archives with dist, each on its own architecture;
-   each archive must contain every binary named in
-   `.github/release-binaries.txt`, and that list must match the binaries this
-   workspace builds;
-3. checks each `<archive>.sha256` from dist and writes `sha256.sum` over
-   both archives and `source.tar.gz`;
+   `v` plus the `.version` in `build.zig.zon`, and `CHANGELOG.md` has a
+   section for that version;
+2. runs the Zig unit tests and Python black-box CLI integration test suite,
+   then builds static `x86_64-unknown-linux-musl` and
+   `aarch64-unknown-linux-musl` `tar.xz` archives with Zig 0.17.1, each on
+   its own architecture; each archive must contain every binary named in
+   `.github/release-binaries.txt`, and that list must match the executables
+   declared in `build.zig`;
+3. checks each per-archive `.sha256` and writes `sha256.sum` over both
+   binary archives, `eb-pipeline-cli-assets.tar.gz` and `source.tar.gz`;
 4. attaches a build provenance attestation to every archive;
 5. opens a draft release with the archives, the checksums and the
    changelog section as notes.
@@ -39,7 +40,8 @@ leaves to a person.
 6. Approve the `release` environment deployment the workflow run waits
    on, after checking the run is for the tag just pushed.
 7. Check the draft release: two archives, their `.sha256` files,
-   `sha256.sum`, the notes, and the attestations
+   `eb-pipeline-cli-assets.tar.gz`, `source.tar.gz`, `sha256.sum`, the
+   notes, and the attestations
    (`gh attestation verify FILE --repo stackhands/eb-pipeline`).
 8. Publish the draft. Assets cannot change after that, so nothing is added
    to a published release.

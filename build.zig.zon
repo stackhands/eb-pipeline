@@ -4,23 +4,17 @@
     .fingerprint = 0x2a23d7cc7d8fe7c0,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
-        // During staged Rust->Zig migration, point at the sibling zig-common
-        // checkout. Phase 5 (cutover) replaces this with an immutable git URL
-        // + hash pin via `zig fetch` / `ship-ecosystem.sh`.
         .zig_common = .{
-            .path = "../zig-common",
+            .url = "git+https://github.com/stackhands/zig-common?ref=v0.21.0#65ca2f30b04c8dfd5580b196c328c96499136541",
+            .hash = "zig_common-0.21.0-kBaPeYMKGQDF-ziOQtBRUWmYZayv6Ql4LELgqjL04dZk",
         },
     },
     .paths = .{
         "build.zig",
         "build.zig.zon",
         "zig",
-        "src/bin/eb-cvmfs-help.txt",
-        "src/bin/eb-admin-report-help.txt",
-        "src/bin/eb-junit-help.txt",
-        "src/bin/eb-shard-weights-help.txt",
-        "src/bin/eb-test-map-help.txt",
-        "src/bin/eb-retry-list-help.txt",
+        "templates",
+        "share",
         "LICENSE",
         "README.md",
     },

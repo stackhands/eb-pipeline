@@ -208,7 +208,7 @@ It replaces the placeholders as text, without expanding what it puts in, so a sp
 
 | Variable                  | Use                                                                                                                    |
 |---------------------------+------------------------------------------------------------------------------------------------------------------------|
-| =EB_PIPELINE_LINT_DENY=   | Comma-separated extra substrings refused in templates during =cargo test --locked --test examples=; empty by default. |
+| =EB_PIPELINE_LINT_DENY=   | Comma-separated extra substrings refused in templates during =pytest tests/test_docs_and_assets.py -k template=; empty by default. |
 
 ** See also
 

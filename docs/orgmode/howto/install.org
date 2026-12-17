@@ -15,11 +15,10 @@ The [[https://github.com/stackhands/eb-pipeline/blob/main/CHANGELOG.md][changelo
 
 - For a release, a Linux host on x86_64 or aarch64.
   Its binary is linked statically against musl, so it needs no other library.
-- For a build from source, Rust 1.90 or newer with Cargo, and a checkout of the repository.
-  When =cargo --version= is older than 1.90, install that toolchain first:
+- For a build from source, Zig 0.17.1 and a checkout of the repository:
 
   #+begin_src bash
-  rustup toolchain install 1.90 --profile minimal
+  zig version
   git clone https://github.com/stackhands/eb-pipeline.git
   cd eb-pipeline
   #+end_src
@@ -73,14 +72,14 @@ The [[https://github.com/stackhands/eb-pipeline/blob/main/CHANGELOG.md][changelo
 
 ** Install from source
 
-In the checkout, build and install every default binary into =~/.local/bin=, with the versions of the dependencies that =Cargo.lock= names.
-The root =--root ~/.local= matches [[file:../tutorials/first-build-list.org][Run your first build list]] and the README install line:
+In the checkout, build and install all seven static musl binaries into =~/.local/bin=, using the pinned =zig-common= revision named in =build.zig.zon=.
+The prefix =--prefix ~/.local= matches [[file:../tutorials/first-build-list.org][Run your first build list]] and the README install line:
 
 #+begin_src bash
-cargo +1.90 install --locked --path . --root ~/.local
+zig build -Drelease=true --prefix ~/.local
 #+end_src
 
-To install another commit, check it out first; to replace an eb-pipeline that is installed there, add =--force=.
+To install another commit, check it out first; =zig build --prefix ~/.local= replaces existing binaries there in place.
 
 The install builds =eb-pipeline=, =eb-retry-list=, =eb-shard-weights=, =eb-test-map=, =eb-junit=, =eb-cvmfs= and =eb-admin-report=.
 Check that each command is on =PATH=:
@@ -147,7 +146,7 @@ $HOME/.local/bin/eb-pipeline
 eb-pipeline 0.10.1
 #+end_example
 
-A build from source prints the version in its =Cargo.toml= instead.
+A build from source prints the version in its =build.zig.zon= instead.
 
 A build from source also has the =targets= command:
 
@@ -164,8 +163,7 @@ Print the target names in file order, for a CI matrix or a shell loop
 | Message                                                                                                            | Cause                                                                                          | What to do                                                       |
 |--------------------------------------------------------------------------------------------------------------------+------------------------------------------------------------------------------------------------+------------------------------------------------------------------|
 | =eb-pipeline-x86_64-unknown-linux-musl.tar.xz: FAILED= and =sha256sum: WARNING: 1 computed checksum did NOT match= | The archive is not the one the checksum names, as after a broken download.                     | Download both files again, and check again.                      |
-| =error: binary `eb-pipeline` already exists in destination=, from =cargo install=                                  | An eb-pipeline is installed there, such as a release.                                          | Add =--force= to replace it.                                     |
-| =feature `edition2024` is required=, from =cargo install=                                                          | Cargo is older than 1.85, which cannot read the manifests of some dependencies.                | Install with Rust 1.90 or newer.                                 |
+| =minimum_zig_version= error from =zig build=                                                                       | The installed Zig compiler is older than 0.17.1.                                               | Install Zig 0.17.1 and put it on =PATH=.                         |
 | =error: unrecognized subcommand 'targets'=                                                                         | The eb-pipeline on =PATH= is release 0.3.0, or another build older than the =targets= command. | Install from source.                                             |
 | The shell does not find =eb-pipeline=                                                                              | =~/.local/bin= is not on =PATH=.                                                               | Add it to =PATH= in the shell startup file of the build account. |
 

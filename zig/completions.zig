@@ -125,7 +125,32 @@ const BASH_COMPLETION =
     \\            return 0
     \\            ;;
     \\        eb__pipeline__check)
-    \\            opts="-h --help --site --lists-dir --list --target --stack-checks --probe --check-from-commit --easyconfigs-repo --easyblocks-repo --easybuild-version --gap-out --generation --json"
+    \\            opts="-h --help --site --lists-dir --list --target --stack-checks --probe-tools --check-from-commit --easyconfigs-repo --easyblocks-repo --easybuild-version --gap-out --generation --shadow"
+    \\            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+    \\            return 0
+    \\            ;;
+    \\        eb__pipeline__init)
+    \\            opts="-h --help --template --out --list --hints"
+    \\            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+    \\            return 0
+    \\            ;;
+    \\        eb__pipeline__explain)
+    \\            opts="-h --help --site --target --build-type --format"
+    \\            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+    \\            return 0
+    \\            ;;
+    \\        eb__pipeline__targets)
+    \\            opts="-h --help --site --format"
+    \\            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+    \\            return 0
+    \\            ;;
+    \\        eb__pipeline__status)
+    \\            opts="-h --help --site --last --target --problems-only --format"
+    \\            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+    \\            return 0
+    \\            ;;
+    \\        eb__pipeline__metrics)
+    \\            opts="-h --help --result --format"
     \\            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
     \\            return 0
     \\            ;;
