@@ -1,6 +1,7 @@
+mod common;
+
 use eb_pipeline::lint::{deny_from_env, lint_example, lint_example_with};
 use std::path::PathBuf;
-use std::process::Command;
 
 fn examples() -> Vec<PathBuf> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("templates");
@@ -17,7 +18,7 @@ fn examples() -> Vec<PathBuf> {
 #[test]
 fn examples_pass_check() {
     for f in examples() {
-        let o = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+        let o = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"))
             .args(["check", "--site"])
             .arg(&f)
             .output()

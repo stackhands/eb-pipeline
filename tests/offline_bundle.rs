@@ -1,6 +1,9 @@
 //! Observable behavior of opt-in offline bundles.
 #![allow(clippy::disallowed_methods)]
 
+mod common;
+
+#[allow(clippy::duplicate_mod)]
 #[path = "common/exec_stub.rs"]
 mod exec_stub;
 
@@ -186,7 +189,7 @@ fn run(f: &Fixture, extra: &[&str]) -> Output {
         root.join("stubs").display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+    common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"))
         .args(["run", "--site"])
         .arg(&f.site)
         .arg("--list")
@@ -210,7 +213,7 @@ fn run(f: &Fixture, extra: &[&str]) -> Output {
 }
 
 fn plan(f: &Fixture) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+    common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"))
         .args(["plan", "--site"])
         .arg(&f.site)
         .arg("--list")
@@ -375,7 +378,7 @@ fn a_bundle_manifest_is_not_taken_for_a_run_summary() {
     );
     assert_eq!(std::fs::read_to_string(&summary).unwrap(), manifest);
 
-    let status = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+    let status = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"))
         .args(["status", "--site"])
         .arg(&f.site)
         .output()

@@ -6,8 +6,8 @@ const Allocator = std.mem.Allocator;
 
 const roots = [_][]const u8{ "/opt", "/srv", "/scratch" };
 const file_exts = [_][]const u8{
-    "eb",   "json", "toml", "list", "lock", "sh", "log", "txt",
-    "py",   "yaml", "yml",  "cfg",  "conf", "md", "gz",  "tar",
+    "eb", "json", "toml", "list", "lock", "sh", "log", "txt",
+    "py", "yaml", "yml",  "cfg",  "conf", "md", "gz",  "tar",
 };
 
 fn pathOk(p: []const u8) bool {

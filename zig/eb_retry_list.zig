@@ -325,7 +325,7 @@ const ParseArgsRes = union(enum) {
 
 fn isValueFlag(flag: []const u8) bool {
     const flags = [_][]const u8{
-        "--result", "--summary", "--target", "--list",  "--status",
+        "--result", "--summary", "--target", "--list",        "--status",
         "--out",    "--class",   "--node",   "--easyconfigs", "--arch",
     };
     for (flags) |f| if (std.mem.eql(u8, flag, f)) return true;

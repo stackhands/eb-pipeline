@@ -82,7 +82,7 @@ fn write_exec(path: &Path, text: &str) {
 }
 
 fn bin() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+    common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"))
 }
 
 struct Tree {

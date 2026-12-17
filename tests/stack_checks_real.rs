@@ -1,8 +1,9 @@
 //! End-to-end stack check against an unmodified eb-stack build.
 #![allow(clippy::disallowed_methods)]
 
+mod common;
+
 use std::path::Path;
-use std::process::Command;
 
 #[test]
 fn real_eb_stack_generation_check_passes_before_a_run() {
@@ -63,7 +64,7 @@ lock = {baseline:?}
     .unwrap();
     let list = root.join("eessi-2026.06-eb-5.4.1-2026.1.yml");
     std::fs::write(&list, "easyconfigs:\n  - Autoconf-2.72-GCCcore-15.2.0.eb\n").unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+    let out = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"))
         .args(["check", "--site"])
         .arg(&site)
         .args(["--list"])
@@ -81,7 +82,7 @@ lock = {baseline:?}
 
     let build_list = root.join("site.list");
     std::fs::write(&build_list, "zlib-1.3.1-GCCcore-15.2.0.eb\n").unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+    let out = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"))
         .args(["check", "--site"])
         .arg(&site)
         .args(["--list"])

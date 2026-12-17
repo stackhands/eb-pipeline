@@ -61,6 +61,21 @@ pub const Deselected = struct {
     unit: []const u8,
 };
 
+/// Every phase, in the order a run goes through them.
+pub const PHASES = [_][]const u8{
+    "preflight",
+    "licences",
+    "shard",
+    "sources",
+    "admission",
+    "build",
+    "checks",
+    "verification",
+    "caches",
+    "inventory",
+    "logs",
+};
+
 pub const Plan = struct {
     schema_version: u32 = 1,
     kind: []const u8 = "plan",
@@ -139,6 +154,13 @@ pub const Planner = struct {
     offline_wrapper: []const []const u8 = &.{},
     package_plan_input: ?package_plan.Input = null,
     verify_package_plan: bool = false,
+
+    pub fn init(scope: resolve.Scope, list_path: []const u8) Planner {
+        return .{
+            .scope = scope,
+            .list_path = list_path,
+        };
+    }
 
     pub fn site(self: *const Planner) *const schema.Site {
         return self.scope.site;
@@ -700,12 +722,112 @@ pub const Planner = struct {
         );
     }
 
+    pub fn declaredOutputs(self: *const Planner, a: Allocator, line: list_mod.ListLine) ![][]const u8 {
+        const rel = (try eb.moduleRel(a, line.easyconfig)) orelse return &.{};
+        const root = std.mem.trimEnd(u8, try self.scope.modulesRoot(a), "/");
+        const base = try std.fmt.allocPrint(a, "{s}/all/{s}", .{ root, rel });
+        const lua = try std.fmt.allocPrint(a, "{s}.lua", .{base});
+        var out: std.ArrayList([]const u8) = .empty;
+        for ([_][]const u8{ lua, base }) |p| {
+            if (zc.fsx.statAt(zc.fsx.cwd, p, true)) |st| {
+                if (st.isReg()) try out.append(a, p);
+            } else |_| {}
+        }
+        return try out.toOwnedSlice(a);
+    }
+
+    pub fn installed(self: *const Planner, a: Allocator, line: list_mod.ListLine) !bool {
+        const rel = (try eb.moduleRel(a, line.easyconfig)) orelse return false;
+        const base = try std.fmt.allocPrint(a, "{s}/all/{s}", .{ try self.scope.modulesRoot(a), rel });
+        const lua = try std.fmt.allocPrint(a, "{s}.lua", .{base});
+        for ([_][]const u8{ lua, base }) |p| {
+            if (zc.fsx.statAt(zc.fsx.cwd, p, true)) |st| {
+                if (st.isReg()) return true;
+            } else |_| {}
+        }
+        return false;
+    }
+
+    pub fn missingModule(self: *const Planner, a: Allocator, line: list_mod.ListLine) !?[]u8 {
+        const required = if (self.site().list) |l| l.require_module else false;
+        if (!required or (try self.installed(a, line))) return null;
+        const rel = (try eb.moduleRel(a, line.easyconfig)) orelse "<Name>/<version>";
+        return try std.fmt.allocPrint(
+            a,
+            "exited 0 and left no module file {s}/all/{s}[.lua], which list.require_module asks for",
+            .{ try self.scope.modulesRoot(a), rel },
+        );
+    }
+
+    pub fn stateRootLock(self: *const Planner, a: Allocator, env_root: ?[]const u8) ![]u8 {
+        const root = if (try self.scope.stateRoot(a)) |sr|
+            sr
+        else if (env_root) |er|
+            (if (er.len > 0) er else blk: {
+                const sw = try self.scope.softwareRoot(a);
+                const parent = std.fs.path.dirname(sw) orelse "/";
+                break :blk try std.fs.path.join(a, &.{ parent, ".eb-staged-rebuild" });
+            })
+        else blk: {
+            const sw = try self.scope.softwareRoot(a);
+            const parent = std.fs.path.dirname(sw) orelse "/";
+            break :blk try std.fs.path.join(a, &.{ parent, ".eb-staged-rebuild" });
+        };
+        return try std.fs.path.join(a, &.{ root, ".lock" });
+    }
+
+    pub fn plainRebuildReason(self: *const Planner, a: Allocator, line: list_mod.ListLine) ![]u8 {
+        const mb = (try self.moduleBase(a, line)) orelse "";
+        return try std.fmt.allocPrint(
+            a,
+            "no module file {s}[.lua] on the node that built it; the rebuild ran as plain eb",
+            .{mb},
+        );
+    }
+
+    pub fn logStdout(self: *const Planner, a: Allocator, st: []const u8) ![]u8 {
+        return try std.fmt.allocPrint(a, "{s}/{s}.stdout.log", .{ try self.scope.logDir(a), st });
+    }
+
     pub fn tmpLogdir(self: *const Planner, a: Allocator, st: []const u8) ![]u8 {
         return try std.fmt.allocPrint(a, "{s}/easybuild-logs/{s}", .{ try self.scope.logDir(a), st });
     }
 
+    pub fn batchLogStdout(self: *const Planner, a: Allocator, unit_name: []const u8, batch_index: usize) ![]u8 {
+        return try std.fmt.allocPrint(a, "{s}/build-batch-{s}-{d}.stdout.log", .{ try self.scope.logDir(a), unit_name, batch_index });
+    }
+
     pub fn batchDir(self: *const Planner, a: Allocator, unit_name: []const u8, batch_index: usize) ![]u8 {
         return try std.fmt.allocPrint(a, "{s}/build/batch-{s}-{d}", .{ try self.scope.logDir(a), unit_name, batch_index });
+    }
+
+    pub fn batchSpecPath(self: *const Planner, a: Allocator, unit_name: []const u8, batch_index: usize) ![]u8 {
+        return try std.fs.path.join(a, &.{ try self.batchDir(a, unit_name, batch_index), "spec.json" });
+    }
+
+    pub fn batchReportPath(self: *const Planner, a: Allocator, unit_name: []const u8, batch_index: usize) ![]u8 {
+        return try std.fs.path.join(a, &.{ try self.batchDir(a, unit_name, batch_index), "report.json" });
+    }
+
+    pub fn rotateLock(self: *const Planner, a: Allocator) !?[]u8 {
+        const l = self.site().logsOn() orelse return null;
+        if (l.rotate == null) return null;
+        return try std.fs.path.join(a, &.{ self.site().filesystems.log_root, ".eb-pipeline-rotate.lock" });
+    }
+
+    pub fn keepLogsLock(self: *const Planner, a: Allocator) ![]u8 {
+        return try std.fs.path.join(a, &.{ self.site().filesystems.log_root, ".eb-keep-logs-rotate.lock" });
+    }
+
+    pub fn anyStaged(self: *const Planner, a: Allocator, lines: []const list_mod.ListLine) !Result(bool) {
+        const sel = switch (try self.selectLines(a, lines)) {
+            .ok => |v| v,
+            .err => |f| return .{ .err = f },
+        };
+        for (sel.kept) |l| {
+            if (try self.isStaged(a, l)) return .{ .ok = true };
+        }
+        return .{ .ok = false };
     }
 
     pub fn preludeBatching(self: *const Planner) schema.PreludeBatching {
@@ -1470,7 +1592,7 @@ pub const StemSeq = struct {
     }
 };
 
-fn resumeEasyconfigTrees(site: *const schema.Site) []const []const u8 {
+pub fn resumeEasyconfigTrees(site: *const schema.Site) []const []const u8 {
     if (site.resume_cfg) |r| {
         if (r.enabled and r.easyconfigs.len > 0) return r.easyconfigs;
     }
@@ -1478,7 +1600,7 @@ fn resumeEasyconfigTrees(site: *const schema.Site) []const []const u8 {
     return &.{};
 }
 
-fn resumeRoots(a: Allocator, lines: []const list_mod.ListLine) ![][]const u8 {
+pub fn resumeRoots(a: Allocator, lines: []const list_mod.ListLine) ![][]const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     for (lines) |l| {
         const pkg = try eb.packageOf(a, l.easyconfig);
@@ -1495,6 +1617,46 @@ fn resumeRoots(a: Allocator, lines: []const list_mod.ListLine) ![][]const u8 {
         if (!dup) try out.append(a, root);
     }
     return try out.toOwnedSlice(a);
+}
+
+fn shellQuoteWord(a: Allocator, s: []const u8) Allocator.Error![]u8 {
+    if (s.len == 0) return try a.dupe(u8, "''");
+    var bare = true;
+    for (s) |c| {
+        if (!(std.ascii.isAlphanumeric(c) or std.mem.indexOfScalar(u8, "-_./:=+,@", c) != null)) {
+            bare = false;
+            break;
+        }
+    }
+    if (bare) return try a.dupe(u8, s);
+    var out: std.ArrayList(u8) = .empty;
+    try out.append(a, '\'');
+    for (s) |c| {
+        if (c == '\'') {
+            try out.appendSlice(a, "'\\''");
+        } else {
+            try out.append(a, c);
+        }
+    }
+    try out.append(a, '\'');
+    return out.toOwnedSlice(a);
+}
+
+/// Render a command as one shell-quoted line (matches `plan::shell_line`).
+pub fn shellLine(a: Allocator, c: *const Cmd) Allocator.Error![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    const keys = try c.env.sortedKeys(a);
+    for (keys) |k| {
+        try out.appendSlice(a, k);
+        try out.append(a, '=');
+        try out.appendSlice(a, try shellQuoteWord(a, c.env.get(k).?));
+        try out.append(a, ' ');
+    }
+    for (c.argv, 0..) |arg, idx| {
+        if (idx > 0) try out.append(a, ' ');
+        try out.appendSlice(a, try shellQuoteWord(a, arg));
+    }
+    return out.toOwnedSlice(a);
 }
 
 /// Refuse a plan whose `[modules] init` names an EESSI generation other than

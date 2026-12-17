@@ -840,7 +840,7 @@ const WaitStatus = struct {
             return linux.W.EXITSTATUS(self.raw);
         }
         if (linux.W.IFSIGNALED(self.raw)) {
-            const sig: u32 = @intFromEnum(linux.W.TERMSIG(self.raw));
+            const sig: u32 = @backingInt(linux.W.TERMSIG(self.raw));
             const code = 128 + sig;
             return if (code <= 255) @intCast(code) else 1;
         }
@@ -853,7 +853,7 @@ const WaitStatus = struct {
         }
         if (linux.W.IFSIGNALED(self.raw)) {
             const sig = linux.W.TERMSIG(self.raw);
-            return std.fmt.allocPrint(gpa, "signal: {d}", .{@intFromEnum(sig)});
+            return std.fmt.allocPrint(gpa, "signal: {d}", .{@backingInt(sig)});
         }
         return std.fmt.allocPrint(gpa, "wait status: {d}", .{self.raw});
     }
@@ -971,7 +971,7 @@ fn runCaptured(gpa: Allocator, argv: []const []const u8, env: ExecEnv) !Captured
         _ = linux.dup2(out_pipe[1], 1);
         _ = linux.dup2(err_pipe[1], 2);
         const exec_rc = linux.execve(prog_z.ptr, c_argv.ptrs, env.envp);
-        const e_code: i32 = @intCast(@intFromEnum(linux.errno(exec_rc)));
+        const e_code: i32 = @intCast(@backingInt(linux.errno(exec_rc)));
         const bytes = std.mem.asBytes(&e_code);
         _ = linux.write(exec_pipe[1], bytes.ptr, bytes.len);
         linux.exit_group(127);
@@ -988,7 +988,7 @@ fn runCaptured(gpa: Allocator, argv: []const []const u8, env: ExecEnv) !Captured
     const exec_n = readAllBytes(exec_pipe[0], std.mem.asBytes(&exec_errno));
     if (exec_n == @sizeOf(i32)) {
         _ = waitpidBlocking(pid);
-        return .{ .start_err = .{ .errno = @enumFromInt(@as(u16, @intCast(exec_errno))) } };
+        return .{ .start_err = .{ .errno = @fromBackingInt(@intCast(@as(u16, @intCast(exec_errno)))) } };
     }
 
     // Drain stdout and stderr concurrently with poll(2) so neither pipe blocks.
@@ -1068,14 +1068,14 @@ fn runInherited(gpa: Allocator, argv: []const []const u8, timeout_secs: ?u64, en
             const pg_rc = linux.syscall2(.setpgid, 0, 0);
             const pg_e = linux.errno(pg_rc);
             if (pg_e != .SUCCESS) {
-                const e_code: i32 = @intCast(@intFromEnum(pg_e));
+                const e_code: i32 = @intCast(@backingInt(pg_e));
                 const bytes = std.mem.asBytes(&e_code);
                 _ = linux.write(exec_pipe[1], bytes.ptr, bytes.len);
                 linux.exit_group(127);
             }
         }
         const exec_rc = linux.execve(prog_z.ptr, c_argv.ptrs, env.envp);
-        const e_code: i32 = @intCast(@intFromEnum(linux.errno(exec_rc)));
+        const e_code: i32 = @intCast(@backingInt(linux.errno(exec_rc)));
         const bytes = std.mem.asBytes(&e_code);
         _ = linux.write(exec_pipe[1], bytes.ptr, bytes.len);
         linux.exit_group(127);
@@ -1088,7 +1088,7 @@ fn runInherited(gpa: Allocator, argv: []const []const u8, timeout_secs: ?u64, en
     const exec_n = readAllBytes(exec_pipe[0], std.mem.asBytes(&exec_errno));
     if (exec_n == @sizeOf(i32)) {
         _ = waitpidBlocking(pid);
-        return .{ .start_err = .{ .errno = @enumFromInt(@as(u16, @intCast(exec_errno))) } };
+        return .{ .start_err = .{ .errno = @fromBackingInt(@intCast(@as(u16, @intCast(exec_errno)))) } };
     }
 
     const t_secs = timeout_secs orelse {
@@ -1372,12 +1372,12 @@ fn isAssignment(word: []const u8) bool {
 
 fn isShellWord(word: []const u8) bool {
     const builtins = [_][]const u8{
-        ".",        ":",       "alias",   "bg",     "break",  "case",  "cd",
-        "command",  "continue", "do",     "done",   "elif",   "else",  "esac",
-        "eval",     "exec",    "exit",    "export", "fc",     "fg",    "fi",
-        "for",      "getopts", "hash",    "if",     "in",     "jobs",  "read",
-        "readonly", "return",  "set",     "shift",  "source", "then",  "times",
-        "trap",     "type",    "ulimit",  "umask",  "unalias", "unset", "until",
+        ".",        ":",        "alias",  "bg",     "break",   "case",  "cd",
+        "command",  "continue", "do",     "done",   "elif",    "else",  "esac",
+        "eval",     "exec",     "exit",   "export", "fc",      "fg",    "fi",
+        "for",      "getopts",  "hash",   "if",     "in",      "jobs",  "read",
+        "readonly", "return",   "set",    "shift",  "source",  "then",  "times",
+        "trap",     "type",     "ulimit", "umask",  "unalias", "unset", "until",
         "wait",     "while",
     };
     for (builtins) |b| if (std.mem.eql(u8, word, b)) return true;

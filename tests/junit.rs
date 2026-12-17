@@ -105,7 +105,7 @@ fn metrics_malformed() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("result.json");
     std::fs::write(&path, "{").unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+    let output = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"))
         .args(["metrics", "--result"])
         .arg(&path)
         .output()
@@ -145,7 +145,7 @@ init = []
         ),
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+    let output = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"))
         .args(["plan", "--site"])
         .arg(&site)
         .args(["--package-plan"])
@@ -207,7 +207,7 @@ easyconfigs = [\"{root_path}/easyconfigs\"]
     std::fs::write(&list, "Foo-1.0.eb\n").unwrap();
     let from = root.path().join("plan.json");
     std::fs::write(&from, "{").unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+    let output = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"))
         .args(["verify", "--site"])
         .arg(&site)
         .args(["--list"])

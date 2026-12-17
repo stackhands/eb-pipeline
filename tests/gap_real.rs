@@ -1,6 +1,8 @@
 //! Real `check --gap-out` run against an unmodified eb-stack binary.
 #![allow(clippy::disallowed_methods)]
 
+mod common;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -82,7 +84,7 @@ installed_modules_dirs = [{base:?}]
     .unwrap();
 
     let report = root.join("report");
-    let output = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+    let output = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"))
         .args(["check", "--site"])
         .arg(&site)
         .args(["--gap-out"])

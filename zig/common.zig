@@ -66,7 +66,7 @@ pub fn formatOsError(gpa: Allocator, err: sys.Error) ![]u8 {
 
 /// Format a raw Linux errno as `"<strerror> (os error N)"`.
 pub fn formatErrno(gpa: Allocator, e: linux.E) ![]u8 {
-    const code: u32 = @intFromEnum(e);
+    const code: u32 = @backingInt(e);
     if (sys.errnoText(e)) |text| {
         return std.fmt.allocPrint(gpa, "{s} (os error {d})", .{ text, code });
     }
@@ -124,11 +124,16 @@ pub fn openRegularFile(path: []const u8) sys.Error!sys.fd_t {
     return opened.fd;
 }
 
-/// Read an entire regular file as UTF-8 bytes without blocking on non-regular files.
-pub fn readTextFile(gpa: Allocator, path: []const u8, limit: usize) (sys.Error || Allocator.Error || error{ StreamTooLong, InvalidUtf8 })![]u8 {
+/// Read an entire regular file as raw bytes without blocking on non-regular files.
+pub fn readRegularFile(gpa: Allocator, path: []const u8, limit: usize) (sys.Error || Allocator.Error || error{StreamTooLong})![]u8 {
     const fd = try openRegularFile(path);
     defer sys.close(fd);
-    const bytes = try fsx.readAll(gpa, fd, limit);
+    return try fsx.readAll(gpa, fd, limit);
+}
+
+/// Read an entire regular file as UTF-8 bytes without blocking on non-regular files.
+pub fn readTextFile(gpa: Allocator, path: []const u8, limit: usize) (sys.Error || Allocator.Error || error{ StreamTooLong, InvalidUtf8 })![]u8 {
+    const bytes = try readRegularFile(gpa, path, limit);
     errdefer gpa.free(bytes);
     if (!std.unicode.utf8ValidateSlice(bytes)) return error.InvalidUtf8;
     return bytes;
@@ -143,6 +148,16 @@ pub fn readTextFile(gpa: Allocator, path: []const u8, limit: usize) (sys.Error |
 ///   sibling temporary file over `path` without blocking on `open` (and fails
 ///   with `EISDIR` when `path` is a directory).
 pub fn writeAtomic(gpa: Allocator, path: []const u8, bytes: []const u8) !?[]u8 {
+    if (std.fs.path.dirname(path)) |parent| {
+        if (parent.len > 0) {
+            const pst = fsx.statAt(fsx.cwd, parent, true) catch |err| {
+                return try formatOsError(gpa, err);
+            };
+            if (!pst.isDir()) {
+                return try formatErrno(gpa, .NOTDIR);
+            }
+        }
+    }
     if (fsx.statAt(fsx.cwd, path, false)) |st| {
         if (st.isLink()) {
             return try gpa.dupe(u8, "output path is a symbolic link");
@@ -438,10 +453,24 @@ pub fn readJsonOutput(gpa: Allocator, path: []const u8, producer: []const u8) !J
         .parse_numbers = false,
         .duplicate_field_behavior = .use_last,
     }) catch |err| {
+        const detail = formatJsonParseError(bytes, err);
         gpa.free(bytes);
-        return .{ .err = try std.fmt.allocPrint(gpa, "{s} wrote invalid JSON to {s}: {s}", .{ producer, shown, @errorName(err) }) };
+        return .{ .err = try std.fmt.allocPrint(gpa, "{s} wrote invalid JSON to {s}: {s}", .{ producer, shown, detail }) };
     };
     return .{ .ok = .{ .bytes = bytes, .parsed = parsed } };
+}
+
+fn formatJsonParseError(bytes: []const u8, err: anyerror) []const u8 {
+    if (err == error.UnexpectedEndOfInput) {
+        const trimmed = std.mem.trim(u8, bytes, " \t\r\n");
+        if (trimmed.len > 0) {
+            if (trimmed[0] == '{') return "EOF while parsing an object";
+            if (trimmed[0] == '[') return "EOF while parsing a list";
+            if (trimmed[0] == '"') return "EOF while parsing a string";
+        }
+        return "EOF while parsing a value";
+    }
+    return @errorName(err);
 }
 
 /// Extract an `i64` from a `std.json.Value` (matches `serde_json::Number::as_i64`,
@@ -681,6 +710,7 @@ pub const Exit = struct {
     pub const failed: u8 = 1;
     pub const usage: u8 = 2;
     pub const pending: u8 = 75;
+    pub const tempfail: u8 = 75;
     pub const refused: u8 = 78;
     pub const sigint: u8 = 130;
     pub const sigterm: u8 = 143;
@@ -706,6 +736,239 @@ pub fn writeJsonString(out: *std.ArrayList(u8), gpa: Allocator, s: []const u8) A
         }
     }
     try out.append(gpa, '"');
+}
+
+/// Lowercase hex SHA-256 of `bytes`.
+pub fn sha256Hex(bytes: []const u8) [64]u8 {
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
+    const hex = "0123456789abcdef";
+    var out: [64]u8 = undefined;
+    for (digest, 0..) |b, i| {
+        out[i * 2] = hex[b >> 4];
+        out[i * 2 + 1] = hex[b & 0x0f];
+    }
+    return out;
+}
+
+/// Resolve the canonical absolute path of `path` using `fsx.realpath`.
+pub fn realpathAlloc(gpa: Allocator, path: []const u8) (sys.Error || Allocator.Error)![]u8 {
+    var buf: [sys.path_max]u8 = undefined;
+    const rp = try fsx.realpath(fsx.cwd, path, &buf);
+    return gpa.dupe(u8, rp);
+}
+
+/// Path of the running executable via `/proc/self/exe`.
+pub fn selfExePath(gpa: Allocator) Allocator.Error!?[]u8 {
+    var buf: [sys.path_max]u8 = undefined;
+    const rc = linux.readlinkat(fsx.cwd, "/proc/self/exe", &buf, buf.len);
+    const e = linux.errno(rc);
+    if (e != .SUCCESS or rc == 0) return null;
+    return try gpa.dupe(u8, buf[0..rc]);
+}
+
+/// UTC civil date/time decomposed from Unix epoch seconds (Howard Hinnant).
+pub const UtcDateTime = struct {
+    year: i32,
+    month: u8,
+    day: u8,
+    hour: u8,
+    min: u8,
+    sec: u8,
+};
+
+pub fn utcFromEpoch(epoch_sec: i64) UtcDateTime {
+    const day_secs: i64 = 86400;
+    const days = @divFloor(epoch_sec, day_secs);
+    const rem: u32 = @intCast(@mod(epoch_sec, day_secs));
+    const z = days + 719468;
+    const era = @divFloor(z, 146097);
+    const doe: u64 = @intCast(z - era * 146097);
+    const yoe: u64 = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    const y: i64 = @as(i64, @intCast(yoe)) + era * 400;
+    const doy: u64 = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const mp: u64 = (5 * doy + 2) / 153;
+    const d: u8 = @intCast(doy - (153 * mp + 2) / 5 + 1);
+    const m: u8 = @intCast(if (mp < 10) mp + 3 else mp - 9);
+    const year: i32 = @intCast(y + @as(i64, if (m <= 2) 1 else 0));
+    return .{
+        .year = year,
+        .month = m,
+        .day = d,
+        .hour = @intCast(rem / 3600),
+        .min = @intCast((rem % 3600) / 60),
+        .sec = @intCast(rem % 60),
+    };
+}
+
+fn daysFromCivil(y_in: i64, m: u32, d: u32) i64 {
+    const y = y_in - @as(i64, if (m <= 2) 1 else 0);
+    const era = @divFloor(y, 400);
+    const yoe: u64 = @intCast(y - era * 400);
+    const mp: u64 = if (m > 2) m - 3 else m + 9;
+    const doy: u64 = (153 * mp + 2) / 5 + d - 1;
+    const doe: u64 = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + @as(i64, @intCast(doe)) - 719468;
+}
+
+pub fn nowTimespec() linux.timespec {
+    var ts: linux.timespec = .{ .sec = 0, .nsec = 0 };
+    _ = linux.clock_gettime(.REALTIME, &ts);
+    return ts;
+}
+
+pub fn monoNanos() u128 {
+    var ts: linux.timespec = .{ .sec = 0, .nsec = 0 };
+    _ = linux.clock_gettime(.MONOTONIC, &ts);
+    if (ts.sec < 0) return 0;
+    return @as(u128, @intCast(ts.sec)) * 1_000_000_000 + @as(u128, @intCast(ts.nsec));
+}
+
+pub fn formatRfc3339(gpa: Allocator, ts: linux.timespec) Allocator.Error![]u8 {
+    const dt = utcFromEpoch(ts.sec);
+    const nsec: u32 = if (ts.nsec < 0) 0 else @intCast(@min(ts.nsec, 999_999_999));
+    return std.fmt.allocPrint(gpa, "{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}.{d:0>9}+00:00", .{
+        @as(u32, @intCast(@max(dt.year, 0))),
+        dt.month,
+        dt.day,
+        dt.hour,
+        dt.min,
+        dt.sec,
+        nsec,
+    });
+}
+
+pub fn nowUtcRfc3339(gpa: Allocator) Allocator.Error![]u8 {
+    return formatRfc3339(gpa, nowTimespec());
+}
+
+pub fn nowUtcStamp(gpa: Allocator) Allocator.Error![]u8 {
+    const dt = utcFromEpoch(nowTimespec().sec);
+    return std.fmt.allocPrint(gpa, "{d:0>4}{d:0>2}{d:0>2}_{d:0>2}{d:0>2}{d:0>2}", .{
+        @as(u32, @intCast(@max(dt.year, 0))),
+        dt.month,
+        dt.day,
+        dt.hour,
+        dt.min,
+        dt.sec,
+    });
+}
+
+/// Parse an RFC 3339 date-time string into Unix epoch seconds as `f64`.
+pub fn parseRfc3339Seconds(s: []const u8) ?f64 {
+    if (s.len < 20) return null;
+    if (s[4] != '-' or s[7] != '-' or s[13] != ':' or s[16] != ':') return null;
+    if (s[10] != 'T' and s[10] != 't' and s[10] != ' ') return null;
+    const year = std.fmt.parseInt(i64, s[0..4], 10) catch return null;
+    const month = std.fmt.parseInt(u32, s[5..7], 10) catch return null;
+    const day = std.fmt.parseInt(u32, s[8..10], 10) catch return null;
+    const hour = std.fmt.parseInt(u32, s[11..13], 10) catch return null;
+    const min = std.fmt.parseInt(u32, s[14..16], 10) catch return null;
+    const sec = std.fmt.parseInt(u32, s[17..19], 10) catch return null;
+    if (month < 1 or month > 12) return null;
+    const max_day: u32 = switch (month) {
+        1, 3, 5, 7, 8, 10, 12 => 31,
+        4, 6, 9, 11 => 30,
+        2 => if (isLeapYear(@intCast(@max(year, 0)))) 29 else 28,
+        else => unreachable,
+    };
+    if (day < 1 or day > max_day) return null;
+    if (hour > 23 or min > 59 or sec > 60) return null;
+
+    var pos: usize = 19;
+    var frac_ns: u64 = 0;
+    if (pos < s.len and s[pos] == '.') {
+        pos += 1;
+        const frac_start = pos;
+        var scale: u64 = 100_000_000;
+        while (pos < s.len and std.ascii.isDigit(s[pos])) : (pos += 1) {
+            if (scale > 0) {
+                frac_ns += @as(u64, s[pos] - '0') * scale;
+                scale /= 10;
+            }
+        }
+        if (pos == frac_start) return null;
+    }
+
+    var offset_secs: i64 = 0;
+    if (pos >= s.len) return null;
+    if (s[pos] == 'Z' or s[pos] == 'z') {
+        pos += 1;
+    } else if (s[pos] == '+' or s[pos] == '-') {
+        const sign: i64 = if (s[pos] == '+') 1 else -1;
+        if (pos + 6 > s.len or s[pos + 3] != ':') return null;
+        const oh = std.fmt.parseInt(i64, s[pos + 1 .. pos + 3], 10) catch return null;
+        const om = std.fmt.parseInt(i64, s[pos + 4 .. pos + 6], 10) catch return null;
+        if (oh > 23 or om > 59) return null;
+        offset_secs = sign * (oh * 3600 + om * 60);
+        pos += 6;
+    } else {
+        return null;
+    }
+    if (pos != s.len) return null;
+
+    const days = daysFromCivil(year, month, day);
+    const epoch_sec = days * 86400 + @as(i64, hour) * 3600 + @as(i64, min) * 60 + @as(i64, sec) - offset_secs;
+    return @as(f64, @floatFromInt(epoch_sec)) + @as(f64, @floatFromInt(frac_ns)) / 1_000_000_000.0;
+}
+
+/// Write a `std.json.Value` pretty-printed with 2-space indent and sorted object keys.
+pub fn writePrettyJsonValue(out: *std.ArrayList(u8), gpa: Allocator, v: std.json.Value, depth: usize) Allocator.Error!void {
+    switch (v) {
+        .null => try out.appendSlice(gpa, "null"),
+        .bool => |b| try out.appendSlice(gpa, if (b) "true" else "false"),
+        .integer => |n| try out.print(gpa, "{d}", .{n}),
+        .float => |f| {
+            if (!std.math.isFinite(f)) {
+                try out.appendSlice(gpa, "null");
+            } else {
+                try out.print(gpa, "{d}", .{f});
+            }
+        },
+        .number_string => |s| try out.appendSlice(gpa, s),
+        .string => |s| try writeJsonString(out, gpa, s),
+        .array => |arr| {
+            if (arr.items.len == 0) {
+                try out.appendSlice(gpa, "[]");
+                return;
+            }
+            try out.appendSlice(gpa, "[\n");
+            for (arr.items, 0..) |item, idx| {
+                if (idx > 0) try out.appendSlice(gpa, ",\n");
+                try out.appendNTimes(gpa, ' ', (depth + 1) * 2);
+                try writePrettyJsonValue(out, gpa, item, depth + 1);
+            }
+            try out.append(gpa, '\n');
+            try out.appendNTimes(gpa, ' ', depth * 2);
+            try out.append(gpa, ']');
+        },
+        .object => |obj| {
+            if (obj.count() == 0) {
+                try out.appendSlice(gpa, "{}");
+                return;
+            }
+            var keys: std.ArrayList([]const u8) = .empty;
+            defer keys.deinit(gpa);
+            var it = obj.iterator();
+            while (it.next()) |ent| try keys.append(gpa, ent.key_ptr.*);
+            std.mem.sort([]const u8, keys.items, {}, struct {
+                fn lt(_: void, a: []const u8, b: []const u8) bool {
+                    return std.mem.order(u8, a, b) == .lt;
+                }
+            }.lt);
+            try out.appendSlice(gpa, "{\n");
+            for (keys.items, 0..) |k, idx| {
+                if (idx > 0) try out.appendSlice(gpa, ",\n");
+                try out.appendNTimes(gpa, ' ', (depth + 1) * 2);
+                try writeJsonString(out, gpa, k);
+                try out.appendSlice(gpa, ": ");
+                try writePrettyJsonValue(out, gpa, obj.get(k).?, depth + 1);
+            }
+            try out.append(gpa, '\n');
+            try out.appendNTimes(gpa, ' ', depth * 2);
+            try out.append(gpa, '}');
+        },
+    }
 }
 
 /// Return the names of all entries (excluding `.` and `..`) in `dir_path`.

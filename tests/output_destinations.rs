@@ -1,5 +1,7 @@
 #![allow(clippy::disallowed_methods)]
 
+mod common;
+
 use std::io::Write;
 use std::process::Command;
 
@@ -53,7 +55,7 @@ fn init_removes_a_partial_file_when_the_destination_fills() {
     drop(filler);
 
     let output_path = mountpoint.path().join("site.toml");
-    let output = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+    let output = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"))
         .args(["init", "--template", "eessi-site", "--out"])
         .arg(&output_path)
         .output()

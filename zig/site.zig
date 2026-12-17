@@ -325,10 +325,18 @@ fn checkUnknownKeys(arena: Allocator, tbl: *const std.StringArrayHashMapUnmanage
             }
         }
         if (!found) {
-            if (ctx.len == 0) {
-                return fail(arena, err_out, "unknown field `{s}`", .{k});
+            var expected: std.ArrayList(u8) = .empty;
+            if (allowed.len > 0) {
+                try expected.appendSlice(arena, ", expected one of ");
+                for (allowed, 0..) |f, idx| {
+                    if (idx > 0) try expected.appendSlice(arena, ", ");
+                    try expected.print(arena, "`{s}`", .{f.key});
+                }
             }
-            return fail(arena, err_out, "{s}: unknown field `{s}`", .{ ctx, k });
+            if (ctx.len == 0) {
+                return fail(arena, err_out, "\nunknown field `{s}`{s}", .{ k, expected.items });
+            }
+            return fail(arena, err_out, "{s}:\nunknown field `{s}`{s}", .{ ctx, k, expected.items });
         }
     }
 }
@@ -1554,9 +1562,9 @@ fn validateEessiTarget(gpa: Allocator, t: *const schema.Target, e: *std.ArrayLis
         while (it.next()) |p| try parts.append(gpa, p);
         const arch_ok = parts.items.len >= 2 and parts.items.len <= 3 and
             (std.mem.eql(u8, parts.items[0], "x86_64") or
-            std.mem.eql(u8, parts.items[0], "aarch64") or
-            std.mem.eql(u8, parts.items[0], "riscv64") or
-            std.mem.eql(u8, parts.items[0], "ppc64le"));
+                std.mem.eql(u8, parts.items[0], "aarch64") or
+                std.mem.eql(u8, parts.items[0], "riscv64") or
+                std.mem.eql(u8, parts.items[0], "ppc64le"));
         var parts_ok = arch_ok;
         if (parts_ok) {
             for (parts.items) |p| {

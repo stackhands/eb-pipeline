@@ -86,7 +86,7 @@ fn test_map_closed(format: &str) {
     std::fs::write(&map, "G g\n").unwrap();
     let list = dir.path().join("l.txt");
     std::fs::write(&list, "G-1.0.eb\n").unwrap();
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_eb-test-map"));
+    let mut cmd = common::bin_cmd("eb-test-map", env!("CARGO_BIN_EXE_eb-test-map"));
     cmd.args(["--list"]).arg(&list).args(["--format", format]);
     if format != "eessi-modules" {
         cmd.args(["--map"]).arg(&map);
@@ -146,7 +146,7 @@ fn retry_list_closed() {
         r#"{"kind":"result","exit_code":1,"lines":[{"easyconfig":"Want.eb","status":"failed"}]}"#,
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_eb-retry-list"))
+    let output = common::bin_cmd("eb-retry-list", env!("CARGO_BIN_EXE_eb-retry-list"))
         .args(["--result"])
         .arg(&result)
         .args(["--list"])
@@ -217,7 +217,7 @@ easyconfigs = ["/recipes/local", "/recipes/extra"]
     );
     let site = t.site.display().to_string();
     let out = out_dir.display().to_string();
-    let output = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+    let output = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"))
         .args([
             "check",
             "--site",

@@ -107,7 +107,7 @@ fn strict_mode_fails_when_eb_stack_reports_backports() {
     )
     .unwrap();
     let out_dir = t.root().join("audit");
-    let mut c = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"));
+    let mut c = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"));
     c.env(
         "PATH",
         format!(
@@ -294,7 +294,7 @@ fn audit_refuses_truncated_rebuild_set_json() {
 fn empty_or_control_cves_fail_before_site_loading() {
     for cve in ["   ", "CVE-2026-0001\nCVE-2026-0002"] {
         let dir = tempfile::tempdir().unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+        let output = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"))
             .current_dir(dir.path())
             .args([
                 "audit",
@@ -363,7 +363,7 @@ fn an_audit_helper_signal_keeps_its_exit_code() {
 fn generated_cli_assets_include_the_audit_subcommand() {
     let dir = tempfile::tempdir().unwrap();
     let completions = dir.path().join("completions");
-    let output = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+    let output = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"))
         .args(["completions", "--shell", "bash", "--out-dir"])
         .arg(&completions)
         .output()
@@ -373,7 +373,7 @@ fn generated_cli_assets_include_the_audit_subcommand() {
     assert!(bash.contains("audit"), "{bash}");
 
     let man = dir.path().join("man");
-    let output = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+    let output = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"))
         .args(["man", "--out-dir"])
         .arg(&man)
         .output()
@@ -392,7 +392,7 @@ fn man_refuses_to_follow_a_preexisting_output_symlink() {
     std::fs::create_dir_all(&man).unwrap();
     std::os::unix::fs::symlink(&victim, man.join("eb-pipeline.1")).unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+    let output = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"))
         .args(["man", "--out-dir"])
         .arg(&man)
         .output()
@@ -465,7 +465,7 @@ init = []
         "severity,vuln_id,package,used_in\nhigh,CVE-2026-0001,foo,Foo/1.0-GCCcore-13.2.0\n",
     )
     .unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+    let out = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"))
         .env("EESSI_VERSION", "2026.06")
         .env("EESSI_SOFTWARE_SUBDIR", "x86_64/generic")
         .env("EESSI_MODULEPATH", root.join("eessi/modules/all"))

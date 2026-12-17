@@ -1,13 +1,15 @@
 //! `eb-pipeline closure publish` and `closure verify` tests.
 #![allow(clippy::disallowed_methods)]
 
+mod common;
+
 use eb_pipeline::site;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn bin() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+    common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"))
 }
 
 fn write_exec(dir: &Path, name: &str, script: &str) -> PathBuf {

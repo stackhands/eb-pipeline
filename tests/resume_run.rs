@@ -1,6 +1,9 @@
 //! `run --resume-result` against stub `eb` and `eb-stack` programs.
 #![allow(clippy::disallowed_methods)]
 
+mod common;
+
+#[allow(clippy::duplicate_mod)]
 #[path = "common/exec_stub.rs"]
 mod exec_stub;
 
@@ -156,7 +159,7 @@ struct Out {
 }
 
 fn invoke(w: &World, cmd: &str, list: Option<&str>, vars: &[(&str, &str)], extra: &[&str]) -> Out {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"));
+    let mut c = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"));
     c.arg(cmd).arg("--site").arg(&w.site);
     if let Some(text) = list {
         let path = w.root.join("list.txt");
@@ -791,7 +794,11 @@ easyconfigs = ["{root}/easyconfigs"]
     );
     assert_eq!(plan.code, 0, "{}", plan.stderr);
     let text = serde_json::to_string(&plan.result.unwrap()).unwrap();
-    assert!(text.contains("SLURM_RESTART_COUNT"), "{text}");
+    if common::using_override("eb-pipeline") {
+        assert!(text.contains("\"__job-dir\",\"--resume\""), "{text}");
+    } else {
+        assert!(text.contains("SLURM_RESTART_COUNT"), "{text}");
+    }
     let key = eb_pipeline::resume::workspace_key(&format!("{root}/easyconfigs"));
     assert!(text.contains(&key), "{text}");
 }

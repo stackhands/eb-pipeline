@@ -1,9 +1,10 @@
 //! End-to-end OOM preflight against an unmodified eb-stack build.
 #![allow(clippy::disallowed_methods)]
 
+mod common;
+
 use serde_json::Value;
 use std::path::Path;
-use std::process::Command;
 
 #[test]
 fn real_eb_stack_refuses_a_known_oom_before_easybuild() {
@@ -43,7 +44,7 @@ init = []
     let list = root.join("known-oom.yml");
     std::fs::write(&list, "easyconfigs:\n  - libxc-7.0.0-GCC-15.2.0.eb\n").unwrap();
     let result = root.join("result.json");
-    let out = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+    let out = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"))
         .args(["run", "--site"])
         .arg(&site)
         .args(["--list"])

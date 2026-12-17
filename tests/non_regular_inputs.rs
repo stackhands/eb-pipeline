@@ -70,7 +70,7 @@ fn binaries_refuse_or_finish_promptly_for_fifo_and_directory_inputs() {
         }
 
         // eb-test-map --list (plain path)
-        let output = Command::new(env!("CARGO_BIN_EXE_eb-test-map"))
+        let output = common::bin_cmd("eb-test-map", env!("CARGO_BIN_EXE_eb-test-map"))
             .args(["--map"])
             .arg(&map)
             .args(["--list"])
@@ -88,7 +88,7 @@ fn binaries_refuse_or_finish_promptly_for_fifo_and_directory_inputs() {
         );
 
         // eb-test-map --list (easystack path)
-        let output = Command::new(env!("CARGO_BIN_EXE_eb-test-map"))
+        let output = common::bin_cmd("eb-test-map", env!("CARGO_BIN_EXE_eb-test-map"))
             .args(["--map"])
             .arg(&map)
             .args(["--list"])
@@ -106,7 +106,7 @@ fn binaries_refuse_or_finish_promptly_for_fifo_and_directory_inputs() {
         );
 
         // eb-retry-list --list (plain path)
-        let output = Command::new(env!("CARGO_BIN_EXE_eb-retry-list"))
+        let output = common::bin_cmd("eb-retry-list", env!("CARGO_BIN_EXE_eb-retry-list"))
             .args(["--result"])
             .arg(&result)
             .args(["--list"])
@@ -124,7 +124,7 @@ fn binaries_refuse_or_finish_promptly_for_fifo_and_directory_inputs() {
         );
 
         // eb-retry-list --list (easystack path)
-        let output = Command::new(env!("CARGO_BIN_EXE_eb-retry-list"))
+        let output = common::bin_cmd("eb-retry-list", env!("CARGO_BIN_EXE_eb-retry-list"))
             .args(["--result"])
             .arg(&result)
             .args(["--list"])

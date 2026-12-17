@@ -8,7 +8,6 @@ mod common;
 
 use eb_pipeline::schema::SECTIONS;
 use std::path::PathBuf;
-use std::process::Command;
 
 fn page() -> String {
     let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/orgmode/reference/site-file.org");
@@ -79,7 +78,7 @@ fn run_tests_howto_matches_eb_test_map_cli() {
     std::fs::write(&map, "GROMACS gromacs\n").unwrap();
     std::fs::write(&list, "Unmapped-1.0.eb\n").unwrap();
 
-    let reframe_unmapped = Command::new(env!("CARGO_BIN_EXE_eb-test-map"))
+    let reframe_unmapped = common::bin_cmd("eb-test-map", env!("CARGO_BIN_EXE_eb-test-map"))
         .arg("--map")
         .arg(&map)
         .arg("--list")
@@ -89,7 +88,7 @@ fn run_tests_howto_matches_eb_test_map_cli() {
         .unwrap();
     assert_eq!(reframe_unmapped.status.code(), Some(0));
 
-    let missing_list = Command::new(env!("CARGO_BIN_EXE_eb-test-map"))
+    let missing_list = common::bin_cmd("eb-test-map", env!("CARGO_BIN_EXE_eb-test-map"))
         .env_remove("EB_PIPELINE_LIST")
         .env_remove("EB_PIPELINE_RESULT")
         .output()
@@ -99,7 +98,7 @@ fn run_tests_howto_matches_eb_test_map_cli() {
         String::from_utf8_lossy(&missing_list.stderr).contains("--list or --result is required")
     );
 
-    let bad_format = Command::new(env!("CARGO_BIN_EXE_eb-test-map"))
+    let bad_format = common::bin_cmd("eb-test-map", env!("CARGO_BIN_EXE_eb-test-map"))
         .arg("--map")
         .arg(&map)
         .arg("--list")
@@ -142,7 +141,7 @@ fn publish_junit_howto_matches_eb_junit_cli() {
 
 #[test]
 fn retry_list_reference_matches_help_on_resumed_skips() {
-    let help = Command::new(env!("CARGO_BIN_EXE_eb-retry-list"))
+    let help = common::bin_cmd("eb-retry-list", env!("CARGO_BIN_EXE_eb-retry-list"))
         .arg("--help")
         .output()
         .unwrap();

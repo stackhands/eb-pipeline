@@ -4,7 +4,6 @@
 mod common;
 
 use common::{code, eb_pipeline, setup, stderr, stdout, write_exec};
-use std::process::Command;
 
 const EB_STACK_GAP: &str = r#"#!/bin/sh
 echo "$*" >> "$STUB_DIR/gap.calls"
@@ -161,7 +160,7 @@ fn gap_options_require_each_other() {
 fn empty_or_control_generations_fail_before_site_loading() {
     for generation in ["   ", "2026.1\n2026.2"] {
         let dir = tempfile::tempdir().unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+        let output = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"))
             .current_dir(dir.path())
             .args([
                 "check",

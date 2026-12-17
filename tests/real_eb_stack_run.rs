@@ -3,6 +3,9 @@
 //! authors expect; this file reads what eb-stack prints and writes.
 #![allow(clippy::disallowed_methods)]
 
+mod common;
+
+#[allow(clippy::duplicate_mod)]
 #[path = "common/exec_stub.rs"]
 mod exec_stub;
 
@@ -116,7 +119,7 @@ easyconfigs = ["{root}/easyconfigs"]
 
 fn run(w: &World, run_id: &str, extra: &[&str]) -> (i32, String, Value) {
     let result = w.root.join(format!("{run_id}.json"));
-    let output = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+    let output = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"))
         .args(["run", "--site"])
         .arg(&w.site)
         .arg("--list")

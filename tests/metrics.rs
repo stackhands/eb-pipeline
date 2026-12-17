@@ -1,11 +1,13 @@
 //! `eb-pipeline metrics` against a result file on disk.
 #![allow(clippy::disallowed_methods)]
 
+mod common;
+
 use serde_json::Value;
 use std::process::Command;
 
 fn bin() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+    common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"))
 }
 
 fn result() -> &'static str {

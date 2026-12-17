@@ -152,7 +152,7 @@ fn a_signal_while_watch_waits_for_the_summary_lock_preserves_signal_exit() {
         t.stubs.display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    let mut command = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"));
+    let mut command = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"));
     without_host_eessi(&mut command)
         .args([
             "watch",
@@ -264,7 +264,7 @@ fn watch_outputs_refuse_input_and_each_other_before_writing() {
     let site_alias = dir.path().join("watch-plan.json");
     std::os::unix::fs::symlink(&site, &site_alias).unwrap();
 
-    let command = std::process::Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+    let command = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"))
         .arg("watch")
         .arg("--site")
         .arg(&site)
@@ -284,7 +284,7 @@ fn watch_outputs_refuse_input_and_each_other_before_writing() {
     assert_eq!(std::fs::read(&site).unwrap(), site_bytes);
 
     let shared = dir.path().join("watch-output.json");
-    let command = std::process::Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+    let command = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"))
         .arg("watch")
         .arg("--site")
         .arg(&site)
@@ -308,7 +308,7 @@ fn watch_outputs_refuse_input_and_each_other_before_writing() {
 
     let result_alias = dir.path().join("watch-result.json");
     std::fs::hard_link(&site, &result_alias).unwrap();
-    let command = std::process::Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+    let command = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"))
         .arg("watch")
         .arg("--site")
         .arg(&site)
@@ -885,7 +885,7 @@ fn watch_dry_run_names_stdout_when_it_cannot_print_refusal_details() {
         .write(true)
         .open("/dev/full")
         .unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"));
+    let mut command = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"));
     without_host_eessi(&mut command)
         .args([
             "watch",
@@ -935,7 +935,7 @@ fn watch_adopt_dry_run_removes_work_when_stdout_cannot_be_written() {
         .write(true)
         .open("/dev/full")
         .unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"));
+    let mut command = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"));
     without_host_eessi(&mut command)
         .args([
             "watch",
@@ -1297,7 +1297,7 @@ exec "{}" "$@"
         t.stubs.display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    let mut command = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"));
+    let mut command = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"));
     without_host_eessi(&mut command)
         .args([
             "watch",

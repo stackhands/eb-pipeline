@@ -1,6 +1,8 @@
 //! End-to-end from-commit check against an unmodified eb-stack build.
 #![allow(clippy::disallowed_methods)]
 
+mod common;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -67,7 +69,7 @@ fn real_eb_stack_reports_a_released_pin() {
     .unwrap();
     let log = root.join("real-from-commit.log");
     let eb_stack = Path::new(&eb_stack);
-    let out = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+    let out = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"))
         .args(["check", "--list"])
         .arg(&list)
         .args(["--check-from-commit", "--easyconfigs-repo"])

@@ -90,13 +90,17 @@ pub fn execDirect(gpa: Allocator, argv: []const []const u8, env_builder_opt: ?*z
     else
         fallback_envp;
 
-    const resolved = zc.proc.resolveExecutable(gpa, argv[0], path_env) catch {
+    const self_fallback: ?[]u8 = if (std.mem.eql(u8, argv[0], "eb-pipeline"))
+        eb.selfExePath(gpa) catch null
+    else
+        null;
+    const resolved = self_fallback orelse (zc.proc.resolveExecutable(gpa, argv[0], path_env) catch {
         eb.logLine("eb-pipeline: out of memory resolving executable");
         return 1;
     } orelse {
         eb.logPrint("eb-pipeline: cannot execute `{s}`: No such file or directory", .{argv[0]});
         return 127;
-    };
+    });
     defer gpa.free(resolved);
 
     const exe_z = allocZ(gpa, resolved) catch return 1;

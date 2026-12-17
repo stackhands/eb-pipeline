@@ -3,6 +3,7 @@
 
 mod common;
 
+#[allow(clippy::duplicate_mod)]
 #[path = "common/exec_stub.rs"]
 mod exec_stub;
 

@@ -5,7 +5,7 @@ mod common;
 
 use common::{code, eb_pipeline, setup, stderr, write_exec};
 use std::fs::OpenOptions;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 #[test]
 fn ordinary_check_matches_main_and_starts_no_from_commit_process() {
@@ -191,7 +191,7 @@ fn from_commit_reports_a_stdout_write_failure() {
         std::env::var("PATH").unwrap_or_default()
     );
     let full = OpenOptions::new().write(true).open("/dev/full").unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+    let output = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"))
         .args([
             "check",
             "--list",

@@ -323,7 +323,7 @@ fn driver_named(
         env.stubs.display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    let mut c = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"));
+    let mut c = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"));
     c.args(["run", "--site"])
         .arg(&env.site)
         .arg("--list")
@@ -373,7 +373,7 @@ fn driver_named(
 fn wait_until_lock_fd(child: &mut std::process::Child, lock: &Path) {
     let fds = format!("/proc/{}/fd", child.id());
     let exe = format!("/proc/{}/exe", child.id());
-    let binary = std::fs::canonicalize(env!("CARGO_BIN_EXE_eb-pipeline")).unwrap();
+    let binary = std::fs::canonicalize(common::bin_path("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"))).unwrap();
     loop {
         // A forked child that has not yet exec'd the binary still holds the
         // descriptors of this process, the lock among them, and has no
@@ -2639,7 +2639,7 @@ rm -f "$D/rotating" "$me"
     let kids: Vec<_> = ["cpu", "gpu"]
         .into_iter()
         .map(|t| {
-            let mut c = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"));
+            let mut c = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"));
             c.args(["run", "--site"])
                 .arg(&env.site)
                 .args(["--target", t, "--build-type", "production"])
@@ -3373,14 +3373,14 @@ fn a_command_that_runs_eb_pipeline_reads_the_site_file_of_the_run() {
         env.stubs.display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    let mut c = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"));
+    let mut c = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"));
     c.current_dir(root)
         .args(["run", "--site", "site.toml", "--list", "list.txt"])
         .args(["--target", "cpu", "--build-type", "production"])
         .args(["--log-stamp", "20260101_000000"])
         .env("PATH", path)
         .env("STUB_DIR", root)
-        .env("STUB_EB_PIPELINE", env!("CARGO_BIN_EXE_eb-pipeline"))
+        .env("STUB_EB_PIPELINE", common::bin_path("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline")))
         .env_remove("EB_PIPELINE_SITE")
         .env_remove("EB_PIPELINE_SITE_NAME")
         .stdin(Stdio::null())
@@ -3912,7 +3912,7 @@ exec "$@"
     let list = root.join("list.txt");
     std::fs::write(&list, "App-1.0-foss-2025a.eb\n").unwrap();
     let res_path = root.join("result-waves.json");
-    let out = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+    let out = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"))
         .args([
             "run",
             "--site",
@@ -3968,7 +3968,7 @@ exec "$@"
     let _ = std::fs::remove_file(root.join("eb.calls"));
     write_slurm_site("unit", 2);
     let res_unit = root.join("result-unit.json");
-    let out = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+    let out = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"))
         .args([
             "run",
             "--site",
@@ -4033,7 +4033,7 @@ exec "$@"
     let _ = std::fs::remove_file(root.join("keeplogs.calls"));
     write_slurm_site("waves", 1);
     let res_fail = root.join("result-fail.json");
-    let out = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+    let out = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"))
         .args([
             "run",
             "--site",
@@ -4083,7 +4083,7 @@ exec "$@"
     let _ = std::fs::remove_file(root.join("srun.calls"));
     write_slurm_site("line", 1);
     let res_line = root.join("result-line.json");
-    let out = Command::new(env!("CARGO_BIN_EXE_eb-pipeline"))
+    let out = common::bin_cmd("eb-pipeline", env!("CARGO_BIN_EXE_eb-pipeline"))
         .args([
             "run",
             "--site",
