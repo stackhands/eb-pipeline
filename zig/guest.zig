@@ -1443,7 +1443,7 @@ extern "c" fn sysconf(sc: c_int) c_long;
 
 test "the command line names the job and its shares" {
     const gpa = std.testing.allocator;
-    const line = "console=ttyS0 kb.uid=1001 kb.gid=1002 kb.groups=1002,30 kb.user=jenkins kb.job=/w/job.json kb.cwd=/w kb.home=/h kb.share=s1:ro:/cvmfs kb.share=s2:rw:/w kb.view=/sw kb.link=/sw/arch:/gpfs/arch kb.identity=/w/identity";
+    const line = "console=ttyS0 kb.uid=1001 kb.gid=1002 kb.groups=1002,30 kb.user=jenkins kb.job=/w/job.json kb.cwd=/w kb.home=/h kb.share=s1:ro:/cvmfs kb.share=s2:rw:/w kb.view=/sw kb.link=/sw/arch:/data/arch kb.identity=/w/identity";
     var p = switch (try parseCmdline(gpa, line)) {
         .ok => |x| x,
         .err => |e| {
@@ -1465,7 +1465,7 @@ test "the command line names the job and its shares" {
     try std.testing.expect(!p.shares[1].readonly);
     try std.testing.expectEqual(@as(usize, 1), p.links.len);
     try std.testing.expectEqualStrings("/sw/arch", p.links[0].link);
-    try std.testing.expectEqualStrings("/gpfs/arch", p.links[0].target);
+    try std.testing.expectEqualStrings("/data/arch", p.links[0].target);
     try std.testing.expectEqualStrings("r0", p.root);
 }
 

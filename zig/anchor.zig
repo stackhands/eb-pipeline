@@ -359,7 +359,7 @@ test "the script names this program on its interpreter line" {
 
 test "the job id of parsable output" {
     try std.testing.expectEqualStrings("123", parsableId("123\n").?);
-    try std.testing.expectEqualStrings("456", parsableId("456;snellius\n").?);
+    try std.testing.expectEqualStrings("456", parsableId("456;example\n").?);
     try std.testing.expect(parsableId("") == null);
     try std.testing.expect(parsableId("012") == null);
     try std.testing.expect(parsableId("Submitted batch job 7") == null);
