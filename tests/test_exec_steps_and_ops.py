@@ -22,7 +22,7 @@ from helpers import SiteFixture, run_bin, write_exec
 
 GIT = "/usr/bin/git"
 PIN_OPTION = "--include-easyblocks-from-commit"
-JOB = "snel-nextProduction-build"
+JOB = "example-production-build"
 ASIDE = (
     "PyTorch_2.10.lock.stale-30587971",
     "PyTorch_2.10.lock.retained-30587971",
@@ -804,7 +804,7 @@ def assert_aside_kept(locks: Path) -> None:
 
 
 def test_a_lock_whose_owner_is_gone_is_removed_and_set_aside_entries_stay(tmp_path: Path) -> None:
-    tree = LockTree(tmp_path, "500:other-job\\n501:snel-nextProduction-shard\\n", 0)
+    tree = LockTree(tmp_path, "500:other-job\\n501:example-production-shard\\n", 0)
     sw = tree.path("a/b/software")
     locks = sw / ".locks"
     fill_locks(locks)

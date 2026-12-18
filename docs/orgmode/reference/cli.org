@@ -482,7 +482,7 @@ It is hidden from =--help=, like every =exec= step.
 | Option               | Variable | Meaning |
 |----------------------+----------+---------|
 | =--squeue PATH=      |          | Absolute path of Slurm's squeue; required. A relative path is refused with exit 78. |
-| =--job-name NAME=    |          | The name of a build job of this target, as =scheduler.job_name_template= renders it for the build phase, for example =snel-nextProduction-build=; required, repeat for more. |
+| =--job-name NAME=    |          | The name of a build job of this target, as =scheduler.job_name_template= renders it for the build phase, for example =example-production-build=; required, repeat for more. |
 | =--site-prefix DIR=  |          | The target's site prefix: also clear the software trees under =DIR/versions/*/software/linux=, at most six levels below =linux=. |
 
 The locks are the entries whose name ends in =.lock= in =$EASYBUILD_INSTALLPATH_SOFTWARE/.locks= and, with =--site-prefix=, in the =.locks= of each software tree under =DIR/versions/*/software/linux=.

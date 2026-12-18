@@ -1818,13 +1818,13 @@ fn contextJson(gpa: Allocator, dir: []const u8) ![]u8 {
     try writeFile(list, "x.eb\n");
     try writeFile(src, "source\n");
     return std.fmt.allocPrint(gpa,
-        \\{{"argv":["/bin/true","--list=x"],"cluster":"snellius","cpu_target":"x86_64/intel/icelake","footprint_inodes":120000,"job_id":"29050001","job_start":1762732800,"list_path":"{s}","margin_inodes":100000,"prefix":"/sw/2026","source_paths":["{s}","{s}"],"optional_source_paths":["{s}"],"source_bindings":[]}}
+        \\{{"argv":["/bin/true","--list=x"],"cluster":"example","cpu_target":"x86_64/intel/icelake","footprint_inodes":120000,"job_id":"29050001","job_start":1762732800,"list_path":"{s}","margin_inodes":100000,"prefix":"/sw/2026","source_paths":["{s}","{s}"],"optional_source_paths":["{s}"],"source_bindings":[]}}
     , .{ list, src, absent, absent });
 }
 
 fn testEnv(key: []const u8) ?[]const u8 {
     if (std.mem.eql(u8, key, "SLURM_JOB_START_TIME")) return "1762732800";
-    if (std.mem.eql(u8, key, "SLURM_CLUSTER_NAME")) return "snellius";
+    if (std.mem.eql(u8, key, "SLURM_CLUSTER_NAME")) return "example";
     if (std.mem.eql(u8, key, "EESSI_SOFTWARE_SUBDIR_OVERRIDE")) return "x86_64/intel/icelake";
     if (std.mem.eql(u8, key, "SLURM_JOB_ID")) return "29050001";
     if (std.mem.eql(u8, key, "EESSI_SITE_SOFTWARE_PREFIX")) return "/sw/2026";
