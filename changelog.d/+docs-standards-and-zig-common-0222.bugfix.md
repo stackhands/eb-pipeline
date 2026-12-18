@@ -1,1 +1,0 @@
-The `exec clear-locks` reference uses the example job name `example-production-build`, matching the site-file how-to, so the docs CI and Pages build accept the page again. `.editorconfig`, `SECURITY.md`, and `cog.toml` follow the shared standards layout, and `zig-common` is pinned to v0.22.2.

@@ -4,6 +4,13 @@ All notable changes to this project are documented here.
 
 <!-- towncrier release notes start -->
 
+## 0.12.1 (2026-12-18)
+
+### Fixes
+
+- The `exec clear-locks` reference uses the example job name `example-production-build`, matching the site-file how-to, so the docs CI and Pages build accept the page again. `.editorconfig`, `SECURITY.md`, and `cog.toml` follow the shared standards layout, and `zig-common` is pinned to v0.22.2.
+
+
 ## 0.12.0 (2026-12-17)
 
 ### Features
