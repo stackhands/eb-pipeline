@@ -4,6 +4,13 @@ All notable changes to this project are documented here.
 
 <!-- towncrier release notes start -->
 
+## 0.12.3 (2026-12-19)
+
+### Fixes
+
+- Move the hash-pinned `pytest` release verification dependencies into `.github/requirements-release.txt` so `pip install --require-hashes -r` succeeds in the release workflow.
+
+
 ## 0.12.2 (2026-12-19)
 
 ### Fixes
