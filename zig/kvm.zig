@@ -82,11 +82,32 @@ fn hasCommaToken(cpu: []const u8, tok: []const u8) bool {
 }
 
 /// Whether the `-cpu` string enforces its model and is not a passthrough.
+/// A later `enforce=off` is rejected: QEMU applies CPU properties left to right.
 pub fn cpuProblem(cpu: []const u8) ?[]const u8 {
-    if (!hasCommaToken(cpu, "enforce")) return "--cpu must contain ,enforce";
-    if (std.mem.startsWith(u8, cpu, "host") or std.mem.startsWith(u8, cpu, "max")) {
-        return "host/max CPU passthrough is not allowed";
+    if (cpu.len == 0) return "--cpu must contain ,enforce";
+    var saw = false;
+    var first = true;
+    var rest = cpu;
+    while (rest.len > 0) {
+        const end = std.mem.indexOfScalar(u8, rest, ',') orelse rest.len;
+        const tok = std.mem.trim(u8, rest[0..end], " \t");
+        if (tok.len == 0) return "--cpu must contain ,enforce";
+        if (first) {
+            if (std.mem.startsWith(u8, tok, "host") or std.mem.startsWith(u8, tok, "max")) {
+                return "host/max CPU passthrough is not allowed";
+            }
+            first = false;
+        }
+        if (std.mem.eql(u8, tok, "enforce") or std.mem.eql(u8, tok, "enforce=on")) {
+            if (saw) return "--cpu sets enforce more than once";
+            saw = true;
+        } else if (std.mem.startsWith(u8, tok, "enforce=")) {
+            return "--cpu turns enforcement off";
+        }
+        if (end == rest.len) break;
+        rest = rest[end + 1 ..];
     }
+    if (!saw) return "--cpu must contain ,enforce";
     return null;
 }
 
@@ -97,7 +118,7 @@ pub fn admissionArgument(digest: []const u8, buf: *[77]u8) ?[]const u8 {
 }
 
 fn badPathChar(s: []const u8) bool {
-    for (s) |c| if (c == ':' or c == ',' or std.ascii.isWhitespace(c)) return true;
+    for (s) |c| if (c < 0x20 or c == 0x7f or c == ':' or c == ',' or std.ascii.isWhitespace(c)) return true;
     return false;
 }
 
@@ -380,7 +401,18 @@ fn ownInitWords(gpa: Allocator, links: []const []const u8) Allocator.Error!Resul
 }
 
 fn openLog(path: []const u8) sys.Error!sys.fd_t {
-    return sys.openat(fsx.cwd, path, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, 0o644);
+    // NOFOLLOW refuses a symlink planted at the log path. Truncate a regular
+    // file that a previous job already created; O_EXCL would fail that rerun.
+    const fd = try sys.openat(fsx.cwd, path, .{
+        .ACCMODE = .WRONLY,
+        .CREAT = true,
+        .TRUNC = true,
+        .NOFOLLOW = true,
+        .CLOEXEC = true,
+    }, 0o644);
+    errdefer sys.close(fd);
+    try sys.fchmod(fd, 0o644);
+    return fd;
 }
 
 fn nowUtc(buf: *[20]u8) []const u8 {
@@ -401,6 +433,29 @@ const Tm = extern struct {
     zone: ?[*:0]const u8,
 };
 extern "c" fn localtime_r(timer: *const i64, result: *Tm) ?*Tm;
+
+fn createLogDir(gpa: Allocator, parent: []const u8) (sys.Error || Allocator.Error)![]u8 {
+    var attempt: usize = 0;
+    while (attempt < 32) : (attempt += 1) {
+        const ts = eb.nowTimespec();
+        const sec: u64 = if (ts.sec < 0) 0 else @intCast(ts.sec);
+        const nsec: u64 = if (ts.nsec < 0) 0 else @intCast(ts.nsec);
+        const path = try std.fmt.allocPrint(gpa, "{s}/kvm-job-logs.{d}.{d}.{d}.{d}", .{
+            parent, linux.getpid(), sec, nsec, attempt,
+        });
+        var zb: [sys.path_max:0]u8 = undefined;
+        const z = sys.z(&zb, path) catch {
+            gpa.free(path);
+            return error.NameTooLong;
+        };
+        const rc = linux.mkdirat(fsx.cwd, z.ptr, 0o755);
+        const e = linux.errno(rc);
+        if (e == .SUCCESS) return path;
+        gpa.free(path);
+        if (e != .EXIST) return sys.failErrno(e);
+    }
+    return error.Busy;
+}
 
 fn localStamp(buf: *[15]u8) []const u8 {
     var sec = zc.time.realtimeSec();
@@ -519,11 +574,17 @@ fn startChild(
 
 fn reap(pids: []const linux.pid_t) void {
     for (pids) |pid| _ = linux.kill(pid, .KILL);
+    const deadline = zc.time.monotonicMs() + 5_000;
     for (pids) |pid| {
-        var st: i32 = 0;
-        while (true) {
-            const wr = linux.waitpid(pid, &st, 0);
-            if (linux.errno(wr) == .INTR) continue;
+        while (zc.time.monotonicMs() < deadline) {
+            var st: i32 = 0;
+            const wr = linux.waitpid(pid, &st, linux.W.NOHANG);
+            const e = linux.errno(wr);
+            if (e == .INTR) continue;
+            if (e == .SUCCESS and wr == 0) {
+                sleepMs(50);
+                continue;
+            }
             break;
         }
     }
@@ -557,8 +618,8 @@ fn runQemu(pid: linux.pid_t, timeout: ?u64) i32 {
             var st: i32 = 0;
             const wr = linux.waitpid(p, &st, linux.W.NOHANG);
             const e = linux.errno(wr);
-            if (e == .INTR) return null;
-            if (e != .SUCCESS or wr == 0) return null;
+            if (e == .INTR or (e == .SUCCESS and wr == 0)) return null;
+            if (e != .SUCCESS) return 129;
             return childExit(st);
         }
     }.waitOne;
@@ -580,8 +641,11 @@ fn runQemu(pid: linux.pid_t, timeout: ?u64) i32 {
         sleepMs(200);
     }
     _ = linux.kill(pid, .KILL);
-    var st: i32 = 0;
-    _ = linux.waitpid(pid, &st, 0);
+    const kill_deadline = zc.time.monotonicMs() + 5_000;
+    while (zc.time.monotonicMs() < kill_deadline) {
+        if (code(pid)) |_| return timed_out;
+        sleepMs(50);
+    }
     return timed_out;
 }
 
@@ -706,17 +770,39 @@ fn runSteps(gpa: Allocator, j: *const KvmJob) Allocator.Error!Result(i32) {
     else blk: {
         const cwd = (try cwdAlloc(gpa)) orelse return .{ .err = try gpa.dupe(u8, "cannot read the working directory") };
         defer gpa.free(cwd);
-        var stamp: [15]u8 = undefined;
-        const stamp_s = localStamp(&stamp);
-        break :blk try std.fmt.allocPrint(gpa, "{s}/kvm-job-logs.{s}", .{ cwd, stamp_s });
+        break :blk createLogDir(gpa, cwd) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => {
+                const os = eb.formatOsError(gpa, e) catch return error.OutOfMemory;
+                defer gpa.free(os);
+                return .{ .err = try std.fmt.allocPrint(gpa, "cannot create a private log directory under {s}: {s}", .{ cwd, os }) };
+            },
+        };
     };
-    mkdirAll(logdir) catch |e| {
-        const os = eb.formatOsError(gpa, e) catch return error.OutOfMemory;
+    if (j.logdir != null) {
+        mkdirAll(logdir) catch |e| {
+            const os = eb.formatOsError(gpa, e) catch return error.OutOfMemory;
+            defer gpa.free(os);
+            const msg = try std.fmt.allocPrint(gpa, "cannot create {s}: {s}", .{ logdir, os });
+            gpa.free(logdir);
+            return .{ .err = msg };
+        };
+    }
+    const log_st = fsx.statAt(fsx.cwd, logdir, false) catch |e| {
+        const os = eb.formatOsError(gpa, e) catch {
+            gpa.free(logdir);
+            return error.OutOfMemory;
+        };
         defer gpa.free(os);
-        const msg = try std.fmt.allocPrint(gpa, "cannot create {s}: {s}", .{ logdir, os });
+        const msg = try std.fmt.allocPrint(gpa, "cannot use log directory {s}: {s}", .{ logdir, os });
         gpa.free(logdir);
         return .{ .err = msg };
     };
+    if (log_st.isLink() or !log_st.isDir()) {
+        const msg = try std.fmt.allocPrint(gpa, "log directory {s} is not a real directory", .{logdir});
+        gpa.free(logdir);
+        return .{ .err = msg };
+    }
     const log_real = eb.realpathAlloc(gpa, logdir) catch |e| {
         const os = eb.formatOsError(gpa, e) catch {
             gpa.free(logdir);
@@ -851,6 +937,12 @@ fn launch(
     }
     const user = try userName(gpa, uid);
     defer gpa.free(user);
+    if (badPathChar(user) or badPathChar(home) or badPathChar(cwd_job)) {
+        return .{ .err = try gpa.dupe(u8, "refusing kernel command line: user, home, or cwd contains whitespace or a control character") };
+    }
+    if (job) |jp| if (badPathChar(jp)) {
+        return .{ .err = try gpa.dupe(u8, "refusing kernel command line: job path contains whitespace or a control character") };
+    };
     try append.print(gpa, " kb.uid={d} kb.gid={d} kb.groups={s} kb.user={s} kb.home={s} kb.cwd={s}", .{
         uid, gid, groups_s.items, user, home, cwd_job,
     });

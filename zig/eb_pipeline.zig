@@ -252,8 +252,10 @@ fn runMain(init: std.process.Init.Minimal) !u8 {
             }
             return eb.Exit.ok;
         }
-        const help_flag = [_][]const u8{"--help"};
-        return dispatchSubcommand(a, rest[0], &help_flag, env_map, envp);
+        const help_args = try a.alloc([]const u8, rest.len);
+        @memcpy(help_args[0 .. rest.len - 1], rest[1..]);
+        help_args[rest.len - 1] = "--help";
+        return dispatchSubcommand(a, rest[0], help_args, env_map, envp);
     }
     if (std.mem.eql(u8, sub, "--version") or std.mem.eql(u8, sub, "-V")) {
         const line = try std.fmt.allocPrint(a, "eb-pipeline {s}\n", .{build_options.version});
@@ -288,7 +290,15 @@ fn dispatchSubcommand(
     if (std.mem.eql(u8, sub, "status")) return cmdStatus(a, rest, env_map);
     if (std.mem.eql(u8, sub, "metrics")) return cmdMetrics(a, rest, env_map);
     if (std.mem.eql(u8, sub, "completions")) return cmdCompletions(a, rest);
-    if (std.mem.eql(u8, sub, "anchor-hold")) return anchor_mod.waitForever();
+    if (std.mem.eql(u8, sub, "anchor-hold")) {
+        for (rest) |arg| {
+            if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
+                if (try eb.writeStdoutChecked(a, "Usage: eb-pipeline anchor-hold\n")) |e| return failWith(eb.Exit.failed, e);
+                return eb.Exit.ok;
+            }
+        }
+        return anchor_mod.waitForever();
+    }
     if (std.mem.eql(u8, sub, "man")) return cmdMan(a, rest);
     if (std.mem.eql(u8, sub, "exec")) return cmdExec(a, rest, env_map, envp);
     if (std.mem.eql(u8, sub, "run-batch")) return cmdRunBatch(a, rest, env_map);
@@ -302,6 +312,19 @@ fn dispatchSubcommand(
 fn failUsage(msg: []const u8) u8 {
     eb.logPrint("ERROR [main] -: {s}", .{msg});
     return eb.Exit.usage;
+}
+
+fn stopsCheck(code: u8) bool {
+    return code == eb.Exit.usage or code == eb.Exit.sigint or code == eb.Exit.sigterm;
+}
+
+fn dominate(cur: u8, next: u8) u8 {
+    if (stopsCheck(cur)) return cur;
+    if (stopsCheck(next)) return next;
+    if (cur == eb.Exit.failed or next == eb.Exit.failed) return eb.Exit.failed;
+    if (cur == eb.Exit.refused or next == eb.Exit.refused) return eb.Exit.refused;
+    if (cur == eb.Exit.pending or next == eb.Exit.pending) return eb.Exit.pending;
+    return if (cur != eb.Exit.ok) cur else next;
 }
 
 fn failWith(code: u8, msg: []const u8) u8 {
@@ -828,24 +851,27 @@ fn runCheck(a: Allocator, ca: CheckArgs, env_map: zc.env.Env, envp: zc.proc.Envp
         }
         eb.logPrint("INFO [check] {s}: site file is valid", .{s.site.name});
         if (ca.licences) {
-            code = try checkLicenceRecipes(a, s);
+            const c = try checkLicenceRecipes(a, s);
+            if (stopsCheck(c)) return c;
+            code = dominate(code, c);
         }
+        if (stopsCheck(code)) return code;
         if (ca.built_sources) |write| {
             const c = try checkBuiltSources(a, s, write, envp);
-            if (c != eb.Exit.ok) code = c;
+            if (stopsCheck(c)) return c;
+            code = dominate(code, c);
         }
         if (ca.installed) |roots| {
             const c = try checkLicenceInstalled(a, s, roots);
-            if (c != eb.Exit.ok) code = c;
+            if (stopsCheck(c)) return c;
+            code = dominate(code, c);
         }
     }
 
     if (ca.check_from_commit) {
         const s_ptr: ?*const schema.Site = if (loaded_site) |*s| s else null;
         switch (try from_commit.run(a, s_ptr, ca.list_path.?, ca.fc_opts, env_map, envp)) {
-            .ok => |fc| if (fc != 0) {
-                code = fc;
-            },
+            .ok => |fc| code = dominate(code, fc),
             .err => |e| return failWith(e.code, e.msg),
         }
     }
@@ -1051,7 +1077,7 @@ fn refuseStrays(a: Allocator, s: *const schema.Site, build_type: []const u8, lin
         var found_opt: ?[]const u8 = null;
         for (l.args) |arg| {
             const name = if (std.mem.indexOfScalar(u8, arg, '=')) |eq| arg[0..eq] else arg;
-            if (std.mem.startsWith(u8, name, "--")) {
+            if (name.len > 1 and name[0] == '-') {
                 for (bt.refuse_options) |pat| {
                     if (exec_mod.fnmatch(pat, name)) {
                         found_opt = name;
@@ -1108,13 +1134,24 @@ fn forceLines(
             return .{ .err = try std.fmt.allocPrint(a, "--force `{s}` is not an easyconfig file name", .{shown}) };
         }
     }
+    for (force) |f| {
+        var hits: usize = 0;
+        for (lines_in) |l| {
+            const base = if (std.mem.lastIndexOfScalar(u8, l.easyconfig, '/')) |i| l.easyconfig[i + 1 ..] else l.easyconfig;
+            if (std.mem.eql(u8, base, f)) hits += 1;
+        }
+        if (hits != 1) {
+            return .{ .err = try std.fmt.allocPrint(a, "--force `{s}` matches {d} lines", .{ f, hits }) };
+        }
+    }
     const out = try a.alloc(list_mod.ListLine, lines_in.len);
     var any = false;
     for (lines_in, 0..) |l, idx| {
         var copy = l;
+        const base = if (std.mem.lastIndexOfScalar(u8, l.easyconfig, '/')) |i| l.easyconfig[i + 1 ..] else l.easyconfig;
         var matched = false;
         for (force) |f| {
-            if (std.mem.startsWith(u8, l.raw, f)) {
+            if (std.mem.eql(u8, base, f)) {
                 matched = true;
                 break;
             }
@@ -1153,12 +1190,12 @@ fn nameTheEnvironment(a: Allocator, site_name: []const u8, keep: []const []const
     }
     for (removed.items) |k| {
         const kz = try a.dupeSentinel(u8, k, 0);
-        _ = unsetenv(kz.ptr);
+        if (unsetenv(kz.ptr) != 0) return error.EnvironmentUpdateFailed;
     }
     for (set_map.entries) |e| {
         const kz = try a.dupeSentinel(u8, e.key, 0);
         const vz = try a.dupeSentinel(u8, e.value, 0);
-        _ = setenv(kz.ptr, vz.ptr, 1);
+        if (setenv(kz.ptr, vz.ptr, 1) != 0) return error.EnvironmentUpdateFailed;
     }
     const after = zc.env.Env.fromEnvp(@ptrCast(std.c.environ));
     var kept_count: usize = 0;
@@ -1380,7 +1417,18 @@ fn cmdPlan(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc
         .ok => |r| r,
         .err => |msg| return failWith(eb.Exit.refused, msg),
     };
-    lines = forced_res.lines;
+    var mut_lines = forced_res.lines;
+    var pinned = false;
+    if (s.easyblocks_pins) |*conf| {
+        switch (try easyblocks_pins_mod.apply(a, conf, mut_lines, envp)) {
+            .ok => |r| {
+                mut_lines = r.lines;
+                pinned = r.changed;
+            },
+            .err => |msg| return failWith(eb.Exit.refused, try std.fmt.allocPrint(a, "easyblocks pins: {s}", .{msg})),
+        }
+    }
+    lines = mut_lines;
     if (try refuseStrays(a, &s, bt, lines)) |why| {
         return failWith(eb.Exit.refused, why);
     }
@@ -1404,6 +1452,7 @@ fn cmdPlan(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc
         },
         .list_path = input_name,
         .forced = forced_res.changed,
+        .pinned = pinned,
         .offline_bundle = offline_bundle,
         .offline_wrapper = if (require_offline) sources.?.offline_wrapper else &.{},
         .package_plan_input = pkg_input,
@@ -1709,6 +1758,16 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
     if (oom_preflight and oom_node == null) return failUsage("--oom-preflight requires --node");
     if (oom_node != null and !oom_preflight) return failUsage("--node requires --oom-preflight");
     if (summary_path != null and result_path == null) return failUsage("--summary requires --result");
+    if (summary_path) |sum| {
+        const sum_inputs = [_]eb.NamedInput{
+            .{ .option = "--site", .path = site_path },
+            .{ .option = "--list", .path = list_path },
+            .{ .option = "--package-plan", .path = pkg_plan_path },
+            .{ .option = "--result", .path = result_path },
+            .{ .option = "--resume-result", .path = resume_result },
+        };
+        if (try eb.refuseOutputAlias(a, "--summary", sum, &sum_inputs)) |e| return failUsage(e);
+    }
 
     if (list_from_cli and pkg_from_cli) return failUsage("--list cannot be used with --package-plan");
     if (list_from_cli) pkg_plan_path = null;
@@ -1799,11 +1858,6 @@ fn cmdRunInner(
         if (!std.unicode.utf8ValidateSlice(pp)) return failUsage("--package-plan path is not valid UTF-8 and cannot be represented in JSON");
     }
 
-    const source_inputs = [_]eb.NamedInput{
-        .{ .option = "--site", .path = sp },
-        .{ .option = "--list", .path = list_path },
-    };
-    if (try eb.refuseOutputAlias(a, "--result", result_path, &source_inputs)) |e| return failUsage(e);
     if (plan_out) |po| {
         if (std.mem.eql(u8, po, "-")) return failUsage("--plan-out must name a file");
         const po_inputs = [_]eb.NamedInput{
@@ -1824,6 +1878,17 @@ fn cmdRunInner(
         };
         if (try eb.refuseOutputAlias(a, "--metrics-file", mf, &mf_inputs)) |e| return failUsage(e);
     }
+    const source_inputs = [_]eb.NamedInput{
+        .{ .option = "--site", .path = sp },
+        .{ .option = "--list", .path = list_path },
+        .{ .option = "--package-plan", .path = pkg_plan_path },
+        .{ .option = "--offline-bundle", .path = offline_bundle },
+        .{ .option = "--shard-plan", .path = shard_plan },
+    };
+    // `--resume-result` may name the same file as `--result`: it is read
+    // first, then replaced atomically. It stays distinct from `--plan-out`
+    // and `--metrics-file`.
+    if (try eb.refuseOutputAlias(a, "--result", result_path, &source_inputs)) |e| return failUsage(e);
 
     if (log_stamp) |st| {
         if (!eb.isLogStamp(st)) {
@@ -1863,12 +1928,14 @@ fn cmdRunInner(
             if (env_map.get(n)) |v| {
                 eb.logPrint("WARN [run] {s}: dropping the inherited {s} ({s})", .{ s.site.name, n, v });
                 const nz = try a.dupeSentinel(u8, n, 0);
-                _ = unsetenv(nz.ptr);
+                if (unsetenv(nz.ptr) != 0) return failWith(eb.Exit.failed, "a dropped environment variable could not be removed");
                 env_mutated = true;
             }
         }
         if (env_pol.keep.len > 0 or env_pol.set.entries.len > 0) {
-            try nameTheEnvironment(a, s.site.name, env_pol.keep, env_pol.set);
+            nameTheEnvironment(a, s.site.name, env_pol.keep, env_pol.set) catch {
+                return failWith(eb.Exit.failed, "the site environment could not be applied");
+            };
             env_mutated = true;
         }
         if (env_mutated) {
@@ -1944,9 +2011,6 @@ fn cmdRunInner(
         .err => |msg| return failWith(eb.Exit.refused, msg),
     };
     var mut_lines = forced_res.lines;
-    if (try refuseStrays(a, &s, bt, mut_lines)) |why| {
-        return failWith(eb.Exit.refused, why);
-    }
     var pinned = false;
     if (s.easyblocks_pins) |*conf| {
         switch (try easyblocks_pins_mod.apply(a, conf, mut_lines, envp)) {
@@ -1958,6 +2022,9 @@ fn cmdRunInner(
         }
     }
     lines = mut_lines;
+    if (try refuseStrays(a, &s, bt, lines)) |why| {
+        return failWith(eb.Exit.refused, why);
+    }
 
     if (lines.len == 0) {
         return failUsage(try std.fmt.allocPrint(a, "input {s} holds no lines", .{input_name}));
@@ -1997,6 +2064,14 @@ fn cmdRunInner(
         }
     }
 
+    if (resume_result != null and !dry_run and s.resumeOn() == null) {
+        return failUsage("--resume-result needs [resume] enabled = true");
+    }
+    const saved_units: ?[]const plan_mod.Unit = if (shard_plan) |spd| switch (try plan_mod.readUnits(a, spd)) {
+        .ok => |u| u,
+        .err => |f| return failWith(f.code, f.msg),
+    } else null;
+
     run_mod.installHandlers();
 
     // The admission anchor lives as long as this function: cancelling it on exit.
@@ -2016,7 +2091,7 @@ fn cmdRunInner(
                         held_anchor = anc;
                         const kz = try a.dupeSentinel(u8, adm.job_id_env, 0);
                         const vz = try a.dupeSentinel(u8, held_anchor.?.jobId(), 0);
-                        _ = setenv(kz.ptr, vz.ptr, 1);
+                        if (setenv(kz.ptr, vz.ptr, 1) != 0) return failWith(eb.Exit.failed, "the anchor job id could not be stored");
                         envp = @ptrCast(std.c.environ);
                         env_map = zc.env.Env.fromEnvp(envp);
                         eb.logPrint(
@@ -2024,7 +2099,10 @@ fn cmdRunInner(
                             .{ tn, held_anchor.?.jobId() },
                         );
                     },
-                    .err => |f| return failWith(@intCast(@mod(f.code, 256)), f.msg),
+                    .err => |f| {
+                        const code: u8 = if (f.code >= 1 and f.code <= 255) @intCast(f.code) else eb.Exit.failed;
+                        return failWith(code, f.msg);
+                    },
                 }
             }
         }
@@ -2034,16 +2112,10 @@ fn cmdRunInner(
     else
         null;
 
-    const saved_units: ?[]const plan_mod.Unit = if (shard_plan) |spd| switch (try plan_mod.readUnits(a, spd)) {
-        .ok => |u| u,
-        .err => |f| return failWith(f.code, f.msg),
-    } else null;
-
     var prior_val: ?resume_mod.Prior = null;
     var resume_refused: ?[]const u8 = null;
     if (resume_result) |rp| {
         if (!dry_run) {
-            if (s.resumeOn() == null) return failUsage("--resume-result needs [resume] enabled = true");
             switch (try resume_mod.load(a, rp)) {
                 .ok => |p| prior_val = p,
                 .err => |e| {
@@ -2101,7 +2173,6 @@ fn cmdRunInner(
         if (try writeSummaryWithPendingSignal(a, &s, &res, "run", result_path, null, planner.offline_wrapper, env_map, envp)) |err_msg| {
             try output_errors.append(a, err_msg);
         }
-
         const res_json = try run_mod.runResultToJson(a, &res);
         if (result_path) |rp| {
             if (try writeTextOrFile(a, res_json, rp)) |e| {
@@ -2142,6 +2213,7 @@ fn cmdVerify(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: 
     var target_name: ?[]const u8 = env_map.get("EB_PIPELINE_TARGET");
     var build_type: ?[]const u8 = env_map.get("EB_PIPELINE_BUILD_TYPE");
     var from_path: ?[]const u8 = null;
+    var verify_force: std.ArrayList([]const u8) = .empty;
 
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
@@ -2162,6 +2234,9 @@ fn cmdVerify(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: 
             build_type = takeFlagVal(args, &i, "--build-type") orelse return failUsage("--build-type requires a value");
         } else if (matchFlagName(arg, "--from")) {
             from_path = takeFlagVal(args, &i, "--from") orelse return failUsage("--from requires a value");
+        } else if (matchFlagName(arg, "--force")) {
+            const fv = takeFlagVal(args, &i, "--force") orelse return failUsage("--force requires a value");
+            try verify_force.append(a, fv);
         } else {
             return failUsage(try std.fmt.allocPrint(a, "unexpected argument `{s}`", .{arg}));
         }
@@ -2222,17 +2297,35 @@ fn cmdVerify(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: 
     };
 
     if (lines.len == 0) return failUsage(try std.fmt.allocPrint(a, "list {s} holds no lines", .{lp}));
+    if (s.list) |*policy| {
+        for (lines) |l| {
+            if (try plan_mod.writtenRefusal(a, policy, l)) |why| return failWith(eb.Exit.refused, why);
+        }
+    }
     switch (try s.targetOrErr(a, tn)) {
         .ok => {},
         .err => return failUsage(try std.fmt.allocPrint(a, "no target {s}", .{tn})),
     }
+
+    const forced_res = switch (try forceLines(a, lines, verify_force.items)) {
+        .ok => |r| r,
+        .err => |msg| return failWith(eb.Exit.refused, msg),
+    };
+    var verify_lines = forced_res.lines;
+    if (s.easyblocks_pins) |*pins| {
+        switch (try easyblocks_pins_mod.apply(a, pins, verify_lines, envp)) {
+            .ok => |r| verify_lines = r.lines,
+            .err => |msg| return failWith(eb.Exit.refused, try std.fmt.allocPrint(a, "easyblocks pins: {s}", .{msg})),
+        }
+    }
+    if (try refuseStrays(a, &s, bt, verify_lines)) |why| return failWith(eb.Exit.refused, why);
 
     const req: attest_mod.Request = .{
         .site = &s,
         .attest = conf,
         .site_path = sp,
         .list_path = lp,
-        .lines = lines,
+        .lines = verify_lines,
         .target = tn,
     };
     switch (try attest_mod.verify(a, &req, &stored, env_map, envp)) {
@@ -2630,6 +2723,7 @@ fn cmdWatch(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: z
             eb.logPrint("INFO [watch] {s}: dry run: nothing rebuilt; eb-stack's files are in {s}", .{ name, work });
             retain_scratch = true;
         }
+        if (run_mod.interrupted()) |sig| return if (sig == @as(i32, @backingInt(linux.SIG.INT))) eb.Exit.sigint else eb.Exit.sigterm;
         return eb.Exit.ok;
     } else {
         var lit = std.mem.splitScalar(u8, doc_txt, '\n');
@@ -2641,8 +2735,9 @@ fn cmdWatch(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: z
     if (doc.rebuild.len == 0) {
         switch (try watch_mod.settle(a, &planner, &pr, revision, doc.installs, null, if (abi_now) |*ab| ab else null, env_map)) {
             .ok => {},
-            .err => |f| eb.logPrint("WARN [watch] {s}: record not updated: {s}", .{ name, f.msg }),
+            .err => |f| return failWith(eb.Exit.failed, f.msg),
         }
+        if (run_mod.interrupted()) |sig| return if (sig == @as(i32, @backingInt(linux.SIG.INT))) eb.Exit.sigint else eb.Exit.sigterm;
         return eb.Exit.ok;
     }
 
@@ -2672,6 +2767,7 @@ fn cmdWatch(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: z
         return failUsage(prob);
     }
 
+    if (run_mod.interrupted()) |sig| return if (sig == @as(i32, @backingInt(linux.SIG.INT))) eb.Exit.sigint else eb.Exit.sigterm;
     const before = try watch_mod.listings(a, &planner, lines);
     const started_at = try eb.nowUtcRfc3339(a);
     const began = eb.monoNanos();
@@ -2704,6 +2800,7 @@ fn cmdWatch(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: z
                 }
             },
             .err => |f| {
+                if (res.exit_code == 0 and res.interrupted_by == null) return failWith(eb.Exit.failed, f.msg);
                 eb.logPrint("WARN [watch] {s}: record not updated: {s}; the next watch plans from the record as it was", .{ name, f.msg });
             },
         }
@@ -2723,6 +2820,10 @@ fn cmdWatch(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: z
     if (output_errors.items.len > 0) {
         const joined = try std.mem.join(a, "; ", output_errors.items);
         return signalOutranks(res.exit_code, joined);
+    }
+    if (res.interrupted_by) |ib| {
+        if (std.mem.eql(u8, ib, "SIGINT")) return eb.Exit.sigint;
+        if (std.mem.eql(u8, ib, "SIGTERM")) return eb.Exit.sigterm;
     }
     return @intCast(@mod(res.exit_code, 256));
 }
@@ -3044,6 +3145,7 @@ fn execCache(
     run_id: []const u8,
     out_path: []const u8,
     env_map: zc.env.Env,
+    log_stamp: ?[]const u8,
 ) !u8 {
     if (validateOptionValue("--build-type", build_type)) |opt| {
         eb.logPrint("ERROR [caches] {s}: {s} must be non-empty and contain no control characters", .{ target_name, opt });
@@ -3073,7 +3175,7 @@ fn execCache(
         .target = t,
         .build_type = build_type,
         .run_id = run_id,
-        .log_stamp = try eb.nowUtcStamp(a),
+        .log_stamp = log_stamp orelse try eb.nowUtcStamp(a),
         .self_bin = try eb.selfExeOrDefault(a),
     };
     const planner = plan_mod.Planner.init(scope, "");
@@ -3131,8 +3233,9 @@ fn cmdExec(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc
     if (std.mem.eql(u8, sub, "cache")) {
         var site_path: ?[]const u8 = env_map.get("EB_PIPELINE_SITE");
         var target_name: ?[]const u8 = env_map.get("EB_PIPELINE_TARGET");
-        var build_type: ?[]const u8 = null;
-        var run_id: ?[]const u8 = null;
+        var build_type: ?[]const u8 = env_map.get("EB_PIPELINE_BUILD_TYPE");
+        var run_id: ?[]const u8 = env_map.get("EB_PIPELINE_RUN_ID");
+        const log_stamp: ?[]const u8 = env_map.get("EB_PIPELINE_LOG_STAMP");
         var log_path: ?[]const u8 = null;
         var i: usize = 0;
         while (i < rest.len) : (i += 1) {
@@ -3158,7 +3261,10 @@ fn cmdExec(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc
         const tn = target_name orelse return failUsage("--target is required");
         const rid = run_id orelse return failUsage("--run-id is required");
         const lp = log_path orelse return failUsage("--log is required");
-        return execCache(a, sp, tn, build_type, rid, lp, env_map);
+        if (log_stamp) |st| {
+            if (!eb.isLogStamp(st)) return failUsage(try std.fmt.allocPrint(a, "EB_PIPELINE_LOG_STAMP `{s}` is not a UTC time as YYYYMMDD_HHMMSS", .{st}));
+        }
+        return execCache(a, sp, tn, build_type, rid, lp, env_map, log_stamp);
     }
 
     if (std.mem.eql(u8, sub, "licence-apply")) {

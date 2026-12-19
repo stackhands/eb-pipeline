@@ -277,6 +277,15 @@ pub fn find(a: Allocator, dirs: []const []const u8, name: []const u8) !?Module {
     return null;
 }
 
+fn moduleComponent(s: []const u8) bool {
+    if (s.len == 0 or std.mem.eql(u8, s, ".") or std.mem.eql(u8, s, "..")) return false;
+    for (s) |c| switch (c) {
+        'A'...'Z', 'a'...'z', '0'...'9', '.', '_', '-', '+' => {},
+        else => return false,
+    };
+    return true;
+}
+
 fn readModuleFile(a: Allocator, file_path: []const u8, name: []const u8) !?Module {
     const fd = zc.sys.openat(zc.fsx.cwd, file_path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0) catch return null;
     defer zc.sys.close(fd);
@@ -297,10 +306,12 @@ fn readModuleFile(a: Allocator, file_path: []const u8, name: []const u8) !?Modul
     }.lt);
 
     const own = blk: {
-        if (std.mem.indexOfScalar(u8, name, '/')) |sl| {
-            break :blk try std.fmt.allocPrint(a, "{s}-{s}.eb", .{ name[0..sl], name[sl + 1 ..] });
-        }
-        break :blk try std.fmt.allocPrint(a, "{s}.eb", .{name});
+        const sl = std.mem.indexOfScalar(u8, name, '/') orelse return null;
+        if (std.mem.indexOfScalarPos(u8, name, sl + 1, '/') != null) return null;
+        const left = name[0..sl];
+        const right = name[sl + 1 ..];
+        if (!moduleComponent(left) or !moduleComponent(right)) return null;
+        break :blk try std.fmt.allocPrint(a, "{s}-{s}.eb", .{ left, right });
     };
 
     var file_name: ?[]const u8 = null;
@@ -309,17 +320,6 @@ fn readModuleFile(a: Allocator, file_path: []const u8, name: []const u8) !?Modul
             file_name = f;
             break;
         }
-    }
-    if (file_name == null) {
-        var found_eb: ?[]const u8 = null;
-        var eb_count: usize = 0;
-        for (listing) |f| {
-            if (std.mem.endsWith(u8, f, ".eb")) {
-                found_eb = f;
-                eb_count += 1;
-            }
-        }
-        if (eb_count == 1) file_name = found_eb;
     }
 
     const easyconfig: ?[]const u8 = if (root != null and file_name != null)

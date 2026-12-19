@@ -8,7 +8,6 @@ const eb = @import("eb_common");
 const schema = @import("schema.zig");
 const resolve = @import("resolve.zig");
 const staging = @import("staging.zig");
-const native_exec = @import("native_exec.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -29,12 +28,38 @@ pub const WriteResult = union(enum) {
     err: []u8,
 };
 
-fn sha256File(a: Allocator, path: []const u8) !union(enum) { ok: []u8, err: []u8 } {
-    const fd = zc.sys.openat(zc.fsx.cwd, path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0) catch |err| {
+fn openRegularNoFollow(a: Allocator, path: []const u8) !union(enum) { ok: zc.sys.fd_t, err: []u8 } {
+    const fd = zc.sys.openat(zc.fsx.cwd, path, .{
+        .ACCMODE = .RDONLY,
+        .NOFOLLOW = true,
+        .NONBLOCK = true,
+        .CLOEXEC = true,
+    }, 0) catch |err| {
         return .{ .err = try std.fmt.allocPrint(a, "cannot read offline asset {s}: {s}", .{ path, try eb.formatOsError(a, err) }) };
     };
-    defer zc.sys.close(fd);
+    const st = zc.fsx.fstat(fd) catch |err| {
+        zc.sys.close(fd);
+        return .{ .err = try std.fmt.allocPrint(a, "cannot stat offline asset {s}: {s}", .{ path, try eb.formatOsError(a, err) }) };
+    };
+    if (!st.isReg()) {
+        zc.sys.close(fd);
+        return .{ .err = try std.fmt.allocPrint(a, "offline asset {s} is not a regular file", .{path}) };
+    }
+    return .{ .ok = fd };
+}
 
+const HashResult = union(enum) { ok: []u8, err: []u8 };
+
+fn sha256File(a: Allocator, path: []const u8) !HashResult {
+    const fd = switch (try openRegularNoFollow(a, path)) {
+        .ok => |fd| fd,
+        .err => |e| return .{ .err = e },
+    };
+    defer zc.sys.close(fd);
+    return sha256Fd(a, fd, path);
+}
+
+fn sha256Fd(a: Allocator, fd: zc.sys.fd_t, path: []const u8) !HashResult {
     var h = std.crypto.hash.sha2.Sha256.init(.{});
     var buf: [64 * 1024]u8 = undefined;
     while (true) {
@@ -89,50 +114,225 @@ fn encodeLocator(a: Allocator, bytes: []const u8) Allocator.Error![]u8 {
     return out.toOwnedSlice(a);
 }
 
-fn storeObject(a: Allocator, root: []const u8, src_path: []const u8, digest: []const u8) !union(enum) { ok: []u8, err: []u8 } {
-    const rel = try std.fmt.allocPrint(a, "objects/sha256/{s}/{s}", .{ digest[0..2], digest });
-    const dest = try std.fs.path.join(a, &.{ root, rel });
+fn openDirAt(parent: zc.sys.fd_t, name: []const u8) ?zc.sys.fd_t {
+    return zc.sys.openat(parent, name, .{
+        .ACCMODE = .RDONLY,
+        .DIRECTORY = true,
+        .NOFOLLOW = true,
+        .CLOEXEC = true,
+    }, 0) catch null;
+}
 
-    if (zc.fsx.statAt(zc.fsx.cwd, dest, true)) |st| {
-        if (st.isReg()) {
-            const found = switch (try sha256File(a, dest)) {
-                .ok => |d| d,
-                .err => |e| return .{ .err = e },
-            };
-            if (!std.mem.eql(u8, found, digest)) {
-                return .{ .err = try std.fmt.allocPrint(a, "offline object {s} has SHA-256 {s}, expected {s}", .{ dest, found, digest }) };
-            }
-            return .{ .ok = rel };
-        }
-    } else |_| {}
+fn ensureDirAt(a: Allocator, parent: zc.sys.fd_t, name: []const u8) !union(enum) { ok: zc.sys.fd_t, err: []u8 } {
+    if (openDirAt(parent, name)) |fd| return .{ .ok = fd };
+    var buf: [zc.sys.path_max:0]u8 = undefined;
+    const nz = zc.sys.z(&buf, name) catch |err| {
+        return .{ .err = try eb.formatOsError(a, err) };
+    };
+    _ = zc.sys.call(linux.mkdirat, .{ parent, nz.ptr, @as(linux.mode_t, 0o700) }) catch {};
+    const fd = zc.sys.openat(parent, name, .{
+        .ACCMODE = .RDONLY,
+        .DIRECTORY = true,
+        .NOFOLLOW = true,
+        .CLOEXEC = true,
+    }, 0) catch |err| {
+        return .{ .err = try std.fmt.allocPrint(a, "cannot create {s}: {s}", .{ name, try eb.formatOsError(a, err) }) };
+    };
+    return .{ .ok = fd };
+}
 
-    if (std.fs.path.dirname(dest)) |parent| {
-        native_exec.mkdirAllNative(a, parent) catch |err| {
-            const detail = if (zc.sys.asError(err)) |se| try eb.formatOsError(a, se) else @errorName(err);
-            return .{ .err = try std.fmt.allocPrint(a, "cannot create {s}: {s}", .{ parent, detail }) };
+const ObjectLook = union(enum) { missing, ok: []u8, err: []u8 };
+
+fn acceptExistingObject(a: Allocator, root_fd: zc.sys.fd_t, digest: []const u8, rel: []u8) !ObjectLook {
+    const objects = openDirAt(root_fd, "objects") orelse return .missing;
+    defer zc.sys.close(objects);
+    const sha = openDirAt(objects, "sha256") orelse return .missing;
+    defer zc.sys.close(sha);
+    const shard = openDirAt(sha, digest[0..2]) orelse return .missing;
+    defer zc.sys.close(shard);
+
+    const st = zc.fsx.statAt(shard, digest, false) catch return .missing;
+    if (!st.isReg()) {
+        return .{ .err = try std.fmt.allocPrint(a, "offline object {s} is not a regular file", .{rel}) };
+    }
+    const fd = zc.sys.openat(shard, digest, .{
+        .ACCMODE = .RDONLY,
+        .NOFOLLOW = true,
+        .NONBLOCK = true,
+        .CLOEXEC = true,
+    }, 0) catch |err| {
+        return .{ .err = try std.fmt.allocPrint(a, "cannot read offline object {s}: {s}", .{ rel, try eb.formatOsError(a, err) }) };
+    };
+    defer zc.sys.close(fd);
+    const fst = zc.fsx.fstat(fd) catch |err| {
+        return .{ .err = try std.fmt.allocPrint(a, "cannot stat offline object {s}: {s}", .{ rel, try eb.formatOsError(a, err) }) };
+    };
+    if (!fst.isReg() or fst.ino != st.ino or fst.dev != st.dev) {
+        return .{ .err = try std.fmt.allocPrint(a, "offline object {s} is not a regular file", .{rel}) };
+    }
+    const found = switch (try sha256Fd(a, fd, rel)) {
+        .ok => |d| d,
+        .err => |e| return .{ .err = e },
+    };
+    if (!std.mem.eql(u8, found, digest)) {
+        return .{ .err = try std.fmt.allocPrint(a, "offline object {s} has SHA-256 {s}, expected {s}", .{ rel, found, digest }) };
+    }
+    return .{ .ok = rel };
+}
+
+fn readRegularNoFollow(a: Allocator, path: []const u8, max: u64) !union(enum) { ok: []u8, err: []u8 } {
+    const fd = switch (try openRegularNoFollow(a, path)) {
+        .ok => |fd| fd,
+        .err => |e| return .{ .err = e },
+    };
+    defer zc.sys.close(fd);
+    var out: std.ArrayList(u8) = .empty;
+    var buf: [64 * 1024]u8 = undefined;
+    var total: u64 = 0;
+    while (true) {
+        const n = zc.sys.read(fd, &buf) catch |err| {
+            return .{ .err = try std.fmt.allocPrint(a, "cannot read offline asset {s}: {s}", .{ path, try eb.formatOsError(a, err) }) };
         };
+        if (n == 0) break;
+        total += n;
+        if (total > max) {
+            return .{ .err = try std.fmt.allocPrint(a, "offline asset {s} exceeds the read limit", .{path}) };
+        }
+        try out.appendSlice(a, buf[0..n]);
+    }
+    return .{ .ok = try out.toOwnedSlice(a) };
+}
+
+fn publishBytes(dirfd: zc.sys.fd_t, name: []const u8, data: []const u8) !void {
+    var tmp_store: [96]u8 = undefined;
+    const ts = eb.nowTimespec();
+    const tmp = std.fmt.bufPrint(&tmp_store, ".{d}-{d}-{d}.tmp", .{ linux.getpid(), ts.sec, ts.nsec }) catch return error.NameTooLong;
+    const fd = try zc.sys.openat(dirfd, tmp, .{
+        .ACCMODE = .WRONLY,
+        .CREAT = true,
+        .EXCL = true,
+        .NOFOLLOW = true,
+        .CLOEXEC = true,
+    }, 0o600);
+    var off: usize = 0;
+    var failed = false;
+    while (off < data.len) {
+        const n = zc.sys.call(linux.write, .{ fd, data[off..].ptr, data.len - off }) catch {
+            failed = true;
+            break;
+        };
+        if (n == 0) {
+            failed = true;
+            break;
+        }
+        off += n;
+    }
+    zc.sys.close(fd);
+    if (failed or off != data.len) {
+        zc.sys.unlinkat(dirfd, tmp, 0) catch {};
+        return error.ShortWrite;
+    }
+    var nb: [zc.sys.path_max:0]u8 = undefined;
+    var tb: [zc.sys.path_max:0]u8 = undefined;
+    const nz = zc.sys.z(&nb, name) catch {
+        zc.sys.unlinkat(dirfd, tmp, 0) catch {};
+        return error.NameTooLong;
+    };
+    const tz = zc.sys.z(&tb, tmp) catch {
+        zc.sys.unlinkat(dirfd, tmp, 0) catch {};
+        return error.NameTooLong;
+    };
+    const flags: linux.RENAME = .{ .NOREPLACE = true };
+    if (zc.sys.call(linux.renameat2, .{ dirfd, tz.ptr, dirfd, nz.ptr, flags })) |_| {
+        return;
+    } else |err| {
+        zc.sys.unlinkat(dirfd, tmp, 0) catch {};
+        return err;
+    }
+}
+
+fn storeObject(a: Allocator, root: []const u8, src_path: []const u8, digest: []const u8) !union(enum) { ok: []u8, err: []u8 } {
+    if (digest.len != 64) {
+        return .{ .err = try a.dupe(u8, "offline digest is not a SHA-256 hex string") };
+    }
+    const rel = try std.fmt.allocPrint(a, "objects/sha256/{s}/{s}", .{ digest[0..2], digest });
+    const root_fd = zc.sys.openat(zc.fsx.cwd, root, .{
+        .ACCMODE = .RDONLY,
+        .DIRECTORY = true,
+        .CLOEXEC = true,
+    }, 0) catch |err| {
+        return .{ .err = try std.fmt.allocPrint(a, "cannot open offline bundle {s}: {s}", .{ root, try eb.formatOsError(a, err) }) };
+    };
+    defer zc.sys.close(root_fd);
+
+    switch (try acceptExistingObject(a, root_fd, digest, rel)) {
+        .missing => {},
+        .ok => |found| return .{ .ok = found },
+        .err => |e| return .{ .err = e },
     }
 
-    const data = eb.readRegularFile(a, src_path, 2 * 1024 * 1024 * 1024) catch |err| {
-        const detail = if (zc.sys.asError(err)) |se| try eb.formatOsError(a, se) else @errorName(err);
-        return .{ .err = try std.fmt.allocPrint(a, "cannot read offline asset {s}: {s}", .{ src_path, detail }) };
+    const data = switch (try readRegularNoFollow(a, src_path, 2 * 1024 * 1024 * 1024)) {
+        .ok => |d| d,
+        .err => |e| return .{ .err = e },
     };
     const copied = eb.sha256Hex(data);
     if (!std.mem.eql(u8, &copied, digest)) {
         return .{ .err = try std.fmt.allocPrint(a, "offline asset {s} changed while it was copied: expected SHA-256 {s}, copied {s}", .{ src_path, digest, copied }) };
     }
-    if (try eb.writeAtomic(a, dest, data)) |err_msg| {
-        return .{ .err = try std.fmt.allocPrint(a, "cannot publish offline object {s}: {s}", .{ dest, err_msg }) };
-    }
+
+    const objects = switch (try ensureDirAt(a, root_fd, "objects")) {
+        .ok => |fd| fd,
+        .err => |e| return .{ .err = e },
+    };
+    defer zc.sys.close(objects);
+    const sha = switch (try ensureDirAt(a, objects, "sha256")) {
+        .ok => |fd| fd,
+        .err => |e| return .{ .err = e },
+    };
+    defer zc.sys.close(sha);
+    const shard = switch (try ensureDirAt(a, sha, digest[0..2])) {
+        .ok => |fd| fd,
+        .err => |e| return .{ .err = e },
+    };
+    defer zc.sys.close(shard);
+
+    publishBytes(shard, digest, data) catch |err| {
+        switch (try acceptExistingObject(a, root_fd, digest, rel)) {
+            .ok => |found| return .{ .ok = found },
+            .err => |e| return .{ .err = e },
+            .missing => return .{ .err = try std.fmt.allocPrint(a, "cannot publish offline object {s}: {s}", .{ rel, @errorName(err) }) },
+        }
+    };
     return .{ .ok = rel };
 }
 
-fn localName(a: Allocator, path: []const u8) !union(enum) { ok: []const u8, err: []u8 } {
+const LocalNameResult = union(enum) { ok: []const u8, err: []u8 };
+
+fn localName(a: Allocator, path: []const u8) !LocalNameResult {
     const base = std.fs.path.basename(path);
-    if (base.len == 0 or !std.unicode.utf8ValidateSlice(base)) {
-        return .{ .err = try std.fmt.allocPrint(a, "offline asset {s} has no UTF-8 file name", .{path}) };
+    if (!safeLocalName(base)) {
+        return .{ .err = try std.fmt.allocPrint(a, "offline asset {s} has an unsafe local name", .{path}) };
     }
     return .{ .ok = base };
+}
+
+fn safeLocalName(name: []const u8) bool {
+    if (name.len == 0 or name.len > 255 or !std.unicode.utf8ValidateSlice(name)) return false;
+    if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) return false;
+    if (std.mem.indexOfScalar(u8, name, '/') != null) return false;
+    if (std.mem.indexOfScalar(u8, name, '\\') != null) return false;
+    if (std.mem.indexOfScalar(u8, name, 0) != null) return false;
+    return true;
+}
+
+fn resolveLocalName(a: Allocator, path: []const u8, supplied: ?[]const u8) !LocalNameResult {
+    if (supplied) |n| {
+        if (!safeLocalName(n)) {
+            return .{ .err = try std.fmt.allocPrint(a, "offline asset {s} has an unsafe local name", .{path}) };
+        }
+        return .{ .ok = n };
+    }
+    return localName(a, path);
 }
 
 pub fn prepare(a: Allocator, root: []const u8) !?[]u8 {
@@ -140,7 +340,7 @@ pub fn prepare(a: Allocator, root: []const u8) !?[]u8 {
     const zp = zc.sys.z(&zbuf, root) catch |err| {
         return try std.fmt.allocPrint(a, "cannot create new offline bundle {s}: {s}; choose an absent directory", .{ root, try eb.formatOsError(a, err) });
     };
-    _ = zc.sys.call(linux.mkdirat, .{ zc.fsx.cwd, zp.ptr, @as(linux.mode_t, 0o777) }) catch |err| {
+    _ = zc.sys.call(linux.mkdirat, .{ zc.fsx.cwd, zp.ptr, @as(linux.mode_t, 0o700) }) catch |err| {
         return try std.fmt.allocPrint(a, "cannot create new offline bundle {s}: {s}; choose an absent directory", .{ root, try eb.formatOsError(a, err) });
     };
     return null;
@@ -286,7 +486,7 @@ pub fn writeBundle(a: Allocator, root: []const u8, scope: *const resolve.Scope, 
         if (!std.mem.eql(u8, dig, asset.sha256)) {
             return .{ .err = try std.fmt.allocPrint(a, "offline asset {s} has SHA-256 {s}, expected {s}", .{ asset.path, dig, asset.sha256 }) };
         }
-        const lname = if (asset.local_name) |n| n else switch (try localName(a, asset.path)) {
+        const lname = switch (try resolveLocalName(a, asset.path, asset.local_name)) {
             .ok => |n| n,
             .err => |e| return .{ .err = e },
         };

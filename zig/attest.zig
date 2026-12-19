@@ -233,7 +233,7 @@ pub fn append(a: Allocator, req: *const Request, env_map: zc.env.Env, envp: zc.p
     if (!std.mem.eql(u8, ppath, rel)) {
         return .{ .err = plan_mod.Fail.failed(try std.fmt.allocPrint(a, "rfc9162-sidecar prove path is not {s}", .{rel})) };
     }
-    if (try verifyInclusionProof(a, proof)) |f| return .{ .err = f };
+    if (try verifyInclusionProof(a, proof, bytes, sha)) |f| return .{ .err = f };
     return .{ .ok = .{
         .record_sha256 = sha,
         .proof = proof,
@@ -266,7 +266,7 @@ pub fn verify(a: Allocator, req: *const Request, stored: *const InputAttestation
             .{ blob, sha },
         )) };
     }
-    if (try verifyInclusionProof(a, stored.proof)) |f| return .{ .err = f };
+    if (try verifyInclusionProof(a, stored.proof, bytes, sha)) |f| return .{ .err = f };
 
     const scratch = switch (try eb.privateTempDir(a, env_map, "eb-pipeline-proof")) {
         .ok => |d| d,
@@ -306,7 +306,38 @@ pub fn verify(a: Allocator, req: *const Request, stored: *const InputAttestation
     }
 }
 
-fn verifyInclusionProof(a: Allocator, proof: std.json.Value) !?plan_mod.Fail {
+/// The checkpoint leaf is the sidecar entry, not the raw record. It still has
+/// to name this record: either the entry is the record itself, or it is the
+/// put-entry whose blob is the record's sha256.
+fn entryNamesRecord(
+    a: Allocator,
+    entry: []const u8,
+    record_bytes: []const u8,
+    record_sha: []const u8,
+    proof_path: []const u8,
+) Allocator.Error!bool {
+    if (std.mem.eql(u8, entry, record_bytes) or std.mem.eql(u8, entry, record_sha)) return true;
+    const parsed = std.json.parseFromSliceLeaky(std.json.Value, a, entry, .{
+        .parse_numbers = false,
+        .duplicate_field_behavior = .use_last,
+    }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return false,
+    };
+    if (parsed != .object) return false;
+    const blob = parsed.object.get("blob") orelse return false;
+    if (blob != .string or !std.mem.eql(u8, blob.string, record_sha)) return false;
+    if (parsed.object.get("op")) |op| {
+        if (op != .string or !std.mem.eql(u8, op.string, "put")) return false;
+    }
+    if (proof_path.len > 0) {
+        const path = parsed.object.get("path") orelse return false;
+        if (path != .string or !std.mem.eql(u8, path.string, proof_path)) return false;
+    }
+    return true;
+}
+
+fn verifyInclusionProof(a: Allocator, proof: std.json.Value, record_bytes: []const u8, record_sha: []const u8) !?plan_mod.Fail {
     if (proof != .object) return plan_mod.Fail.failed("proof entry is not a string");
     const obj = proof.object;
 
@@ -314,6 +345,10 @@ fn verifyInclusionProof(a: Allocator, proof: std.json.Value) !?plan_mod.Fail {
         if (obj.get("entry")) |v| if (v == .string) break :blk v.string;
         return plan_mod.Fail.failed("proof entry is not a string");
     };
+    const proof_path = if (obj.get("path")) |v| (if (v == .string) v.string else "") else "";
+    if (!try entryNamesRecord(a, entry, record_bytes, record_sha, proof_path)) {
+        return plan_mod.Fail.failed("proof entry is not the canonical record");
+    }
     const root = blk: {
         if (obj.get("root")) |v| if (v == .string) break :blk v.string;
         return plan_mod.Fail.failed("proof root is not a string");
@@ -414,6 +449,9 @@ fn canonical(a: Allocator, req: *const Request, env_map: zc.env.Env, envp: zc.pr
         if (std.fs.path.dirname(ec_path)) |dir| {
             try ec_dirs.append(a, dir);
         }
+        if (try hasUnsafeBinding(a, bytes, "easyblock")) {
+            return .{ .err = plan_mod.Fail.refused(try std.fmt.allocPrint(a, "{s}: refusing nested or conditional `easyblock` assignment", .{ec_path})) };
+        }
         const class_name = if (try easyblockLiteral(a, bytes)) |c|
             c
         else switch (try recipeEasyblock(a, req, ec_path, env_map, envp)) {
@@ -496,7 +534,10 @@ fn canonical(a: Allocator, req: *const Request, env_map: zc.env.Env, envp: zc.pr
         break :blk v;
     } else null;
 
-    const receipt: ?[]const u8 = routeReceipt(req, env_map);
+    const receipt: ?[]const u8 = switch (try routeReceipt(a, req, env_map)) {
+        .ok => |v| v,
+        .err => |f| return .{ .err = f },
+    };
     const site_bytes = switch (try readBytesRefused(a, site_path)) {
         .ok => |b| b,
         .err => |f| return .{ .err = f },
@@ -648,15 +689,18 @@ fn recipeEasyblock(a: Allocator, req: *const Request, easyconfig: []const u8, en
     return .{ .ok = try a.dupe(u8, first) };
 }
 
-fn routeReceipt(req: *const Request, env_map: zc.env.Env) ?[]const u8 {
+fn routeReceipt(a: Allocator, req: *const Request, env_map: zc.env.Env) !union(enum) { ok: ?[]const u8, err: plan_mod.Fail } {
     for (req.site.targets) |*t| {
         if (!std.mem.eql(u8, t.name, req.target)) continue;
-        const r = &(t.route orelse return null);
-        const name = r.receipt_digest_env orelse return null;
-        const v = env_map.get(name) orelse return null;
-        return if (v.len > 0) v else null;
+        const r = &(t.route orelse return .{ .ok = null });
+        const name = r.receipt_digest_env orelse return .{ .ok = null };
+        const v = env_map.get(name) orelse "";
+        if (v.len == 0) {
+            return .{ .err = plan_mod.Fail.refused(try std.fmt.allocPrint(a, "[attest] receipt_digest_env {s} is unset or empty", .{name})) };
+        }
+        return .{ .ok = v };
     }
-    return null;
+    return .{ .ok = null };
 }
 
 // ---------- Python easyconfig parser (easyblock & patches) ----------
@@ -666,6 +710,103 @@ const QuotedAssignment = union(enum) {
     value: []const u8,
     not_a_string,
 };
+
+fn isBindChar(c: u8) bool {
+    return std.ascii.isAlphanumeric(c) or c == '_';
+}
+
+/// Byte offset of a real `key =` / `key +=` outside strings and comments.
+fn findAssignment(stmt: []const u8, key: []const u8) ?usize {
+    var i: usize = 0;
+    var quote: ?u8 = null;
+    var triple = false;
+    var escaped = false;
+    var comment = false;
+    while (i < stmt.len) {
+        const c = stmt[i];
+        if (comment) {
+            if (c == '\n') comment = false;
+            i += 1;
+            continue;
+        }
+        if (quote) |q| {
+            if (triple) {
+                if (c == '\\' and i + 1 < stmt.len) {
+                    i += 2;
+                    continue;
+                }
+                if (i + 2 < stmt.len and stmt[i] == q and stmt[i + 1] == q and stmt[i + 2] == q) {
+                    i += 3;
+                    quote = null;
+                    triple = false;
+                    continue;
+                }
+                i += 1;
+                continue;
+            }
+            if (escaped) {
+                escaped = false;
+                i += 1;
+                continue;
+            }
+            if (c == '\\') {
+                escaped = true;
+                i += 1;
+                continue;
+            }
+            if (c == q) quote = null;
+            i += 1;
+            continue;
+        }
+        if ((c == '\'' or c == '"') and i + 2 < stmt.len and stmt[i + 1] == c and stmt[i + 2] == c) {
+            quote = c;
+            triple = true;
+            escaped = false;
+            i += 3;
+            continue;
+        }
+        if (c == '\'' or c == '"') {
+            quote = c;
+            triple = false;
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        if (c == '#') {
+            comment = true;
+            i += 1;
+            continue;
+        }
+        if (i + key.len <= stmt.len and std.mem.eql(u8, stmt[i .. i + key.len], key)) {
+            const before_ok = i == 0 or !isBindChar(stmt[i - 1]);
+            const after = i + key.len;
+            const after_ok = after == stmt.len or !isBindChar(stmt[after]);
+            if (before_ok and after_ok) {
+                var j = after;
+                while (j < stmt.len and (stmt[j] == ' ' or stmt[j] == '\t')) : (j += 1) {}
+                if (j + 1 < stmt.len and stmt[j] == '+' and stmt[j + 1] == '=') return i;
+                if (j < stmt.len and stmt[j] == '=' and !(j + 1 < stmt.len and stmt[j + 1] == '=')) return i;
+            }
+        }
+        i += 1;
+    }
+    return null;
+}
+
+fn bindingIsUnsafe(stmt: []const u8, key: []const u8) bool {
+    const at = findAssignment(stmt, key) orelse return false;
+    var i: usize = 0;
+    while (i < stmt.len and (stmt[i] == ' ' or stmt[i] == '\t')) : (i += 1) {}
+    return i != 0 or at != i;
+}
+
+fn hasUnsafeBinding(a: Allocator, text: []const u8, key: []const u8) Allocator.Error!bool {
+    const stmts = try pythonStatements(a, text);
+    for (stmts) |stmt| {
+        if (bindingIsUnsafe(stmt, key)) return true;
+    }
+    return false;
+}
 
 pub fn patchLiterals(a: Allocator, text: []const u8) !union(enum) { ok: [][]const u8, err: []const u8 } {
     const name = try stringAssignment(a, text, "name");
@@ -679,6 +820,9 @@ pub fn patchLiterals(a: Allocator, text: []const u8) !union(enum) { ok: [][]cons
     var out: std.ArrayList([]const u8) = .empty;
     const stmts = try pythonStatements(a, text);
     for (stmts) |stmt| {
+        if (bindingIsUnsafe(stmt, "patches")) {
+            return .{ .err = "refusing nested or conditional `patches` assignment" };
+        }
         const trimmed = std.mem.trim(u8, stmt, " \t\r\n");
         if (!std.mem.startsWith(u8, trimmed, "patches")) continue;
         const rest = std.mem.trimStart(u8, trimmed["patches".len..], " \t\r\n");
@@ -843,10 +987,13 @@ fn pythonStatements(a: Allocator, text: []const u8) Allocator.Error![][]const u8
     var cur: std.ArrayList(u8) = .empty;
     var quote: ?u8 = null;
     var escaped = false;
+    var triple = false;
     var comment = false;
     var depth: u32 = 0;
 
-    for (text) |c| {
+    var i: usize = 0;
+    while (i < text.len) {
+        const c = text[i];
         if (comment) {
             if (c == '\n') {
                 comment = false;
@@ -856,9 +1003,28 @@ fn pythonStatements(a: Allocator, text: []const u8) Allocator.Error![][]const u8
                     try cur.append(a, ' ');
                 }
             }
+            i += 1;
             continue;
         }
         if (quote) |q| {
+            if (triple) {
+                if (c == '\\' and i + 1 < text.len) {
+                    try cur.append(a, c);
+                    try cur.append(a, text[i + 1]);
+                    i += 2;
+                    continue;
+                }
+                if (i + 2 < text.len and text[i] == q and text[i + 1] == q and text[i + 2] == q) {
+                    try cur.appendSlice(a, text[i .. i + 3]);
+                    i += 3;
+                    quote = null;
+                    triple = false;
+                    continue;
+                }
+                try cur.append(a, c);
+                i += 1;
+                continue;
+            }
             try cur.append(a, c);
             if (escaped) {
                 escaped = false;
@@ -867,11 +1033,22 @@ fn pythonStatements(a: Allocator, text: []const u8) Allocator.Error![][]const u8
             } else if (c == q) {
                 quote = null;
             }
+            i += 1;
+            continue;
+        }
+        if ((c == '\'' or c == '"') and i + 2 < text.len and text[i + 1] == c and text[i + 2] == c) {
+            quote = c;
+            triple = true;
+            escaped = false;
+            try cur.appendSlice(a, text[i .. i + 3]);
+            i += 3;
             continue;
         }
         switch (c) {
             '\'', '"' => {
                 quote = c;
+                triple = false;
+                escaped = false;
                 try cur.append(a, c);
             },
             '#' => comment = true,
@@ -891,6 +1068,7 @@ fn pythonStatements(a: Allocator, text: []const u8) Allocator.Error![][]const u8
             },
             else => try cur.append(a, c),
         }
+        i += 1;
     }
     try finishStmt(a, &stmts, &cur);
     return try stmts.toOwnedSlice(a);
@@ -1012,8 +1190,13 @@ fn walkDir(a: Allocator, dir: []const u8, suffix: []const u8, idx: *FileIndex) !
             return plan_mod.Fail.refused(try std.fmt.allocPrint(a, "cannot read {s}: {s}", .{ full, try eb.formatOsError(a, err) }));
         };
         if (lst.isLink()) {
-            const tst = zc.fsx.statAt(zc.fsx.cwd, full, true) catch continue;
-            if (tst.isDir() or !tst.isReg()) continue;
+            const tst = zc.fsx.statAt(zc.fsx.cwd, full, true) catch |err| {
+                return plan_mod.Fail.refused(try std.fmt.allocPrint(a, "cannot read {s}: {s}", .{ full, try eb.formatOsError(a, err) }));
+            };
+            if (tst.isDir()) {
+                return plan_mod.Fail.refused(try std.fmt.allocPrint(a, "[attest] refusing symlink directory {s}", .{full}));
+            }
+            if (!tst.isReg()) continue;
         } else if (lst.isDir()) {
             if (try walkDir(a, full, suffix, idx)) |f| return f;
             continue;
@@ -1051,7 +1234,9 @@ fn definesClass(text: []const u8, class_name: []const u8) bool {
         const rest = trimmed["class ".len..];
         var end: usize = 0;
         while (end < rest.len and (std.ascii.isAlphanumeric(rest[end]) or rest[end] == '_')) : (end += 1) {}
-        if (std.mem.eql(u8, rest[0..end], class_name)) return true;
+        if (!std.mem.eql(u8, rest[0..end], class_name)) continue;
+        const after = std.mem.trimStart(u8, rest[end..], " \t");
+        if (after.len > 0 and (after[0] == ':' or after[0] == '(')) return true;
     }
     return false;
 }

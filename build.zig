@@ -250,7 +250,7 @@ pub fn build(b: *std.Build) void {
     b.installFile("share/completions/eb-pipeline.bash", "share/completions/eb-pipeline.bash");
     b.installFile("share/completions/_eb-pipeline", "share/completions/_eb-pipeline");
     b.installFile("share/completions/eb-pipeline.fish", "share/completions/eb-pipeline.fish");
-    b.installFile("share/man/eb-pipeline.1", "share/man/eb-pipeline.1");
+    b.installFile("share/man/eb-pipeline.1", "share/man/man1/eb-pipeline.1");
 
     const doc_exe = b.addExecutable(.{
         .name = "eb-pipeline",

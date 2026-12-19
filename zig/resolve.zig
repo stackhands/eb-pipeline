@@ -279,6 +279,13 @@ pub const Scope = struct {
         return moduleWrapper(arena, self.self_bin);
     }
 
+    /// CPU binds the build route when that phase is listed (what `explain` prints).
+    /// A cpu-only route keeps phase `cpu` so the prefix still applies.
+    fn routePhase(self: *const Scope, phase: []const u8) []const u8 {
+        if (std.mem.eql(u8, phase, "cpu") and self.activeRoute("build") != null) return "build";
+        return phase;
+    }
+
     fn activeRoute(self: *const Scope, phase: []const u8) ?*const schema.Route {
         const r = &(self.target.route orelse return null);
         if (!std.mem.eql(u8, r.kind, "command")) return null;
@@ -325,7 +332,7 @@ pub const Scope = struct {
     }
 
     pub fn launchWith(self: *const Scope, arena: Allocator, role: Role, phase: []const u8, args: ?[]const u8) Allocator.Error!LaunchResult {
-        return self.launchRouted(arena, role, phase, args, if (role == .cpu) phase else null);
+        return self.launchRouted(arena, role, phase, args, if (role == .cpu) self.routePhase(role.name()) else null);
     }
 
     pub fn launchRouted(self: *const Scope, arena: Allocator, role: Role, phase: []const u8, args: ?[]const u8, route_phase: ?[]const u8) Allocator.Error!LaunchResult {
@@ -366,13 +373,14 @@ pub const Scope = struct {
 
     pub fn routeEnv(self: *const Scope, arena: Allocator, phase: []const u8, digest: ?[]const u8) Allocator.Error!EnvMap {
         var e: EnvMap = .{};
-        const r = self.activeRoute(phase) orelse return e;
+        const rp = self.routePhase(phase);
+        const r = self.activeRoute(rp) orelse return e;
         for (r.env.entries) |ev| {
-            try e.put(arena, ev.key, try self.renderRoute(arena, r, ev.value, phase));
+            try e.put(arena, ev.key, try self.renderRoute(arena, r, ev.value, rp));
         }
         if (r.runtime_root) |root| try e.put(arena, "EB_PIPELINE_ROUTE_RUNTIME_ROOT", root);
-        if (r.shares_ro.len > 0) try e.put(arena, "EB_PIPELINE_ROUTE_SHARES_RO", try self.renderShares(arena, r.shares_ro, phase));
-        if (r.shares_rw.len > 0) try e.put(arena, "EB_PIPELINE_ROUTE_SHARES_RW", try self.renderShares(arena, r.shares_rw, phase));
+        if (r.shares_ro.len > 0) try e.put(arena, "EB_PIPELINE_ROUTE_SHARES_RO", try self.renderShares(arena, r.shares_ro, rp));
+        if (r.shares_rw.len > 0) try e.put(arena, "EB_PIPELINE_ROUTE_SHARES_RW", try self.renderShares(arena, r.shares_rw, rp));
         if (r.receipt_digest_env) |n| {
             const v = digest orelse try std.fmt.allocPrint(arena, "${{{s}}}", .{n});
             try e.put(arena, "EB_PIPELINE_ROUTE_RECEIPT_DIGEST", v);
@@ -381,7 +389,8 @@ pub const Scope = struct {
     }
 
     pub fn routeDirs(self: *const Scope, arena: Allocator, phase: []const u8) Allocator.Error![][]u8 {
-        const r = self.activeRoute(phase) orelse return &.{};
+        const rp = self.routePhase(phase);
+        const r = self.activeRoute(rp) orelse return &.{};
         var uses = false;
         for (r.args) |a| if (std.mem.indexOf(u8, a, "{phase_dir}") != null) {
             uses = true;
@@ -396,7 +405,7 @@ pub const Scope = struct {
             uses = true;
         };
         if (!uses) return &.{};
-        const dir = try std.fmt.allocPrint(arena, "{s}/{s}", .{ try self.logDir(arena), phase });
+        const dir = try std.fmt.allocPrint(arena, "{s}/{s}", .{ try self.logDir(arena), rp });
         const out = try arena.alloc([]u8, 1);
         out[0] = dir;
         return out;
@@ -709,7 +718,7 @@ pub fn explainJson(
         const ordered_roles = [_]Role{ .build, .cache, .cpu, .plan, .short };
         for (ordered_roles, 0..) |role, ri| {
             if (ri > 0) try out.appendSlice(arena, ",\n");
-            const lr = try scope.launchRouted(arena, role, role.name(), null, if (role == .cpu) "build" else null);
+            const lr = try scope.launchRouted(arena, role, role.name(), null, if (role == .cpu) scope.routePhase(role.name()) else null);
             const launch_argv = switch (lr) {
                 .ok => |a| a,
                 .err => |m| return .{ .err = m },

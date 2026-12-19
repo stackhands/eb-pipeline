@@ -266,10 +266,34 @@ fn isPrefix(name: []const u8) bool {
         std.mem.eql(u8, name, "prelude");
 }
 
+fn outputPathOk(p: []const u8) bool {
+    if (p.len < 2 or p[0] != '/' or std.mem.indexOfScalar(u8, p, 0) != null) return false;
+    const banned = [_][]const u8{
+        "/bin/",  "/sbin/", "/usr/", "/lib/", "/lib64/",
+        "/etc/",  "/proc/", "/dev/", "/sys/", "/run/",
+        "/boot/",
+    };
+    for (banned) |b| if (std.mem.startsWith(u8, p, b)) return false;
+    var it = std.mem.tokenizeScalar(u8, p, '/');
+    var parts: usize = 0;
+    var saw_modules = false;
+    var module_tree = false;
+    while (it.next()) |c| {
+        if (c.len == 0 or std.mem.eql(u8, c, ".") or std.mem.eql(u8, c, "..")) return false;
+        if (std.mem.eql(u8, c, "modules")) saw_modules = true else if (saw_modules and std.mem.eql(u8, c, "all")) module_tree = true;
+        parts += 1;
+    }
+    // A resume output is a module file the pipeline recorded under
+    // `<modules_root>/all`. Scratch prefixes such as /tmp hold those trees
+    // in tests and on nodes; a path that is not that tree is not an output.
+    return parts >= 4 and module_tree;
+}
+
 fn outputsExist(paths: []const []const u8) bool {
     if (paths.len == 0) return false;
     for (paths) |p| {
-        const st = zc.fsx.statAt(zc.fsx.cwd, p, true) catch return false;
+        if (!outputPathOk(p)) return false;
+        const st = zc.fsx.statAt(zc.fsx.cwd, p, false) catch return false;
         if (!st.isReg()) return false;
     }
     return true;

@@ -12,6 +12,7 @@ const Sha256 = std.crypto.hash.sha2.Sha256;
 const Allocator = std.mem.Allocator;
 
 const max_member_path: usize = 4096;
+const max_symlink_hops: usize = 40;
 const max_meta_bytes: u64 = 1024 * 1024;
 const max_manifest_bytes: usize = 1024 * 1024;
 
@@ -78,9 +79,15 @@ const Overrides = struct {
     }
 };
 
+const Member = struct {
+    kind: Kind,
+    /// Owned symlink target text. Hardlinks are stored as the ultimate kind.
+    link: ?[]u8 = null,
+};
+
 const Tree = struct {
     dirs: std.StringHashMapUnmanaged(void) = .empty,
-    seen: std.StringHashMapUnmanaged(void) = .empty,
+    seen: std.StringHashMapUnmanaged(Member) = .empty,
     members: u64 = 0,
 
     fn deinit(self: *Tree, gpa: Allocator) void {
@@ -88,7 +95,10 @@ const Tree = struct {
         while (it_d.next()) |k| gpa.free(k.*);
         self.dirs.deinit(gpa);
         var it_s = self.seen.keyIterator();
-        while (it_s.next()) |k| gpa.free(k.*);
+        while (it_s.next()) |k| {
+            if (self.seen.get(k.*)) |member| if (member.link) |l| gpa.free(l);
+            gpa.free(k.*);
+        }
         self.seen.deinit(gpa);
     }
 };
@@ -120,16 +130,9 @@ pub fn check(gpa: Allocator, manifest_path: []const u8) !CheckResult {
     const directory = try resolveDirectory(gpa, manifest_path, manifest.directory);
     defer gpa.free(directory);
 
-    const archive_path = switch (try oneArchive(gpa, directory, manifest.name)) {
-        .ok => |p| p,
+    const fd = switch (try oneArchive(gpa, directory, manifest.name)) {
+        .ok => |opened_fd| opened_fd,
         .err => |msg| return .{ .err = msg },
-    };
-    defer gpa.free(archive_path);
-
-    const fd = eb.openRegularFile(archive_path) catch |err| {
-        const os_err = try eb.formatOsError(gpa, err);
-        defer gpa.free(os_err);
-        return failFmt(gpa, "cannot read archive {s}: {s}", .{ archive_path, os_err });
     };
     defer sys.close(fd);
 
@@ -141,7 +144,7 @@ pub fn check(gpa: Allocator, manifest_path: []const u8) !CheckResult {
         return failMsg(gpa, "archive sha256 does not match the manifest");
     }
 
-    if (seekStart(fd)) |os_err| {
+    if (try seekStart(gpa, fd)) |os_err| {
         defer gpa.free(os_err);
         return failFmt(gpa, "cannot read archive: {s}", .{os_err});
     }
@@ -149,9 +152,9 @@ pub fn check(gpa: Allocator, manifest_path: []const u8) !CheckResult {
     return parseArchive(gpa, fd, manifest.compression, manifest.uid_type, manifest.gid_type);
 }
 
-fn seekStart(fd: sys.fd_t) ?[]u8 {
+fn seekStart(gpa: Allocator, fd: sys.fd_t) !?[]u8 {
     _ = sys.call(linux.lseek, .{ fd, 0, linux.SEEK.SET }) catch |err| {
-        return eb.formatOsError(std.heap.page_allocator, err) catch null;
+        return try eb.formatOsError(gpa, err);
     };
     return null;
 }
@@ -308,7 +311,7 @@ fn resolveDirectory(gpa: Allocator, manifest_path: []const u8, directory: []cons
 }
 
 const OneArchiveResult = union(enum) {
-    ok: []u8,
+    ok: sys.fd_t,
     err: []u8,
 };
 
@@ -387,7 +390,38 @@ fn oneArchive(gpa: Allocator, directory: []const u8, name: []const u8) !OneArchi
         return .{ .err = (try failMsg(gpa, "archive is empty")).err };
     }
 
-    return .{ .ok = try std.fs.path.join(gpa, &.{ directory, found }) };
+    // Pin the inode that was just statted. Re-opening `directory/found`
+    // follows a swapped symlink and blocks on a swapped FIFO.
+    const archive_path = try std.fs.path.join(gpa, &.{ directory, found });
+    defer gpa.free(archive_path);
+
+    const fd = sys.openat(dir_fd, found, .{
+        .ACCMODE = .RDONLY,
+        .NOFOLLOW = true,
+        .NONBLOCK = true,
+        .CLOEXEC = true,
+    }, 0) catch |err| {
+        const os_err = try eb.formatOsError(gpa, err);
+        defer gpa.free(os_err);
+        return .{ .err = (try failFmt(gpa, "cannot read archive {s}: {s}", .{ archive_path, os_err })).err };
+    };
+    var release_fd = false;
+    defer if (!release_fd) sys.close(fd);
+
+    const st = fsx.fstat(fd) catch |err| {
+        const os_err = try eb.formatOsError(gpa, err);
+        defer gpa.free(os_err);
+        return .{ .err = (try failFmt(gpa, "cannot read archive {s}: {s}", .{ archive_path, os_err })).err };
+    };
+    if (!st.isReg() or st.ino != ent_st.ino or st.dev != ent_st.dev) {
+        return .{ .err = (try failMsg(gpa, "unrecognized archive entry")).err };
+    }
+    if (st.size == 0) {
+        return .{ .err = (try failMsg(gpa, "archive is empty")).err };
+    }
+
+    release_fd = true;
+    return .{ .ok = fd };
 }
 
 const ShaResult = union(enum) {
@@ -396,7 +430,7 @@ const ShaResult = union(enum) {
 };
 
 fn sha256Fd(gpa: Allocator, fd: sys.fd_t) !ShaResult {
-    if (seekStart(fd)) |os_err| {
+    if (try seekStart(gpa, fd)) |os_err| {
         defer gpa.free(os_err);
         return .{ .err = (try failFmt(gpa, "cannot read archive: {s}", .{os_err})).err };
     }
@@ -590,7 +624,7 @@ fn parseArchive(
         if (n == 0) break;
         magic_n += n;
     }
-    if (seekStart(fd)) |os_err| {
+    if (try seekStart(gpa, fd)) |os_err| {
         defer gpa.free(os_err);
         return failFmt(gpa, "cannot read archive: {s}", .{os_err});
     }
@@ -669,6 +703,7 @@ fn parseTar(
     if (tree.members == 0) {
         return failMsg(gpa, "archive has no members");
     }
+    if (try findSymlinkEscape(gpa, &tree)) |msg| return .{ .err = msg };
     return .ok;
 }
 
@@ -756,6 +791,13 @@ fn acceptMember(
     };
     defer gpa.free(path);
 
+    var stored_kind: Kind = kind;
+    var stored_link: ?[]u8 = null;
+    var link_owned = true;
+    defer if (link_owned) {
+        if (stored_link) |l| gpa.free(l);
+    };
+
     if (kind == .hardlink or kind == .symlink) {
         const raw_link = if (pending.link) |l|
             try gpa.dupe(u8, l)
@@ -766,21 +808,29 @@ fn acceptMember(
             };
         defer gpa.free(raw_link);
 
-        const valid = switch (kind) {
-            .hardlink => blk: {
-                if (normalize(gpa, raw_link, false)) |norm| {
-                    gpa.free(norm);
-                    break :blk true;
-                } else |err| switch (err) {
-                    error.OutOfMemory => return error.OutOfMemory,
-                    error.NotNormalized => break :blk false,
-                }
-            },
-            .symlink => symlinkTargetStaysWithin(path, raw_link),
-            else => unreachable,
-        };
-        if (!valid) {
-            return failFmt(gpa, "path `{s}` target is not normalized", .{path});
+        if (kind == .symlink) {
+            if (!symlinkTargetStaysWithin(path, raw_link)) {
+                return failFmt(gpa, "path `{s}` target is not normalized", .{path});
+            }
+            stored_link = try gpa.dupe(u8, raw_link);
+        } else {
+            const norm = normalize(gpa, raw_link, false) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.NotNormalized => return failFmt(gpa, "path `{s}` target is not normalized", .{path}),
+            };
+            defer gpa.free(norm);
+            const prior = tree.seen.get(norm) orelse {
+                return failFmt(gpa, "path `{s}` hardlink target is not an earlier member", .{path});
+            };
+            switch (prior.kind) {
+                .symlink => {
+                    const prior_link = prior.link orelse return failMsg(gpa, "unrecognized archive");
+                    stored_kind = .symlink;
+                    stored_link = try gpa.dupe(u8, prior_link);
+                },
+                .file, .directory => stored_kind = prior.kind,
+                .hardlink => return failFmt(gpa, "path `{s}` hardlink target is not an earlier member", .{path}),
+            }
         }
     }
 
@@ -792,8 +842,11 @@ fn acceptMember(
         return failFmt(gpa, "duplicate path `{s}`", .{path});
     }
     const seen_key = try gpa.dupe(u8, path);
-    errdefer gpa.free(seen_key);
-    try tree.seen.put(gpa, seen_key, {});
+    tree.seen.put(gpa, seen_key, .{ .kind = stored_kind, .link = stored_link }) catch |e| {
+        gpa.free(seen_key);
+        return e;
+    };
+    link_owned = false;
 
     const uid = pending.uid orelse global.uid orelse
         (headerNumber(block[108..116]) orelse return failMsg(gpa, "unrecognized archive"));
@@ -810,8 +863,10 @@ fn acceptMember(
     if (kind == .directory) {
         if (!tree.dirs.contains(path)) {
             const dir_key = try gpa.dupe(u8, path);
-            errdefer gpa.free(dir_key);
-            try tree.dirs.put(gpa, dir_key, {});
+            tree.dirs.put(gpa, dir_key, {}) catch |e| {
+                gpa.free(dir_key);
+                return e;
+            };
         }
     }
     tree.members += 1;
@@ -895,6 +950,96 @@ fn symlinkTargetStaysWithin(member_path: []const u8, target: []const u8) bool {
     return true;
 }
 
+fn shiftRest(gpa: Allocator, rest: *[]u8, after_off: usize) !void {
+    const next = try gpa.dupe(u8, rest.*[after_off..]);
+    gpa.free(rest.*);
+    rest.* = next;
+}
+
+/// Follow `target` from the directory containing `member_path`. Intermediate
+/// symlinks, including hardlinks that inherited a symlink inode, are expanded.
+/// `../sibling` that never enters a symlink stays within the root.
+fn symlinkResolvesWithin(gpa: Allocator, tree: *const Tree, member_path: []const u8, target: []const u8) !bool {
+    var cwd: [max_member_path]u8 = undefined;
+    var cwd_len: usize = 0;
+    if (std.mem.lastIndexOfScalar(u8, member_path, '/')) |slash| {
+        if (slash > cwd.len) return false;
+        @memcpy(cwd[0..slash], member_path[0..slash]);
+        cwd_len = slash;
+    }
+
+    var rest = try gpa.dupe(u8, target);
+    defer gpa.free(rest);
+    var hops: usize = 0;
+
+    while (rest.len > 0) {
+        const cut = std.mem.indexOfScalar(u8, rest, '/') orelse rest.len;
+        const part = rest[0..cut];
+        const after_off = if (cut == rest.len) rest.len else cut + 1;
+
+        if (part.len == 0 or std.mem.eql(u8, part, ".")) {
+            try shiftRest(gpa, &rest, after_off);
+            continue;
+        }
+        if (std.mem.eql(u8, part, "..")) {
+            if (cwd_len == 0) return false;
+            if (std.mem.lastIndexOfScalar(u8, cwd[0..cwd_len], '/')) |slash| {
+                cwd_len = slash;
+            } else cwd_len = 0;
+            try shiftRest(gpa, &rest, after_off);
+            continue;
+        }
+
+        const part_len = part.len;
+        const with_slash = cwd_len != 0;
+        if (cwd_len + part_len + @intFromBool(with_slash) > cwd.len) return false;
+        if (with_slash) {
+            cwd[cwd_len] = '/';
+            cwd_len += 1;
+        }
+        @memcpy(cwd[cwd_len..][0..part_len], part);
+        cwd_len += part_len;
+
+        if (tree.seen.get(cwd[0..cwd_len])) |info| {
+            if (info.kind == .symlink) {
+                hops += 1;
+                if (hops > max_symlink_hops) return false;
+                const link = info.link orelse return false;
+                if (link.len == 0 or link[0] == '/' or std.mem.indexOfAny(u8, link, "\x00\\") != null) {
+                    return false;
+                }
+                cwd_len -= part_len;
+                if (with_slash) cwd_len -= 1;
+                const after = rest[after_off..];
+                const joined = if (after.len == 0)
+                    try gpa.dupe(u8, link)
+                else
+                    try std.fmt.allocPrint(gpa, "{s}/{s}", .{ link, after });
+                gpa.free(rest);
+                rest = joined;
+                continue;
+            }
+        }
+        try shiftRest(gpa, &rest, after_off);
+    }
+    return true;
+}
+
+fn findSymlinkEscape(gpa: Allocator, tree: *Tree) !?[]u8 {
+    var it = tree.seen.keyIterator();
+    while (it.next()) |k| {
+        const member = tree.seen.get(k.*) orelse continue;
+        if (member.kind != .symlink) continue;
+        const link = member.link orelse {
+            return (try failFmt(gpa, "path `{s}` target is not normalized", .{k.*})).err;
+        };
+        if (!try symlinkResolvesWithin(gpa, tree, k.*, link)) {
+            return (try failFmt(gpa, "path `{s}` target escapes the archive root", .{k.*})).err;
+        }
+    }
+    return null;
+}
+
 fn displayPath(raw: []const u8) []const u8 {
     // First 256 Unicode scalar values.
     var chars: usize = 0;
@@ -945,6 +1090,9 @@ fn applyPax(gpa: Allocator, payload: []const u8, target: *Overrides, global: boo
             target.uid = parseDecimalU128(val) orelse return false;
         } else if (std.mem.eql(u8, key, "gid")) {
             target.gid = parseDecimalU128(val) orelse return false;
+        } else if (std.mem.startsWith(u8, key, "GNU.sparse")) {
+            // Sparse 1.0 is typeflag '0'; GNU.sparse.name is the extract path.
+            return false;
         }
         index = end;
     }

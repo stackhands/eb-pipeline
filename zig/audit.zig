@@ -86,6 +86,10 @@ pub fn run(
     };
     const easyconfigs = try easyconfigTrees(a, args.site, &probed.env, &universe);
     var strict_backports: usize = 0;
+    var rebuild_src: ?[]u8 = null;
+    var rebuild_dst: ?[]u8 = null;
+    defer if (rebuild_src) |p| a.free(p);
+    defer if (rebuild_dst) |p| a.free(p);
 
     if (args.findings) |findings| {
         const out = try std.fs.path.join(a, &.{ work, "rebuild-set" });
@@ -111,9 +115,8 @@ pub fn run(
             .err => |msg| return .{ .err = Fail.failed(msg) },
         }
         strict_backports += parseMetric(summary, "backport") orelse 0;
-        const src_rebuilds = try std.fs.path.join(a, &.{ out, "rebuilds" });
-        const dst_rebuilds = try std.fs.path.join(a, &.{ args.out_dir, "rebuilds" });
-        if (try copyRebuilds(a, src_rebuilds, dst_rebuilds)) |f| return .{ .err = f };
+        rebuild_src = try std.fs.path.join(a, &.{ out, "rebuilds" });
+        rebuild_dst = try std.fs.path.join(a, &.{ args.out_dir, "rebuilds" });
     }
 
     if (args.cves.len > 0) {
@@ -191,6 +194,12 @@ pub fn run(
             "strict mode: eb-stack reported {d} backport item(s); see {s}",
             .{ strict_backports, work },
         )) };
+    }
+
+    if (rebuild_src) |src| {
+        if (rebuild_dst) |dst| {
+            if (try copyRebuilds(a, src, dst)) |f| return .{ .err = f };
+        }
     }
 
     eb.logPrint("INFO [{s}] {s}: wrote audit artifacts under {s}", .{ PHASE, args.target.name, args.out_dir });
@@ -341,31 +350,178 @@ fn parseMetric(text: []const u8, key: []const u8) ?usize {
     return null;
 }
 
-fn copyRebuilds(a: Allocator, src: []const u8, dst: []const u8) !?Fail {
-    const st = zc.fsx.statAt(zc.fsx.cwd, src, true) catch return null;
-    if (!st.isDir()) return null;
+fn ymlLeaf(name: []const u8) bool {
+    if (name.len == 0 or std.mem.indexOfScalar(u8, name, '/') != null) return false;
+    if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) return false;
+    return std.mem.endsWith(u8, name, ".yml");
+}
 
-    native_exec.mkdirAllNative(a, dst) catch |err| {
+fn containsName(items: []const []const u8, name: []const u8) bool {
+    for (items) |it| if (std.mem.eql(u8, it, name)) return true;
+    return false;
+}
+
+fn readNoFollowAt(a: Allocator, dir: zc.sys.fd_t, name: []const u8, max: usize) ![]u8 {
+    const fd = try zc.sys.openat(dir, name, .{
+        .ACCMODE = .RDONLY,
+        .NOFOLLOW = true,
+        .NONBLOCK = true,
+    }, 0);
+    defer zc.sys.close(fd);
+    const st = try zc.fsx.fstat(fd);
+    if (!st.isReg()) return error.NotARegularFile;
+    if (st.size > @as(u64, @intCast(max))) return error.FileTooBig;
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(a);
+    var buf: [8192]u8 = undefined;
+    while (true) {
+        const n = try zc.sys.read(fd, &buf);
+        if (n == 0) break;
+        if (out.items.len + n > max) return error.FileTooBig;
+        try out.appendSlice(a, buf[0..n]);
+    }
+    if (st.size != 0 and @as(u64, @intCast(out.items.len)) != st.size) return error.Unexpected;
+    return try out.toOwnedSlice(a);
+}
+
+fn writeNoFollowAt(a: Allocator, dir: zc.sys.fd_t, name: []const u8, bytes: []const u8) !void {
+    const tmp = try std.fmt.allocPrint(a, ".{s}.tmp", .{name});
+    defer a.free(tmp);
+    zc.sys.unlinkat(dir, tmp, 0) catch {};
+    var created = false;
+    defer if (created) zc.sys.unlinkat(dir, tmp, 0) catch {};
+    const fd = try zc.sys.openat(dir, tmp, .{
+        .ACCMODE = .WRONLY,
+        .CREAT = true,
+        .EXCL = true,
+        .NOFOLLOW = true,
+    }, 0o644);
+    created = true;
+    var live = true;
+    errdefer if (live) zc.sys.close(fd);
+    try zc.sys.writeAll(fd, bytes);
+    try zc.sys.fsync(fd);
+    live = false;
+    zc.sys.close(fd);
+    try zc.sys.renameat(dir, tmp, dir, name);
+    created = false;
+    zc.sys.fsync(dir) catch {};
+}
+
+fn assertDirFd(a: Allocator, path: []const u8, fd: zc.sys.fd_t) !?Fail {
+    const st = zc.fsx.fstat(fd) catch |err| {
         const detail = if (zc.sys.asError(err)) |se| try eb.formatOsError(a, se) else @errorName(err);
-        return Fail.failed(try std.fmt.allocPrint(a, "cannot create {s}: {s}", .{ dst, detail }));
+        return Fail.failed(try std.fmt.allocPrint(a, "cannot stat {s}: {s}", .{ path, detail }));
     };
-    const names = eb.listDirNames(a, src) catch |err| {
-        const detail = if (zc.sys.asError(err)) |se| try eb.formatOsError(a, se) else @errorName(err);
-        return Fail.failed(try std.fmt.allocPrint(a, "cannot read {s}: {s}", .{ src, detail }));
-    };
-    for (names) |name| {
-        if (!std.mem.endsWith(u8, name, ".yml")) continue;
-        const from = try std.fs.path.join(a, &.{ src, name });
-        const to = try std.fs.path.join(a, &.{ dst, name });
-        const bytes = eb.readRegularFile(a, from, 64 * 1024 * 1024) catch |err| {
-            const detail = if (zc.sys.asError(err)) |se| try eb.formatOsError(a, se) else @errorName(err);
-            return Fail.failed(try std.fmt.allocPrint(a, "cannot read {s}: {s}", .{ from, detail }));
-        };
-        if (try eb.writeAtomic(a, to, bytes)) |err_msg| {
-            return Fail.failed(try std.fmt.allocPrint(a, "cannot copy {s} to {s}: {s}", .{ from, to, err_msg }));
-        }
+    if (!st.isDir()) {
+        return Fail.failed(try std.fmt.allocPrint(a, "rebuild directory {s} is not a directory", .{path}));
     }
     return null;
+}
+
+fn removeStaleYml(a: Allocator, dst: []const u8, dst_fd: zc.sys.fd_t, keep: []const []const u8) !?Fail {
+    const dst_names = eb.listDirNames(a, dst) catch |err| {
+        const detail = if (zc.sys.asError(err)) |se| try eb.formatOsError(a, se) else @errorName(err);
+        return Fail.failed(try std.fmt.allocPrint(a, "cannot read {s}: {s}", .{ dst, detail }));
+    };
+    for (dst_names) |name| {
+        if (!ymlLeaf(name) or containsName(keep, name)) continue;
+        zc.sys.unlinkat(dst_fd, name, 0) catch |err| {
+            const detail = if (zc.sys.asError(err)) |se| try eb.formatOsError(a, se) else @errorName(err);
+            return Fail.failed(try std.fmt.allocPrint(a, "cannot remove {s}/{s}: {s}", .{ dst, name, detail }));
+        };
+    }
+    return null;
+}
+
+fn openDirNoFollow(path: []const u8) !zc.sys.fd_t {
+    return zc.sys.openat(zc.fsx.cwd, path, .{
+        .ACCMODE = .RDONLY,
+        .DIRECTORY = true,
+        .NOFOLLOW = true,
+    }, 0);
+}
+
+// Missing `src` is an empty rebuild set: drop stale dst `*.yml` and succeed.
+fn copyRebuilds(a: Allocator, src: []const u8, dst: []const u8) !?Fail {
+    var src_present = false;
+    if (zc.fsx.statAt(zc.fsx.cwd, src, false)) |st| {
+        if (st.isLink()) {
+            return Fail.failed(try std.fmt.allocPrint(a, "refusing to follow symlink rebuild directory {s}", .{src}));
+        }
+        if (!st.isDir()) {
+            return Fail.failed(try std.fmt.allocPrint(a, "rebuild directory {s} is not a directory", .{src}));
+        }
+        src_present = true;
+    } else |err| switch (err) {
+        error.NotFound => {},
+        else => {
+            const detail = if (zc.sys.asError(err)) |se| try eb.formatOsError(a, se) else @errorName(err);
+            return Fail.failed(try std.fmt.allocPrint(a, "cannot stat {s}: {s}", .{ src, detail }));
+        },
+    }
+
+    var dst_present = false;
+    if (zc.fsx.statAt(zc.fsx.cwd, dst, false)) |st| {
+        if (st.isLink()) {
+            return Fail.failed(try std.fmt.allocPrint(a, "refusing to follow symlink rebuild directory {s}", .{dst}));
+        }
+        if (!st.isDir()) {
+            return Fail.failed(try std.fmt.allocPrint(a, "rebuild directory {s} is not a directory", .{dst}));
+        }
+        dst_present = true;
+    } else |err| switch (err) {
+        error.NotFound => {},
+        else => {
+            const detail = if (zc.sys.asError(err)) |se| try eb.formatOsError(a, se) else @errorName(err);
+            return Fail.failed(try std.fmt.allocPrint(a, "cannot stat {s}: {s}", .{ dst, detail }));
+        },
+    }
+
+    if (!src_present and !dst_present) return null;
+    if (!dst_present) {
+        native_exec.mkdirAllNative(a, dst) catch |err| {
+            const detail = if (zc.sys.asError(err)) |se| try eb.formatOsError(a, se) else @errorName(err);
+            return Fail.failed(try std.fmt.allocPrint(a, "cannot create {s}: {s}", .{ dst, detail }));
+        };
+    }
+
+    const dst_fd = openDirNoFollow(dst) catch |err| {
+        const detail = if (zc.sys.asError(err)) |se| try eb.formatOsError(a, se) else @errorName(err);
+        return Fail.failed(try std.fmt.allocPrint(a, "cannot open {s}: {s}", .{ dst, detail }));
+    };
+    defer zc.sys.close(dst_fd);
+    if (try assertDirFd(a, dst, dst_fd)) |f| return f;
+
+    if (src_present) {
+        const src_fd = openDirNoFollow(src) catch |err| {
+            const detail = if (zc.sys.asError(err)) |se| try eb.formatOsError(a, se) else @errorName(err);
+            return Fail.failed(try std.fmt.allocPrint(a, "cannot open {s}: {s}", .{ src, detail }));
+        };
+        defer zc.sys.close(src_fd);
+        if (try assertDirFd(a, src, src_fd)) |f| return f;
+        const names = eb.listDirNames(a, src) catch |err| {
+            const detail = if (zc.sys.asError(err)) |se| try eb.formatOsError(a, se) else @errorName(err);
+            return Fail.failed(try std.fmt.allocPrint(a, "cannot read {s}: {s}", .{ src, detail }));
+        };
+        var keep: std.ArrayList([]const u8) = .empty;
+        defer keep.deinit(a);
+        for (names) |name| if (ymlLeaf(name)) try keep.append(a, name);
+        if (try removeStaleYml(a, dst, dst_fd, keep.items)) |f| return f;
+        for (keep.items) |name| {
+            const bytes = readNoFollowAt(a, src_fd, name, 64 * 1024 * 1024) catch |err| {
+                const detail = if (zc.sys.asError(err)) |se| try eb.formatOsError(a, se) else @errorName(err);
+                return Fail.failed(try std.fmt.allocPrint(a, "cannot read {s}/{s}: {s}", .{ src, name, detail }));
+            };
+            defer a.free(bytes);
+            writeNoFollowAt(a, dst_fd, name, bytes) catch |err| {
+                const detail = if (zc.sys.asError(err)) |se| try eb.formatOsError(a, se) else @errorName(err);
+                return Fail.failed(try std.fmt.allocPrint(a, "cannot copy {s}/{s} to {s}/{s}: {s}", .{ src, name, dst, name, detail }));
+            };
+        }
+        return null;
+    }
+    return removeStaleYml(a, dst, dst_fd, &.{});
 }
 
 test "parseMetric finds last backport= metric" {

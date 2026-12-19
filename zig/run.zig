@@ -234,10 +234,24 @@ fn writeStartError(fd: zc.sys.fd_t, a: Allocator, prog: []const u8, why: []const
     zc.sys.writeAll(fd, msg) catch {};
 }
 
-fn setNonblock(fd: zc.sys.fd_t) void {
+fn setNonblock(fd: zc.sys.fd_t) bool {
     const fl = linux.fcntl(fd, linux.F.GETFL, 0);
-    if (linux.errno(fl) == .SUCCESS) {
-        _ = linux.fcntl(fd, linux.F.SETFL, fl | (1 << @bitOffsetOf(linux.O, "NONBLOCK")));
+    if (linux.errno(fl) != .SUCCESS) return false;
+    const rc = linux.fcntl(fd, linux.F.SETFL, fl | (1 << @bitOffsetOf(linux.O, "NONBLOCK")));
+    return linux.errno(rc) == .SUCCESS;
+}
+
+fn signalExit(sig: i32) i32 {
+    if (sig == @as(i32, @backingInt(linux.SIG.INT))) return eb.Exit.sigint;
+    return eb.Exit.sigterm;
+}
+
+fn reapChild(pid: linux.pid_t) void {
+    _ = linux.kill(-pid, linux.SIG.KILL);
+    var st_reap: i32 = 0;
+    while (true) {
+        const wrc = linux.wait4(pid, &st_reap, 0, null);
+        if (linux.errno(wrc) != .INTR) break;
     }
 }
 
@@ -281,6 +295,7 @@ fn spawnAndWait(
         writeStartError(stderr_fd, a, "", "empty command");
         return .{ .code = 127, .stdout = &.{} };
     }
+    if (interrupted()) |sig| return .{ .code = signalExit(sig), .stdout = &.{} };
     const eff_argv = try substSelfArgv(a, argv);
     const resolved = (zc.proc.resolveExecutable(a, eff_argv[0], env_b.get("PATH")) catch |e| {
         const why = if (zc.sys.asError(e)) |se| try eb.formatOsError(a, se) else @errorName(e);
@@ -336,7 +351,15 @@ fn spawnAndWait(
     };
 
     if (fork_rc == 0) {
-        // Child: place in its own session / process group BEFORE execve.
+        _ = linux.prctl(@backingInt(linux.PR.SET_PDEATHSIG), @intCast(@backingInt(linux.SIG.KILL)), 0, 0, 0);
+        if (linux.getppid() == 1) linux.exit_group(127);
+        const dfl: linux.Sigaction = .{
+            .handler = .{ .handler = linux.SIG.DFL },
+            .mask = linux.sigemptyset(),
+            .flags = 0,
+        };
+        _ = linux.sigaction(linux.SIG.INT, &dfl, null);
+        _ = linux.sigaction(linux.SIG.TERM, &dfl, null);
         _ = linux.setsid();
         zc.sys.close(exec_p[0]);
         if (capture_stdout) zc.sys.close(out_p[0]);
@@ -365,7 +388,26 @@ fn spawnAndWait(
     // Wait for CLOEXEC pipe: 4 bytes means execve failed, 0 means setsid + execve succeeded.
     var exec_errno: u32 = 0;
     var got: usize = 0;
+    var sent: i32 = 0;
+    var grace: u32 = 0;
     while (got < 4) {
+        if (interrupted()) |sig| {
+            if (sig != sent) {
+                forwardGroupSignal(pid, sig);
+                sent = sig;
+                grace = 0;
+            } else grace += 1;
+            if (grace >= 100) {
+                reapChild(pid);
+                zc.sys.close(exec_p[0]);
+                if (capture_stdout) zc.sys.close(out_p[0]);
+                return .{ .code = signalExit(sig), .stdout = &.{} };
+            }
+        }
+        var pfd = [1]linux.pollfd{.{ .fd = exec_p[0], .events = linux.POLL.IN, .revents = 0 }};
+        const prc = linux.poll(&pfd, 1, 50);
+        if (linux.errno(prc) == .INTR) continue;
+        if (linux.errno(prc) != .SUCCESS or prc == 0) continue;
         const rrc = linux.read(exec_p[0], std.mem.asBytes(&exec_errno)[got..].ptr, 4 - got);
         const e = linux.errno(rrc);
         if (e == .INTR) continue;
@@ -388,23 +430,29 @@ fn spawnAndWait(
 
     var out_buf: std.ArrayList(u8) = .empty;
     var pipe_fd: zc.sys.fd_t = if (capture_stdout) out_p[0] else -1;
-    if (pipe_fd >= 0) setNonblock(pipe_fd);
+    if (pipe_fd >= 0 and !setNonblock(pipe_fd)) {
+        reapChild(pid);
+        zc.sys.close(pipe_fd);
+        return .{ .code = 127, .stdout = &.{} };
+    }
     defer if (pipe_fd >= 0) zc.sys.close(pipe_fd);
 
-    var forwarded = false;
+    const capture_cap: usize = 64 * 1024 * 1024;
     var status: i32 = 0;
     var tmp: [16 * 1024]u8 = undefined;
+    var drained: usize = 0;
 
     while (true) {
-        if (!forwarded) {
-            if (interrupted()) |sig| {
+        if (interrupted()) |sig| {
+            if (sig != sent) {
                 forwardGroupSignal(pid, sig);
-                forwarded = true;
+                sent = sig;
+                grace = 0;
             }
         }
 
         if (pipe_fd >= 0) {
-            while (true) {
+            while (drained < 1024 * 1024) {
                 const rrc = linux.read(pipe_fd, &tmp, tmp.len);
                 const e = linux.errno(rrc);
                 if (e == .INTR) continue;
@@ -414,8 +462,17 @@ fn spawnAndWait(
                     pipe_fd = -1;
                     break;
                 }
-                try out_buf.appendSlice(a, tmp[0..rrc]);
+                if (out_buf.items.len + rrc > capture_cap) {
+                    reapChild(pid);
+                    return .{ .code = eb.Exit.failed, .stdout = try out_buf.toOwnedSlice(a) };
+                }
+                out_buf.appendSlice(a, tmp[0..rrc]) catch |err| {
+                    reapChild(pid);
+                    return err;
+                };
+                drained += rrc;
             }
+            drained = 0;
         }
 
         const wrc = linux.wait4(pid, &status, linux.W.NOHANG, null);
@@ -437,7 +494,11 @@ fn spawnAndWait(
                     pipe_fd = -1;
                     break;
                 }
-                try out_buf.appendSlice(a, tmp[0..rrc]);
+                if (out_buf.items.len + rrc > capture_cap) break;
+                out_buf.appendSlice(a, tmp[0..rrc]) catch |err| {
+                    reapChild(pid);
+                    return err;
+                };
             }
             return .{ .code = decodeWaitStatus(@bitCast(status)), .stdout = try out_buf.toOwnedSlice(a) };
         }
@@ -445,6 +506,10 @@ fn spawnAndWait(
             return .{ .code = 127, .stdout = try out_buf.toOwnedSlice(a) };
         }
 
+        if (sent != 0) {
+            grace += 1;
+            if (grace >= 250) reapChild(pid);
+        }
         if (pipe_fd >= 0) {
             var pfd = [1]linux.pollfd{.{ .fd = pipe_fd, .events = linux.POLL.IN, .revents = 0 }};
             _ = linux.poll(&pfd, 1, 20);
@@ -643,7 +708,13 @@ fn admissionLock(a: Allocator, path: []const u8, posix: bool) !union(enum) { ok:
             const rc = linux.fcntl(fd, linux.F.SETLKW, @intFromPtr(&fl));
             const e = linux.errno(rc);
             if (e == .SUCCESS) return .{ .ok = fd };
-            if (e == .INTR) continue;
+            if (e == .INTR) {
+                if (interrupted() != null) {
+                    zc.sys.close(fd);
+                    return .{ .err = try a.dupe(u8, "interrupted while waiting for the admission lock") };
+                }
+                continue;
+            }
             zc.sys.close(fd);
             return .{ .err = try eb.formatErrno(a, e) };
         }
@@ -652,7 +723,13 @@ fn admissionLock(a: Allocator, path: []const u8, posix: bool) !union(enum) { ok:
             const rc = linux.flock(fd, @as(i32, std.posix.LOCK.EX));
             const e = linux.errno(rc);
             if (e == .SUCCESS) return .{ .ok = fd };
-            if (e == .INTR) continue;
+            if (e == .INTR) {
+                if (interrupted() != null) {
+                    zc.sys.close(fd);
+                    return .{ .err = try a.dupe(u8, "interrupted while waiting for the admission lock") };
+                }
+                continue;
+            }
             zc.sys.close(fd);
             return .{ .err = try eb.formatErrno(a, e) };
         }
@@ -1252,7 +1329,13 @@ fn finalizeBuiltLine(a: Allocator, st: *State, ctx: *const LineFinalize) !void {
         .outputs = &.{},
     };
 
-    if (ctx.code != 0) {
+    if (interrupted() != null) {
+        const sig = interrupted().?;
+        lr.status = "interrupted";
+        lr.exit_code = signalExit(sig);
+        lr.note = ctx.override_note orelse "interrupted";
+        st.forced_code = lr.exit_code;
+    } else if (ctx.code != 0) {
         const outcome: StagedOutcome = if (staged) mapStaged(ctx.code) else .failed;
         var detail: ?[]const u8 = null;
         switch (outcome) {
@@ -1368,6 +1451,10 @@ pub fn run(
             .package_plan_digest = if (p.package_plan_input) |inp| inp.digest else null,
         },
         .began_ns = eb.monoNanos(),
+    };
+    defer if (st.reservation) |r| {
+        st.reservation = null;
+        releaseReservation(a, r, target);
     };
 
     // 1. Pre-existing resume refusal
@@ -1923,6 +2010,10 @@ pub fn run(
                 return finishState(a, &st, eb.Exit.failed);
             }
             if (p.offline_bundle) |bundle| {
+                if (std.mem.indexOfAny(u8, cmd.name, "/\\") != null or std.mem.eql(u8, cmd.name, "..") or cmd.name.len == 0) {
+                    st.res.message = try std.fmt.allocPrint(a, "planner command `{s}` is not a single path segment", .{cmd.name});
+                    return finishState(a, &st, eb.Exit.refused);
+                }
                 const safe_name = try a.dupe(u8, cmd.name);
                 for (safe_name) |*ch| if (ch.* == ':') {
                     ch.* = '-';
@@ -1968,7 +2059,11 @@ pub fn run(
                             },
                         };
                         if (pex.code != 0 or interrupted() != null) break :step pex;
-                        const output = eb.readTextFile(a, pex.log, 64 * 1024 * 1024) catch "";
+                        const output = eb.readTextFile(a, pex.log, 64 * 1024 * 1024) catch |err| {
+                            const detail = if (zc.sys.asError(err)) |se| try eb.formatOsError(a, se) else @errorName(err);
+                            st.res.message = try std.fmt.allocPrint(a, "cannot read {s}: {s}", .{ pex.log, detail });
+                            return finishState(a, &st, eb.Exit.failed);
+                        };
                         const parsed_recipes = try plan_mod.missingRecipes(a, output);
                         var recipes: std.ArrayList([]const u8) = .empty;
                         try recipes.appendSlice(a, parsed_recipes);
@@ -1977,6 +2072,20 @@ pub fn run(
                         }
                         if (recipes.items.len == 0) {
                             logPhase("INFO", "sources", target, try std.fmt.allocPrint(a, "{s}: every module of its closure is installed; nothing to fetch", .{s}));
+                            if (try stopIfSignalled(a, &st, "sources")) |c| {
+                                try st.lines.append(a, .{
+                                    .easyconfig = l.easyconfig,
+                                    .unit = u.name,
+                                    .phase = "sources",
+                                    .status = "interrupted",
+                                    .exit_code = c,
+                                    .log = pex.log,
+                                    .note = "interrupted",
+                                });
+                                try fetch_failed.append(a, s);
+                                try noteSkipped(a, &st, units, unit_stems, fetch_failed.items, 0, 0, p);
+                                return finishState(a, &st, c);
+                            }
                             continue;
                         }
                         break :blk try p.fetchMissingCmd(a, l, s, u.role, recipes.items);
@@ -2051,6 +2160,7 @@ pub fn run(
             }
         }
 
+        if (try stopIfSignalled(a, &st, "sources")) |c| return finishState(a, &st, c);
         if (!any_failed) {
             if (p.offline_bundle) |bundle| {
                 switch (try offline_mod.writeBundle(a, bundle, &p.scope, sources_conf.assets)) {
@@ -2131,6 +2241,10 @@ pub fn run(
 
             while (true) {
                 attempt += 1;
+                if (std.mem.indexOfAny(u8, u.name, "/\\") != null or std.mem.eql(u8, u.name, "..") or u.name.len == 0) {
+                    st.res.message = try std.fmt.allocPrint(a, "unit `{s}` is not a single path segment", .{u.name});
+                    return finishState(a, &st, eb.Exit.refused);
+                }
                 const alog = try std.fs.path.join(a, &.{ log_dir, try std.fmt.allocPrint(a, "admission-{s}.{d}.log", .{ u.name, attempt }) });
                 const ex = switch (try st.exec(a, "admission", &cmd, &env, unset_env, alog, env_map)) {
                     .ok => |e| e,
@@ -2139,14 +2253,28 @@ pub fn run(
                         return finishState(a, &st, f.code);
                     },
                 };
-                if (try stopIfSignalled(a, &st, "admission")) |c| return finishState(a, &st, c);
-                last = try lastJsonLine(a, ex.log);
                 if (ex.code == 0) {
+                    if (p.job_id) |job| {
+                        st.reservation = .{
+                            .path = try std.fs.path.join(a, &.{
+                                adm.reservations orelse "",
+                                try std.fmt.allocPrint(a, "{s}.json", .{job}),
+                            }),
+                            .job = job,
+                            .lock = adm.lock,
+                            .posix = std.mem.eql(u8, adm.lock_kind, "posix"),
+                        };
+                    }
                     logPhase("INFO", "admission", target, try std.fmt.allocPrint(a, "{s} admitted on attempt {d}", .{ u.name, attempt }));
                     kind = "admitted";
                     code = 0;
+                    last = try lastJsonLine(a, ex.log);
+                    if (try stopIfSignalled(a, &st, "admission")) |c| return finishState(a, &st, c);
                     break;
-                } else if (ex.code == 78) {
+                }
+                if (try stopIfSignalled(a, &st, "admission")) |c| return finishState(a, &st, c);
+                last = try lastJsonLine(a, ex.log);
+                if (ex.code == 78) {
                     if (attempt >= adm.attempts) {
                         kind = "refused";
                         code = eb.Exit.refused;
@@ -2186,19 +2314,7 @@ pub fn run(
                 .outcome = kind,
                 .last_json = last,
             });
-            if (std.mem.eql(u8, kind, "admitted")) {
-                if (p.job_id) |job| {
-                    st.reservation = .{
-                        .path = try std.fs.path.join(a, &.{
-                            adm.reservations orelse "",
-                            try std.fmt.allocPrint(a, "{s}.json", .{job}),
-                        }),
-                        .job = job,
-                        .lock = adm.lock,
-                        .posix = std.mem.eql(u8, adm.lock_kind, "posix"),
-                    };
-                }
-            } else {
+            if (!std.mem.eql(u8, kind, "admitted")) {
                 const msg = if (std.mem.eql(u8, kind, "refused"))
                     try std.fmt.allocPrint(a, "admission refused after {d} attempts: {s}", .{ attempt, last orelse "(no JSON line)" })
                 else
@@ -2314,6 +2430,14 @@ pub fn run(
                 };
                 const spec_path = try p.batchSpecPath(a, u.name, batch.index);
                 const report_path = try p.batchReportPath(a, u.name, batch.index);
+                zc.sys.unlinkat(zc.fsx.cwd, report_path, 0) catch |err| switch (err) {
+                    error.NotFound => {},
+                    else => {
+                        const detail = eb.formatOsError(a, err) catch @errorName(err);
+                        st.res.message = try std.fmt.allocPrint(a, "cannot remove {s}: {s}", .{ report_path, detail });
+                        return finishState(a, &st, eb.Exit.failed);
+                    },
+                };
                 const bspec = try convertBatchSpec(a, &spec);
                 const spec_json = try batch_mod.serializeSpec(a, &bspec);
                 if (try eb.writeAtomic(a, spec_path, spec_json)) |e| {
@@ -2385,14 +2509,25 @@ pub fn run(
                             .env_map = env_map,
                         });
                     } else if (interrupted() != null) {
-                        if (dispatched) zc.sys.unlinkat(zc.fsx.cwd, mode_file, 0) catch {};
-                        try st.lines.append(a, .{
-                            .easyconfig = l.easyconfig,
-                            .unit = u.name,
-                            .phase = "build",
-                            .status = "skipped",
-                            .log = try p.logStdout(a, s),
-                            .note = "interrupted before this line started",
+                        try finalizeBuiltLine(a, &st, &.{
+                            .p = p,
+                            .unit_name = u.name,
+                            .line = l,
+                            .run = u.execLine(li),
+                            .stem = s,
+                            .cmd = &line_cmd,
+                            .env = &env,
+                            .unset = unset_env,
+                            .log_dir = log_dir,
+                            .target = target,
+                            .keep_failed = keep_failed,
+                            .dispatched = dispatched,
+                            .mode_file = mode_file,
+                            .code = signalExit(interrupted().?),
+                            .elapsed_ns = ex.elapsed_ns,
+                            .log_path = if (moved_log) dst_log else ex.log,
+                            .override_note = "interrupted during batch",
+                            .env_map = env_map,
                         });
                     } else {
                         const fail_code: i32 = if (ex.code != 0) ex.code else eb.Exit.failed;
@@ -2639,7 +2774,9 @@ pub fn run(
                     should_rotate = false;
                 },
                 .err => |e| {
-                    logPhase("WARN", "logs", target, try std.fmt.allocPrint(a, "cannot take {s} alone: {s}; rotating without it", .{ lock_path, e }));
+                    logPhase("WARN", "logs", target, try std.fmt.allocPrint(a, "cannot take {s} alone: {s}", .{ lock_path, e }));
+                    try st.addPhase(a, "logs", "failed", null, e);
+                    should_rotate = false;
                 },
             }
         }
@@ -2654,42 +2791,45 @@ pub fn run(
                 .ok => |has| if (has) null else try std.fmt.allocPrint(a, "`{s} --help` does not list it, as in eb-keep-logs 0.2.1, which takes no lock of its own", .{bin}),
                 .err => |e| e,
             };
-            const note: ?[]const u8 = if (why) |w|
-                try std.fmt.allocPrint(a, "no --lock-timeout for eb-keep-logs rotate: {s}", .{w})
-            else
-                null;
-            const eff_cmd: Cmd = if (note) |n| blk: {
-                logPhase("INFO", "logs", target, n);
-                const r2 = try p.rotateCmd(a, false);
-                break :blk if (r2 == .ok and r2.ok != null) r2.ok.? else cmd_with_timeout;
-            } else cmd_with_timeout;
+            {
+                if (try stopIfSignalled(a, &st, "logs")) |c| return finishState(a, &st, c);
+                const note: ?[]const u8 = if (why) |w|
+                    try std.fmt.allocPrint(a, "no --lock-timeout for eb-keep-logs rotate: {s}", .{w})
+                else
+                    null;
+                const eff_cmd: Cmd = if (note) |n| blk: {
+                    logPhase("INFO", "logs", target, n);
+                    const r2 = try p.rotateCmd(a, false);
+                    break :blk if (r2 == .ok and r2.ok != null) r2.ok.? else cmd_with_timeout;
+                } else cmd_with_timeout;
 
-            const rlog = try std.fs.path.join(a, &.{ log_dir, "rotate.log" });
-            switch (try st.exec(a, "logs", &eff_cmd, &env, unset_env, rlog, env_map)) {
-                .ok => |ex| {
-                    if (interrupted() == null) {
-                        switch (mapRotate(ex.code)) {
-                            .ok => try st.addPhase(a, "logs", "ok", 0, note),
-                            .locked => {
-                                const msg = try std.fmt.allocPrint(a, "eb-keep-logs rotate exited 75: another rotate holds {s}, and this one changed nothing; the rotation is left to it", .{try p.keepLogsLock(a)});
-                                logPhase("INFO", "logs", target, try std.fmt.allocPrint(a, "rotation skipped: {s}", .{msg}));
-                                try st.addPhase(a, "logs", "skipped", ex.code, msg);
-                            },
-                            .failed => {
-                                const msg = try std.fmt.allocPrint(a, "eb-keep-logs rotate exited {d}", .{ex.code});
-                                logPhase("ERROR", "logs", target, msg);
-                                try st.addPhase(a, "logs", "failed", ex.code, msg);
-                                st.failed = true;
-                            },
+                const rlog = try std.fs.path.join(a, &.{ log_dir, "rotate.log" });
+                switch (try st.exec(a, "logs", &eff_cmd, &env, unset_env, rlog, env_map)) {
+                    .ok => |ex| {
+                        if (interrupted() == null) {
+                            switch (mapRotate(ex.code)) {
+                                .ok => try st.addPhase(a, "logs", "ok", 0, note),
+                                .locked => {
+                                    const msg = try std.fmt.allocPrint(a, "eb-keep-logs rotate exited 75: another rotate holds {s}, and this one changed nothing; the rotation is left to it", .{try p.keepLogsLock(a)});
+                                    logPhase("INFO", "logs", target, try std.fmt.allocPrint(a, "rotation skipped: {s}", .{msg}));
+                                    try st.addPhase(a, "logs", "skipped", ex.code, msg);
+                                },
+                                .failed => {
+                                    const msg = try std.fmt.allocPrint(a, "eb-keep-logs rotate exited {d}", .{ex.code});
+                                    logPhase("ERROR", "logs", target, msg);
+                                    try st.addPhase(a, "logs", "failed", ex.code, msg);
+                                    st.failed = true;
+                                },
+                            }
                         }
-                    }
-                },
-                .err => |f| {
-                    st.res.message = f.msg;
-                    return finishState(a, &st, f.code);
-                },
+                    },
+                    .err => |f| {
+                        st.res.message = f.msg;
+                        return finishState(a, &st, f.code);
+                    },
+                }
+                if (try stopIfSignalled(a, &st, "logs")) |c| return finishState(a, &st, c);
             }
-            if (try stopIfSignalled(a, &st, "logs")) |c| return finishState(a, &st, c);
         }
     }
 
@@ -2923,6 +3063,7 @@ pub fn toSummaryEntry(
     watch_json: ?std.json.Value,
 ) Allocator.Error!summary_mod.TargetSummary {
     var phases: std.ArrayList(summary_mod.PhaseSummary) = .empty;
+    errdefer phases.deinit(a);
     for (res.phases) |ph| {
         try phases.append(a, .{
             .name = ph.name,
@@ -2954,10 +3095,15 @@ pub fn toSummaryEntry(
     }.lt);
 
     var packages: std.ArrayList(summary_mod.PackageSummary) = .empty;
+    errdefer {
+        for (packages.items) |p| if (p.module) |m| a.free(m);
+        packages.deinit(a);
+    }
     for (res.lines) |lr| {
-        try packages.append(a, .{
+        const module = try eb.moduleRel(a, lr.easyconfig);
+        packages.append(a, .{
             .easyconfig = lr.easyconfig,
-            .module = try eb.moduleRel(a, lr.easyconfig),
+            .module = module,
             .unit = lr.unit,
             .phase = lr.phase,
             .status = lr.status,
@@ -2965,13 +3111,18 @@ pub fn toSummaryEntry(
             .duration_seconds = lr.duration_seconds,
             .log = lr.log,
             .reason = lr.note,
-        });
+        }) catch |err| {
+            if (module) |m| a.free(m);
+            return err;
+        };
     }
 
     var desel: std.ArrayList([]const u8) = .empty;
+    errdefer desel.deinit(a);
     for (res.deselected) |d| try desel.append(a, d.easyconfig);
 
     var counts: std.ArrayList(summary_mod.CountPair) = .empty;
+    errdefer counts.deinit(a);
     var cit = res.counts.iterator();
     while (cit.next()) |ent| {
         try counts.append(a, .{ .status = ent.key_ptr.*, .count = ent.value_ptr.* });
@@ -2981,6 +3132,18 @@ pub fn toSummaryEntry(
             return std.mem.order(u8, x.status, y.status) == .lt;
         }
     }.lt);
+
+    const counts_s = try counts.toOwnedSlice(a);
+    errdefer a.free(counts_s);
+    const phases_s = try phases.toOwnedSlice(a);
+    errdefer a.free(phases_s);
+    const packages_s = try packages.toOwnedSlice(a);
+    errdefer {
+        for (packages_s) |p| if (p.module) |m| a.free(m);
+        a.free(packages_s);
+    }
+    const desel_s = try desel.toOwnedSlice(a);
+    errdefer a.free(desel_s);
 
     return .{
         .name = res.target,
@@ -2997,10 +3160,10 @@ pub fn toSummaryEntry(
         .status = summary_mod.statusOf(res.exit_code),
         .message = res.message,
         .interrupted_by = res.interrupted_by,
-        .counts = try counts.toOwnedSlice(a),
-        .phases = try phases.toOwnedSlice(a),
-        .packages = try packages.toOwnedSlice(a),
-        .deselected = try desel.toOwnedSlice(a),
+        .counts = counts_s,
+        .phases = phases_s,
+        .packages = packages_s,
+        .deselected = desel_s,
         .watch_json = watch_json,
     };
 }

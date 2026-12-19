@@ -964,21 +964,24 @@ pub const Planner = struct {
         var waves_list: std.ArrayList([]const usize) = .empty;
         var verified = false;
         if (unit.waves.len > 0) {
+            var seen = try a.alloc(bool, active_indices.len);
+            defer a.free(seen);
+            @memset(seen, false);
             for (unit.waves) |w| {
                 var fw: std.ArrayList(usize) = .empty;
                 for (w) |idx| {
-                    for (active_indices) |ai| if (ai == idx) {
+                    for (active_indices, 0..) |ai, ai_i| if (ai == idx) {
+                        if (seen[ai_i]) return error.IncompleteWaves;
+                        seen[ai_i] = true;
                         try fw.append(a, idx);
                         break;
                     };
                 }
                 if (fw.items.len > 0) try waves_list.append(a, try fw.toOwnedSlice(a));
             }
-            if (waves_list.items.len > 0) {
-                verified = true;
-            } else {
-                try waves_list.append(a, try a.dupe(usize, active_indices));
-            }
+            for (seen) |hit| if (!hit) return error.IncompleteWaves;
+            if (waves_list.items.len == 0) return error.IncompleteWaves;
+            verified = true;
         } else {
             try waves_list.append(a, try a.dupe(usize, active_indices));
         }
@@ -2155,8 +2158,11 @@ pub fn buildPlan(
     }
 
     var units_list: std.ArrayList(Unit) = .empty;
-    if (shard_units != null and shard_units.?.len > 0) {
-        try units_list.appendSlice(a, shard_units.?);
+    if (shard_units) |su| {
+        if (su.len == 0 and kept.len > 0) {
+            return .{ .err = Fail.usage(try a.dupe(u8, "supplied shard plan names no unit, so the kept list is not built")) };
+        }
+        try units_list.appendSlice(a, su);
     } else if (!(p.scope.target.select != null and kept.len == 0)) {
         try units_list.append(a, .{
             .name = "all",

@@ -1883,11 +1883,18 @@ pub fn parseDiagnostic(gpa: Allocator, text: []const u8) !ParseDiagResult {
 
     for (entries, 0..) |item, idx| {
         switch (try convertEntry(gpa, arena, item)) {
-            .ok => |line| try out.append(gpa, line),
+            .ok => |line| {
+                out.append(gpa, line) catch |e| {
+                    var owned = line;
+                    owned.deinit(gpa);
+                    return e;
+                };
+            },
             .err => |msg| {
                 defer gpa.free(msg);
                 for (out.items) |*l| l.deinit(gpa);
                 out.deinit(gpa);
+                out = .empty;
                 return .{ .err = .{
                     .message = try std.fmt.allocPrint(gpa, "entry {d}: {s}", .{ idx + 1, msg }),
                 } };
@@ -1985,7 +1992,10 @@ fn convertEntry(gpa: Allocator, arena: Allocator, e: YamlValue) Allocator.Error!
         raw_words.deinit(gpa);
     }
     switch (try list.listWord(gpa, easyconfig)) {
-        .ok => |w| try raw_words.append(gpa, w),
+        .ok => |w| raw_words.append(gpa, w) catch |err| {
+            gpa.free(w);
+            return err;
+        },
         .err => |msg| {
             defer gpa.free(msg);
             const full = try std.fmt.allocPrint(gpa, "{s}: {s}", .{ easyconfig, msg });
@@ -1997,7 +2007,10 @@ fn convertEntry(gpa: Allocator, arena: Allocator, e: YamlValue) Allocator.Error!
     }
     for (args) |arg| {
         switch (try list.listWord(gpa, arg)) {
-            .ok => |w| try raw_words.append(gpa, w),
+            .ok => |w| raw_words.append(gpa, w) catch |err| {
+                gpa.free(w);
+                return err;
+            },
             .err => |msg| {
                 defer gpa.free(msg);
                 const full = try std.fmt.allocPrint(gpa, "{s}: {s}", .{ easyconfig, msg });
@@ -2121,7 +2134,7 @@ fn ebArgs(gpa: Allocator, arena: Allocator, options: []const YamlValue.MapEntry)
                             return .{ .err = msg };
                         },
                     };
-                    try args.append(gpa, try std.fmt.allocPrint(gpa, "{s}={s}", .{ opt, rendered }));
+                    try keepArg(gpa, &args, try std.fmt.allocPrint(gpa, "{s}={s}", .{ opt, rendered }));
                 }
             } else {
                 const rendered = switch (try optionText(gpa, arena, k, v)) {
@@ -2132,33 +2145,37 @@ fn ebArgs(gpa: Allocator, arena: Allocator, options: []const YamlValue.MapEntry)
                         return .{ .err = msg };
                     },
                 };
-                try args.append(gpa, try std.fmt.allocPrint(gpa, "{s}={s}", .{ opt, rendered }));
+                try keepArg(gpa, &args, try std.fmt.allocPrint(gpa, "{s}={s}", .{ opt, rendered }));
             }
             continue;
         }
 
         if (flagValue(v)) |b| {
             if (b) {
-                try args.append(gpa, try gpa.dupe(u8, opt));
+                try keepArg(gpa, &args, try gpa.dupe(u8, opt));
             } else if (short) {
-                for (args.items) |a| gpa.free(a);
-                args.deinit(gpa);
-                return .{ .err = try std.fmt.allocPrint(
+                const msg = try std.fmt.allocPrint(
                     gpa,
                     "the option `{s}`: a one-letter option has no --disable- form",
                     .{k},
-                ) };
+                );
+                for (args.items) |a| gpa.free(a);
+                args.deinit(gpa);
+                args = .empty;
+                return .{ .err = msg };
             } else {
-                try args.append(gpa, try std.fmt.allocPrint(gpa, "--disable-{s}", .{k}));
+                try keepArg(gpa, &args, try std.fmt.allocPrint(gpa, "--disable-{s}", .{k}));
             }
         } else if (short) {
-            for (args.items) |a| gpa.free(a);
-            args.deinit(gpa);
-            return .{ .err = try std.fmt.allocPrint(
+            const msg = try std.fmt.allocPrint(
                 gpa,
                 "the option `{s}`: give a one-letter option that takes a value by its long name",
                 .{k},
-            ) };
+            );
+            for (args.items) |a| gpa.free(a);
+            args.deinit(gpa);
+            args = .empty;
+            return .{ .err = msg };
         } else {
             const val_str: []const u8 = if (v == .seq) blk: {
                 var parts: std.ArrayList([]const u8) = .empty;
@@ -2182,11 +2199,18 @@ fn ebArgs(gpa: Allocator, arena: Allocator, options: []const YamlValue.MapEntry)
                     return .{ .err = msg };
                 },
             };
-            try args.append(gpa, try std.fmt.allocPrint(gpa, "{s}={s}", .{ opt, val_str }));
+            try keepArg(gpa, &args, try std.fmt.allocPrint(gpa, "{s}={s}", .{ opt, val_str }));
         }
     }
 
     return .{ .ok = try args.toOwnedSlice(gpa) };
+}
+
+fn keepArg(gpa: Allocator, args: *std.ArrayList([]u8), owned: []u8) Allocator.Error!void {
+    args.append(gpa, owned) catch |e| {
+        gpa.free(owned);
+        return e;
+    };
 }
 
 fn flagValue(v: YamlValue) ?bool {

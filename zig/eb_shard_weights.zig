@@ -1160,7 +1160,8 @@ fn decimalWeightBelowTwoPow64(text: []const u8) ?u64 {
         }
     }
     if (has_frac_nonzero) {
-        weight = weight +| 1;
+        if (weight == std.math.maxInt(u64)) return null;
+        weight += 1;
     }
     return @max(weight, 1);
 }

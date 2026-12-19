@@ -73,6 +73,10 @@ pub fn normalizeFormat(a: Allocator, raw: []const u8) Allocator.Error!union(enum
     )) };
 }
 
+fn leadingDash(v: []const u8) bool {
+    return v.len > 0 and v[0] == '-';
+}
+
 fn formatLabel(short: []const u8) []const u8 {
     if (std.mem.eql(u8, short, "zst")) return "tar.zst";
     if (std.mem.eql(u8, short, "gz")) return "tar.gz";
@@ -101,6 +105,25 @@ pub fn publish(a: Allocator, args: *const PublishArgs, env_map: zc.env.Env, envp
     };
     const sign_key = args.sign_key orelse conf.sign_key;
     const effective_cpu_target = args.cpu_target orelse (if (selected_target) |t| t.cpu_target else null);
+    if (leadingDash(args.out)) return .{ .err = plan_mod.Fail.usage("closure output path must not start with '-'") };
+    for (args.modules) |m| {
+        if (leadingDash(m)) return .{ .err = plan_mod.Fail.usage("closure module must not start with '-'") };
+    }
+    if (args.prefix) |pfx| {
+        if (leadingDash(pfx)) return .{ .err = plan_mod.Fail.usage("closure prefix must not start with '-'") };
+    }
+    if (effective_cpu_target) |cpu| {
+        if (leadingDash(cpu)) return .{ .err = plan_mod.Fail.usage("closure target must not start with '-'") };
+    }
+    if (args.have) |h| {
+        if (leadingDash(h)) return .{ .err = plan_mod.Fail.usage("closure have value must not start with '-'") };
+    }
+    if (args.grant) |g| {
+        if (leadingDash(g)) return .{ .err = plan_mod.Fail.usage("closure grant value must not start with '-'") };
+    }
+    if (sign_key) |k| {
+        if (leadingDash(k)) return .{ .err = plan_mod.Fail.usage("closure sign key must not start with '-'") };
+    }
 
     const eb_local = tools.Tool.eb_local.bin(args.site);
     var export_argv: std.ArrayList([]const u8) = .empty;
@@ -332,6 +355,20 @@ pub fn verify(a: Allocator, args: *const VerifyArgs, env_map: zc.env.Env, envp: 
         )) };
     }
 
+    if (leadingDash(args.archive)) return .{ .err = plan_mod.Fail.usage("closure archive must not start with '-'") };
+    if (sig_path) |p| {
+        if (leadingDash(p)) return .{ .err = plan_mod.Fail.usage("closure signature path must not start with '-'") };
+    }
+    if (allowed_signers) |p| {
+        if (leadingDash(p)) return .{ .err = plan_mod.Fail.usage("closure allowed signers path must not start with '-'") };
+    }
+    if (ledger_proof) |p| {
+        if (leadingDash(p)) return .{ .err = plan_mod.Fail.usage("closure ledger proof path must not start with '-'") };
+    }
+    if (ledger_pubkey) |p| {
+        if (leadingDash(p)) return .{ .err = plan_mod.Fail.usage("closure ledger pubkey path must not start with '-'") };
+    }
+
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.appendSlice(a, &.{ eb_local, "closure", "verify", args.archive });
     if (sig_path) |p| {
@@ -416,6 +453,15 @@ var temp_rec_seq: std.atomic.Value(u64) = .init(0);
 
 fn writeTempRecord(a: Allocator, bytes: []const u8, env_map: zc.env.Env) !union(enum) { ok: []u8, err: plan_mod.Fail } {
     const tmp_dir = if (env_map.get("TMPDIR")) |d| (if (d.len > 0) d else "/tmp") else "/tmp";
+    if (tmp_dir.len == 0 or tmp_dir[0] != '/' or leadingDash(tmp_dir)) {
+        return .{ .err = plan_mod.Fail.failed("TMPDIR must be an absolute directory") };
+    }
+    var seg_it = std.mem.splitScalar(u8, tmp_dir, '/');
+    while (seg_it.next()) |seg| {
+        if (std.mem.eql(u8, seg, "..") or leadingDash(seg)) {
+            return .{ .err = plan_mod.Fail.failed("TMPDIR must be an absolute directory") };
+        }
+    }
     const pid = linux.getpid();
     const now = eb.monoNanos();
     var attempt: usize = 0;
@@ -426,6 +472,7 @@ fn writeTempRecord(a: Allocator, bytes: []const u8, env_map: zc.env.Env) !union(
             .ACCMODE = .WRONLY,
             .CREAT = true,
             .EXCL = true,
+            .NOFOLLOW = true,
             .CLOEXEC = true,
         }, 0o600) catch |err| {
             if (err == error.Exists) continue;

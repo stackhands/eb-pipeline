@@ -697,16 +697,33 @@ fn hashFile(gpa: Allocator, path: []const u8) Allocator.Error!Result([64]u8) {
     if (st.size > max_file) return .{ .err = try refuse(gpa, "size") };
     const id = Ident.of(st);
     var hasher = std.crypto.hash.sha2.Sha256.init(.{});
-    var remaining: usize = @intCast(st.size);
     var buf: [read_chunk]u8 = undefined;
-    while (remaining > 0) {
-        const want = @min(remaining, read_chunk);
-        const n = readSome(fd, buf[0..want]) catch return .{ .err = try refuse(gpa, "read") };
-        if (n == 0) return .{ .err = try refuse(gpa, "truncated") };
-        hasher.update(buf[0..n]);
-        remaining -= n;
-        const now = fsx.fstat(fd) catch return .{ .err = try refuse(gpa, "open") };
-        if (!Ident.eq(Ident.of(now), id)) return .{ .err = try refuse(gpa, "mutated") };
+    if (st.size == 0) {
+        // procfs and sysfs report size 0 for non-empty files.
+        var got: u64 = 0;
+        while (true) {
+            const n = readSome(fd, &buf) catch return .{ .err = try refuse(gpa, "read") };
+            if (n == 0) break;
+            const add: u64 = @intCast(n);
+            if (add > max_file or got > max_file - add) return .{ .err = try refuse(gpa, "size") };
+            hasher.update(buf[0..n]);
+            got += add;
+            const now = fsx.fstat(fd) catch return .{ .err = try refuse(gpa, "open") };
+            if (!Ident.eq(Ident.of(now), id)) return .{ .err = try refuse(gpa, "mutated") };
+        }
+    } else {
+        var remaining: usize = @intCast(st.size);
+        while (remaining > 0) {
+            const want = @min(remaining, read_chunk);
+            const n = readSome(fd, buf[0..want]) catch return .{ .err = try refuse(gpa, "read") };
+            if (n == 0) return .{ .err = try refuse(gpa, "truncated") };
+            hasher.update(buf[0..n]);
+            remaining -= n;
+            const now = fsx.fstat(fd) catch return .{ .err = try refuse(gpa, "open") };
+            if (!Ident.eq(Ident.of(now), id)) return .{ .err = try refuse(gpa, "mutated") };
+        }
+        const extra = readSome(fd, &buf) catch return .{ .err = try refuse(gpa, "read") };
+        if (extra != 0) return .{ .err = try refuse(gpa, "size") };
     }
     const end = fsx.fstat(fd) catch return .{ .err = try refuse(gpa, "open") };
     if (!Ident.eq(Ident.of(end), id)) return .{ .err = try refuse(gpa, "mutated") };

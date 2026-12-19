@@ -109,6 +109,18 @@ fn substSelfArgv(a: Allocator, argv: []const []const u8) Allocator.Error![]const
     return out;
 }
 
+fn validBatchStem(stem: []const u8) bool {
+    if (stem.len == 0) return false;
+    if (std.mem.eql(u8, stem, ".") or std.mem.eql(u8, stem, "..")) return false;
+    for (stem) |c| {
+        switch (c) {
+            'A'...'Z', 'a'...'z', '0'...'9', '.', '_', '-' => {},
+            else => return false,
+        }
+    }
+    return true;
+}
+
 fn runOne(
     gpa: Allocator,
     item: *const BatchItem,
@@ -151,9 +163,24 @@ fn runOne(
         if (!item.env.contains("EASYBUILD_BUILDPATH")) {
             if (env_map.get("EASYBUILD_BUILDPATH")) |bp| {
                 if (bp.len > 0) {
+                    if (!validBatchStem(item.stem)) {
+                        return .{ .err = try std.fmt.allocPrint(gpa, "batch item stem `{s}` is not a single safe path segment", .{item.stem}) };
+                    }
                     const isolated = try std.fs.path.join(gpa, &.{ bp, item.stem });
                     defer gpa.free(isolated);
-                    native_exec.mkdirAllNative(gpa, isolated) catch {};
+                    native_exec.mkdirAllNative(gpa, isolated) catch |err| {
+                        const detail = if (zc.sys.asError(err)) |se| try eb.formatOsError(gpa, se) else @errorName(err);
+                        return .{ .err = try std.fmt.allocPrint(gpa, "cannot create {s}: {s}", .{ isolated, detail }) };
+                    };
+                    const dir_fd = zc.sys.openat(zc.fsx.cwd, isolated, .{
+                        .ACCMODE = .RDONLY,
+                        .DIRECTORY = true,
+                        .NOFOLLOW = true,
+                        .CLOEXEC = true,
+                    }, 0) catch |err| {
+                        return .{ .err = try std.fmt.allocPrint(gpa, "cannot open {s}: {s}", .{ isolated, try eb.formatOsError(gpa, err) }) };
+                    };
+                    defer zc.sys.close(dir_fd);
                     try env_b.set("EASYBUILD_BUILDPATH", isolated);
                 }
             }
@@ -230,6 +257,9 @@ fn parseSpec(a: Allocator, text: []const u8, path: []const u8) !union(enum) { ok
             if (it_val != .object) return .{ .err = try std.fmt.allocPrint(a, "invalid batch spec {s}: item must be object", .{path}) };
             const io = it_val.object;
             const stem = if (io.get("stem")) |s| (if (s == .string) s.string else return .{ .err = try std.fmt.allocPrint(a, "invalid batch spec {s}: missing stem", .{path}) }) else return .{ .err = try std.fmt.allocPrint(a, "invalid batch spec {s}: missing stem", .{path}) };
+            if (!validBatchStem(stem)) {
+                return .{ .err = try std.fmt.allocPrint(a, "invalid batch spec {s}: stem `{s}` is not a single safe path segment", .{ path, stem }) };
+            }
             const log_path = if (io.get("log_path")) |s| (if (s == .string) s.string else return .{ .err = try std.fmt.allocPrint(a, "invalid batch spec {s}: missing log_path", .{path}) }) else return .{ .err = try std.fmt.allocPrint(a, "invalid batch spec {s}: missing log_path", .{path}) };
             const raw_argv = if (io.get("argv")) |av| (if (av == .array) av.array.items else return .{ .err = try std.fmt.allocPrint(a, "invalid batch spec {s}: missing argv", .{path}) }) else return .{ .err = try std.fmt.allocPrint(a, "invalid batch spec {s}: missing argv", .{path}) };
 
@@ -377,6 +407,23 @@ pub fn execute(a: Allocator, spec_path: []const u8, report_path: []const u8, env
                 }
             }
         } else {
+            const parent_bp = env_map.get("EASYBUILD_BUILDPATH") orelse "";
+            if (parent_bp.len > 0) {
+                var si: usize = 0;
+                while (si < wave.len) : (si += 1) {
+                    if (wave[si].env.contains("EASYBUILD_BUILDPATH")) continue;
+                    var sj: usize = 0;
+                    while (sj < si) : (sj += 1) {
+                        if (wave[sj].env.contains("EASYBUILD_BUILDPATH")) continue;
+                        if (std.mem.eql(u8, wave[si].stem, wave[sj].stem)) {
+                            return .{ .err = .{
+                                .code = eb.Exit.failed,
+                                .msg = try std.fmt.allocPrint(a, "batch wave reuses stem `{s}`", .{wave[si].stem}),
+                            } };
+                        }
+                    }
+                }
+            }
             const slots = try a.alloc(?BatchItemReport, wave.len);
             @memset(slots, null);
             const fatals = try a.alloc(?[]u8, wave.len);
@@ -397,7 +444,9 @@ pub fn execute(a: Allocator, spec_path: []const u8, report_path: []const u8, env
                         const idx = ctx.next_idx.fetchAdd(1, .acq_rel);
                         if (idx >= ctx.wave.len) break;
                         const res = runOne(pa, &ctx.wave[idx], ctx.max_jobs, ctx.scaled_par, ctx.env_map) catch |e| {
-                            ctx.fatals[idx] = std.fmt.allocPrint(pa, "batch worker error: {s}", .{@errorName(e)}) catch null;
+                            ctx.fatals[idx] = std.fmt.allocPrint(pa, "batch worker error: {s}", .{@errorName(e)}) catch blk: {
+                                break :blk pa.dupe(u8, "batch worker error") catch null;
+                            };
                             break;
                         };
                         switch (res) {
@@ -418,10 +467,33 @@ pub fn execute(a: Allocator, spec_path: []const u8, report_path: []const u8, env
                 .fatals = fatals,
             };
 
+            var started: usize = 0;
             var threads = try a.alloc(?std.Thread, workers);
             @memset(threads, null);
             for (0..workers) |t| {
                 threads[t] = std.Thread.spawn(.{}, WorkerCtx.workerMain, .{&ctx}) catch null;
+                if (threads[t] != null) started += 1;
+            }
+            if (started == 0 and interruptedSig() == null) {
+                for (wave, 0..) |*item, idx| {
+                    if (interruptedSig() != null) break;
+                    const res = runOne(a, item, max_jobs, scaled_par, env_map) catch |e| {
+                        fatals[idx] = std.fmt.allocPrint(a, "batch worker error: {s}", .{@errorName(e)}) catch {
+                            return .{ .err = .{
+                                .code = eb.Exit.failed,
+                                .msg = try std.fmt.allocPrint(a, "batch worker error: {s}", .{@errorName(e)}),
+                            } };
+                        };
+                        break;
+                    };
+                    switch (res) {
+                        .ok => |rep| slots[idx] = rep,
+                        .err => |msg| {
+                            fatals[idx] = msg;
+                            break;
+                        },
+                    }
+                }
             }
             for (threads) |th| {
                 if (th) |handle| handle.join();
@@ -429,6 +501,14 @@ pub fn execute(a: Allocator, spec_path: []const u8, report_path: []const u8, env
             for (fatals) |f| {
                 if (f) |msg| {
                     if (fatal == null) fatal = try a.dupe(u8, msg);
+                }
+            }
+            if (fatal == null and interruptedSig() == null) {
+                for (slots, 0..) |slot, idx| {
+                    if (slot == null and fatals[idx] == null) {
+                        fatal = try std.fmt.allocPrint(a, "batch item `{s}` produced no result", .{wave[idx].stem});
+                        break;
+                    }
                 }
             }
             for (slots) |slot| {
@@ -439,6 +519,17 @@ pub fn execute(a: Allocator, spec_path: []const u8, report_path: []const u8, env
 
     if (fatal) |msg| {
         return .{ .err = .{ .code = eb.Exit.failed, .msg = msg } };
+    }
+
+    if (interruptedSig() == null) {
+        var scheduled: usize = 0;
+        for (spec.waves) |w| scheduled += w.len;
+        if (reports.items.len != scheduled) {
+            return .{ .err = .{
+                .code = eb.Exit.failed,
+                .msg = try std.fmt.allocPrint(a, "batch report has {d} items, expected {d}", .{ reports.items.len, scheduled }),
+            } };
+        }
     }
 
     var first_fail: u8 = 0;

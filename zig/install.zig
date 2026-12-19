@@ -28,8 +28,16 @@ pub const HexFile = union(enum) { ok: [64]u8, err: []u8 };
 pub const ToolList = union(enum) { ok: []*const InstallTool, err: []u8 };
 
 /// Where a tool is installed: `<root>/<name>/<version>/<name>`.
-pub fn dest(gpa: Allocator, inst: *const Install, t: *const InstallTool) Allocator.Error![]u8 {
+/// `name` and `version` must each be one path segment.
+pub fn dest(gpa: Allocator, inst: *const Install, t: *const InstallTool) error{ OutOfMemory, BadPathName }![]u8 {
+    if (!singlePathSegment(t.name) or !singlePathSegment(t.version)) return error.BadPathName;
     return std.fs.path.join(gpa, &.{ inst.root, t.name, t.version, t.name });
+}
+
+fn singlePathSegment(s: []const u8) bool {
+    if (s.len == 0) return false;
+    if (std.mem.eql(u8, s, ".") or std.mem.eql(u8, s, "..")) return false;
+    return std.mem.indexOfScalar(u8, s, '/') == null and std.mem.indexOfScalar(u8, s, 0) == null;
 }
 
 /// The digest the installed program must have.
@@ -105,7 +113,13 @@ pub fn verify(gpa: Allocator, inst: *const Install, tools: []const *const Instal
         bad.deinit(gpa);
     }
     for (tools) |t| {
-        const path = try dest(gpa, inst, t);
+        const path = dest(gpa, inst, t) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.BadPathName => {
+                try bad.append(gpa, try std.fmt.allocPrint(gpa, "{s} {s}: name and version must each be one path segment", .{ t.name, t.version }));
+                continue;
+            },
+        };
         defer gpa.free(path);
         const want = programDigest(t);
         switch (try sha256File(gpa, path)) {
@@ -155,8 +169,15 @@ pub fn install(gpa: Allocator, inst: *const Install, tools: []const *const Insta
 }
 
 fn installOne(gpa: Allocator, inst: *const Install, t: *const InstallTool, work: []const u8, log: Log) Allocator.Error!Fail {
-    const path = try dest(gpa, inst, t);
+    if (!singlePathSegment(t.name) or !versionTokenOk(t.version)) {
+        return .{ .err = try std.fmt.allocPrint(gpa, "{s} {s}: name and version must each be one path segment", .{ t.name, t.version }) };
+    }
+    const path = dest(gpa, inst, t) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.BadPathName => return .{ .err = try std.fmt.allocPrint(gpa, "{s} {s}: name and version must each be one path segment", .{ t.name, t.version }) },
+    };
     defer gpa.free(path);
+    if (try linkedAncestor(gpa, inst.root, t.name, t.version)) |msg| return .{ .err = msg };
     const want = programDigest(t);
     switch (try sha256File(gpa, path)) {
         .ok => |got| if (std.mem.eql(u8, &got, want)) {
@@ -213,43 +234,85 @@ fn installOne(gpa: Allocator, inst: *const Install, t: *const InstallTool, work:
         return .{ .err = try std.fmt.allocPrint(gpa, "{s} {s}: the program has sha256 {s}, not the pinned {s}", .{ t.name, t.version, got, want }) };
     }
 
-    const parent = std.fs.path.dirname(path) orelse path;
-    mkdirAll(parent, 0o755) catch |err| {
-        return .{ .err = try pathMsg(gpa, parent, err) };
+    const root_fd = sys.openat(fsx.cwd, inst.root, .{ .ACCMODE = .RDONLY }, 0) catch |err| {
+        return .{ .err = try pathMsg(gpa, inst.root, err) };
     };
-    const new_path = try std.fmt.allocPrint(gpa, "{s}/.{s}.new", .{ parent, t.name });
-    defer gpa.free(new_path);
-    sys.unlinkat(fsx.cwd, new_path, 0) catch |err| switch (err) {
+    defer sys.close(root_fd);
+    const name_fd = ensureChildDir(root_fd, t.name, 0o755) catch |err| {
+        return .{ .err = try pathMsg(gpa, t.name, err) };
+    };
+    defer sys.close(name_fd);
+    const ver_fd = ensureChildDir(name_fd, t.version, 0o755) catch |err| {
+        return .{ .err = try pathMsg(gpa, t.version, err) };
+    };
+    defer sys.close(ver_fd);
+
+    const stage = try std.fmt.allocPrint(gpa, ".{s}.new", .{t.name});
+    defer gpa.free(stage);
+    sys.unlinkat(ver_fd, stage, 0) catch |err| switch (err) {
         error.NotFound => {},
-        else => return .{ .err = try pathMsg(gpa, new_path, err) },
+        else => return .{ .err = try pathMsg(gpa, stage, err) },
     };
 
-    {
+    const staged = blk: {
         const from = eb.openRegularFile(program) catch |err| {
             return .{ .err = try pathMsg(gpa, program, err) };
         };
         defer sys.close(from);
-        const to = switch (try createNew(gpa, new_path, 0o755)) {
-            .err => |e| return .{ .err = e },
-            .ok => |fd| fd,
+        const to = sys.openat(ver_fd, stage, .{
+            .ACCMODE = .RDWR,
+            .CREAT = true,
+            .EXCL = true,
+            .NOFOLLOW = true,
+        }, 0o755) catch |err| {
+            return .{ .err = try pathMsg(gpa, stage, err) };
         };
         defer sys.close(to);
-        if (copyFd(from, to)) |_| {} else |err| {
-            return .{ .err = try pathMsg(gpa, new_path, err) };
-        }
-        sys.fsync(to) catch |err| {
-            return .{ .err = try pathMsg(gpa, new_path, err) };
+        copyFd(from, to) catch |err| {
+            return .{ .err = try pathMsg(gpa, stage, err) };
         };
-    }
+        sys.fsync(to) catch |err| {
+            return .{ .err = try pathMsg(gpa, stage, err) };
+        };
+        const written = idOfFd(to) orelse {
+            return .{ .err = try std.fmt.allocPrint(gpa, "{s}: cannot stat the new program", .{stage}) };
+        };
+        if (!childIs(ver_fd, stage, written)) {
+            return .{ .err = try std.fmt.allocPrint(gpa, "{s}: staging file was replaced", .{path}) };
+        }
+        const exec_fd = sys.openat(ver_fd, stage, .{
+            .ACCMODE = .RDONLY,
+            .NOFOLLOW = true,
+        }, 0) catch |err| {
+            return .{ .err = try pathMsg(gpa, stage, err) };
+        };
+        const exec_id = idOfFd(exec_fd) orelse {
+            sys.close(exec_fd);
+            return .{ .err = try std.fmt.allocPrint(gpa, "{s}: cannot stat the new program", .{stage}) };
+        };
+        if (!fileIdEql(written, exec_id)) {
+            sys.close(exec_fd);
+            return .{ .err = try std.fmt.allocPrint(gpa, "{s}: staging file was replaced", .{path}) };
+        }
+        // Close the writable fd before leaving the block so exec is not ETXTBSY.
+        break :blk .{ .id = written, .exec_fd = exec_fd };
+    };
+    defer sys.close(staged.exec_fd);
+    _ = linux.fcntl(staged.exec_fd, linux.F.SETFD, 0);
 
-    switch (try versionOk(gpa, new_path, t.version)) {
+    const display = try std.fmt.allocPrint(gpa, "{s}/.{s}.new", .{ std.fs.path.dirname(path) orelse path, t.name });
+    defer gpa.free(display);
+    switch (try versionOk(gpa, staged.exec_fd, display, t.version, timeoutMs(inst))) {
         .err => |e| {
-            sys.unlinkat(fsx.cwd, new_path, 0) catch {};
+            if (childIs(ver_fd, stage, staged.id)) sys.unlinkat(ver_fd, stage, 0) catch {};
             return .{ .err = e };
         },
         .ok => {},
     }
-    sys.renameat(fsx.cwd, new_path, fsx.cwd, path) catch |err| {
+    if (!childIs(ver_fd, stage, staged.id)) {
+        return .{ .err = try std.fmt.allocPrint(gpa, "{s}: staging file was replaced", .{display}) };
+    }
+    sys.renameat(ver_fd, stage, ver_fd, t.name) catch |err| {
         return .{ .err = try pathMsg(gpa, path, err) };
     };
     const msg = try std.fmt.allocPrint(gpa, "{s} {s}: installed at {s}", .{ t.name, t.version, path });
@@ -295,6 +358,104 @@ fn createNew(gpa: Allocator, path: []const u8, mode: linux.mode_t) Allocator.Err
         return .{ .err = try pathMsg(gpa, path, err) };
     };
     return .{ .ok = fd };
+}
+
+fn versionTokenOk(s: []const u8) bool {
+    if (!singlePathSegment(s)) return false;
+    for (s) |c| if (c <= 0x20 or c == 0x7f) return false;
+    return true;
+}
+
+fn linkedAncestor(gpa: Allocator, root: []const u8, name: []const u8, version: []const u8) Allocator.Error!?[]u8 {
+    const name_dir = try std.fs.path.join(gpa, &.{ root, name });
+    defer gpa.free(name_dir);
+    if (fsx.statAt(fsx.cwd, name_dir, false)) |st| {
+        if (!st.isDir()) return try std.fmt.allocPrint(gpa, "{s}: not a real directory", .{name_dir});
+    } else |err| switch (err) {
+        error.NotFound => return null,
+        else => return try pathMsg(gpa, name_dir, err),
+    }
+    const ver_dir = try std.fs.path.join(gpa, &.{ name_dir, version });
+    defer gpa.free(ver_dir);
+    if (fsx.statAt(fsx.cwd, ver_dir, false)) |st| {
+        if (!st.isDir()) return try std.fmt.allocPrint(gpa, "{s}: not a real directory", .{ver_dir});
+    } else |err| switch (err) {
+        error.NotFound => {},
+        else => return try pathMsg(gpa, ver_dir, err),
+    }
+    return null;
+}
+
+fn fdIsDir(fd: sys.fd_t) bool {
+    var stx: linux.Statx = std.mem.zeroes(linux.Statx);
+    if (linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .TYPE = true }, &stx)) != .SUCCESS) return false;
+    const ifmt: u16 = 0o170000;
+    const ifdir: u16 = 0o040000;
+    return (stx.mode & ifmt) == ifdir;
+}
+
+fn openChildDir(parent: sys.fd_t, name: []const u8) sys.Error!sys.fd_t {
+    const fd = try sys.openat(parent, name, .{
+        .ACCMODE = .RDONLY,
+        .NOFOLLOW = true,
+    }, 0);
+    if (!fdIsDir(fd)) {
+        sys.close(fd);
+        return error.NotDir;
+    }
+    return fd;
+}
+
+fn ensureChildDir(parent: sys.fd_t, name: []const u8, mode: linux.mode_t) sys.Error!sys.fd_t {
+    var zbuf: [sys.path_max:0]u8 = undefined;
+    const z = try sys.z(&zbuf, name);
+    return openChildDir(parent, name) catch |err| switch (err) {
+        error.NotFound => {
+            _ = sys.call(linux.mkdirat, .{ parent, z.ptr, mode }) catch |mk| switch (mk) {
+                error.Exists => {},
+                else => return mk,
+            };
+            return openChildDir(parent, name);
+        },
+        else => return err,
+    };
+}
+
+const FileId = struct {
+    dev_major: u32,
+    dev_minor: u32,
+    ino: u64,
+};
+
+fn fileIdEql(a: FileId, b: FileId) bool {
+    return a.dev_major == b.dev_major and a.dev_minor == b.dev_minor and a.ino == b.ino;
+}
+
+fn idStatx(dir: sys.fd_t, path_z: [*:0]const u8, flags: u32) ?FileId {
+    var stx: linux.Statx = std.mem.zeroes(linux.Statx);
+    if (linux.errno(linux.statx(dir, path_z, flags, .{ .TYPE = true, .INO = true }, &stx)) != .SUCCESS) return null;
+    return .{ .dev_major = stx.dev_major, .dev_minor = stx.dev_minor, .ino = stx.ino };
+}
+
+fn idOfFd(fd: sys.fd_t) ?FileId {
+    return idStatx(fd, "", linux.AT.EMPTY_PATH);
+}
+
+fn idOfChild(dir: sys.fd_t, name: []const u8) ?FileId {
+    var zbuf: [sys.path_max:0]u8 = undefined;
+    const z = sys.z(&zbuf, name) catch return null;
+    return idStatx(dir, z.ptr, linux.AT.SYMLINK_NOFOLLOW);
+}
+
+fn childIs(dir: sys.fd_t, name: []const u8, id: FileId) bool {
+    const got = idOfChild(dir, name) orelse return false;
+    return fileIdEql(got, id);
+}
+
+fn timeoutMs(inst: *const Install) u32 {
+    if (inst.timeout_seconds == 0) return 0;
+    const ms = std.math.mul(u64, inst.timeout_seconds, 1000) catch return std.math.maxInt(u32);
+    return std.math.cast(u32, ms) orelse std.math.maxInt(u32);
 }
 
 fn fetch(gpa: Allocator, inst: *const Install, t: *const InstallTool, to: []const u8) Allocator.Error!Fail {
@@ -370,9 +531,13 @@ fn downloadHttps(gpa: Allocator, inst: *const Install, url: []const u8, out: sys
             const req: linux.timespec = .{ .sec = 0, .nsec = 20 * std.time.ns_per_ms };
             _ = linux.nanosleep(&req, null);
         }
-        if (!ctx.cancel_requested.load(.acquire)) {
-            group.await(io) catch {};
+        // cancel does not join. Wait until httpTask stores done before
+        // deinit of client/io or close of out.
+        while (!ctx.done.load(.acquire)) {
+            const req: linux.timespec = .{ .sec = 0, .nsec = 20 * std.time.ns_per_ms };
+            _ = linux.nanosleep(&req, null);
         }
+        group.await(io) catch {};
     } else |_| {
         httpTask(&ctx);
     }
@@ -559,50 +724,119 @@ fn takeMember(gpa: Allocator, asset: []const u8, member: []const u8, to: []const
     return .{ .err = try std.fmt.allocPrint(gpa, "{s}: has no {s}", .{ asset, member }) };
 }
 
-fn versionOk(gpa: Allocator, path: []const u8, version: []const u8) Allocator.Error!Fail {
-    const abs = if (path.len > 0 and path[0] == '/')
-        try gpa.dupe(u8, path)
+fn versionFieldMatches(stdout: []const u8, version: []const u8) bool {
+    if (!versionTokenOk(version)) return false;
+    var i: usize = 0;
+    while (i < stdout.len) {
+        while (i < stdout.len and isAsciiWs(stdout[i])) i += 1;
+        const start = i;
+        while (i < stdout.len and !isAsciiWs(stdout[i])) i += 1;
+        if (start < i and std.mem.eql(u8, stdout[start..i], version)) return true;
+    }
+    return false;
+}
+
+fn versionOk(gpa: Allocator, exec_fd: sys.fd_t, display: []const u8, version: []const u8, timeout_ms: u32) Allocator.Error!Fail {
+    if (!versionTokenOk(version)) {
+        return .{ .err = try std.fmt.allocPrint(gpa, "{s}: version must be one non-empty token", .{display}) };
+    }
+    // Run the open inode with execveat(AT_EMPTY_PATH). A path exec would
+    // follow a symlink swapped in after the write, and /proc/self/fd is
+    // closed by the process runner before exec.
+    const disp_z = try gpa.dupeSentinel(u8, display, 0);
+    defer gpa.free(disp_z);
+    const flag_z = try gpa.dupeSentinel(u8, "--version", 0);
+    defer gpa.free(flag_z);
+    var argv = [_:null]?[*:0]const u8{ disp_z.ptr, flag_z.ptr };
+    const path_env: [*:0]const u8 = "PATH=/usr/bin:/bin";
+    const lc_env: [*:0]const u8 = "LC_ALL=C";
+    var envp = [_:null]?[*:0]const u8{ path_env, lc_env };
+
+    var pipes: [2]sys.fd_t = undefined;
+    if (linux.errno(linux.pipe2(&pipes, .{ .CLOEXEC = true, .NONBLOCK = true })) != .SUCCESS) {
+        return .{ .err = try std.fmt.allocPrint(gpa, "cannot run {s} --version: cannot create a pipe", .{display}) };
+    }
+    const rd: sys.fd_t = pipes[0];
+    const wr: sys.fd_t = pipes[1];
+
+    const pid_rc = linux.fork();
+    if (linux.errno(pid_rc) != .SUCCESS) {
+        sys.close(rd);
+        sys.close(wr);
+        const detail = try eb.formatErrno(gpa, linux.errno(pid_rc));
+        defer gpa.free(detail);
+        return .{ .err = try std.fmt.allocPrint(gpa, "cannot run {s} --version: {s}", .{ display, detail }) };
+    }
+    if (pid_rc == 0) {
+        _ = linux.setsid();
+        sys.close(rd);
+        _ = linux.dup2(wr, 1);
+        sys.close(wr);
+        const null_fd = linux.open("/dev/null", .{ .ACCMODE = .WRONLY, .CLOEXEC = true }, 0);
+        if (linux.errno(null_fd) == .SUCCESS) {
+            _ = linux.dup2(@intCast(null_fd), 2);
+            _ = linux.close(@intCast(null_fd));
+        }
+        _ = linux.execveat(exec_fd, "", &argv, &envp, .{ .SYMLINK_NOFOLLOW = true, .EMPTY_PATH = true });
+        linux.exit_group(127);
+    }
+    sys.close(wr);
+    const pid: linux.pid_t = @intCast(pid_rc);
+
+    var out_buf: std.ArrayList(u8) = .empty;
+    defer out_buf.deinit(gpa);
+    var tmp: [4096]u8 = undefined;
+    const start = eb.monotonicNs();
+    const limit: ?i128 = if (timeout_ms == 0) null else @as(i128, timeout_ms) * 1_000_000;
+    var status: i32 = 0;
+    var reaped = false;
+    var timed_out = false;
+    while (true) {
+        if (!reaped) {
+            const w = linux.waitpid(pid, &status, linux.W.NOHANG);
+            const we = linux.errno(w);
+            if (we == .INTR) continue;
+            if (we == .SUCCESS and w != 0) reaped = true;
+        }
+        const n = linux.read(rd, &tmp, tmp.len);
+        const re = linux.errno(n);
+        if (re == .INTR) continue;
+        if (re == .SUCCESS and n > 0) {
+            const room = (1 << 20) -| out_buf.items.len;
+            if (room > 0) out_buf.appendSlice(gpa, tmp[0..@min(n, room)]) catch {
+                _ = linux.kill(pid, linux.SIG.KILL);
+                _ = linux.waitpid(pid, &status, 0);
+                sys.close(rd);
+                return error.OutOfMemory;
+            };
+            continue;
+        }
+        if (reaped and re == .SUCCESS and n == 0) break;
+        if (limit) |lim| {
+            if (eb.monotonicNs() - start >= lim) {
+                _ = linux.kill(pid, linux.SIG.KILL);
+                _ = linux.waitpid(pid, &status, 0);
+                timed_out = true;
+                break;
+            }
+        }
+        var req = linux.timespec{ .sec = 0, .nsec = 20 * 1000 * 1000 };
+        _ = linux.nanosleep(&req, null);
+    }
+    sys.close(rd);
+    if (timed_out) return .{ .err = try std.fmt.allocPrint(gpa, "{s} --version timed out", .{display}) };
+    const raw: u32 = @bitCast(status);
+    const term: zc.proc.Term = if (linux.W.IFSIGNALED(raw))
+        .{ .signaled = @intCast(@backingInt(linux.W.TERMSIG(raw))) }
     else
-        fsx.absPath(gpa, path) catch |err| {
-            return .{ .err = try std.fmt.allocPrint(gpa, "cannot run {s} --version: {s}", .{ path, @errorName(err) }) };
-        };
-    defer gpa.free(abs);
-    const argv = [_][]const u8{ abs, "--version" };
-    const ran = zc.proc.run(gpa, abs, &argv, currentEnvp(), .{
-        .stdout_limit = 1 << 20,
-        .stderr_limit = 0,
-        .timeout_ms = null,
-        .new_session = false,
-        .exec_error = true,
-    }) catch |err| {
-        if (err == error.OutOfMemory) return error.OutOfMemory;
-        const inner = if (asSys(err)) |se| try eb.formatOsError(gpa, se) else try gpa.dupe(u8, @errorName(err));
-        defer gpa.free(inner);
-        return .{ .err = try std.fmt.allocPrint(gpa, "cannot run {s} --version: {s}", .{ path, inner }) };
-    };
-    defer ran.deinit(gpa);
-    const ok = ran.term == .exited and ran.term.exited == 0 and std.mem.indexOf(u8, ran.stdout, version) != null;
+        .{ .exited = linux.W.EXITSTATUS(raw) };
+    const ok = term == .exited and term.exited == 0 and versionFieldMatches(out_buf.items, version);
     if (ok) return .{ .ok = {} };
-    const status = try statusText(gpa, ran.term);
-    defer gpa.free(status);
-    const shown = trimAscii(ran.stdout);
-    return .{ .err = try std.fmt.allocPrint(gpa, "{s} --version exited {s} and printed `{s}`, not version {s}", .{ path, status, shown, version }) };
+    const st = try statusText(gpa, term);
+    defer gpa.free(st);
+    const shown = trimAscii(out_buf.items);
+    return .{ .err = try std.fmt.allocPrint(gpa, "{s} --version exited {s} and printed `{s}`, not version {s}", .{ display, st, shown, version }) };
 }
-
-fn asSys(err: zc.proc.Error) ?sys.Error {
-    return switch (err) {
-        error.OutOfMemory, error.StreamTooLong, error.TimedOut, error.Canceled, error.NotAbsolute => null,
-        else => |e| e,
-    };
-}
-
-fn currentEnvp() zc.proc.Envp {
-    return @ptrCast(c.environ);
-}
-
-const c = struct {
-    extern "c" var environ: [*:null]?[*:0]u8;
-};
 
 const FdReader = struct {
     fd: sys.fd_t,

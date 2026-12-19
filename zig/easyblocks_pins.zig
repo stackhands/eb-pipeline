@@ -58,12 +58,15 @@ pub const Store = struct {
         var argv: std.ArrayList([]const u8) = .empty;
         defer argv.deinit(self.gpa);
         try argv.append(self.gpa, self.git);
+        try argv.append(self.gpa, "--no-replace-objects");
+        try argv.append(self.gpa, "-c");
+        try argv.append(self.gpa, "protocol.ext.allow=never");
         try argv.append(self.gpa, "--git-dir");
         try argv.append(self.gpa, gdir);
         try argv.appendSlice(self.gpa, args);
         const shown = try joinShown(self.gpa, args);
         defer self.gpa.free(shown);
-        return runGit(self.gpa, self.git, argv.items, shown, check, self.timeout_seconds, envp, true);
+        return runGit(self.gpa, self.git, argv.items, shown, check, self.timeout_seconds, envp);
     }
 };
 
@@ -131,31 +134,33 @@ fn termOk(term: zc.proc.Term) bool {
 
 const Resolved = struct { path: []const u8, owned: ?[]u8 };
 
-fn resolveExe(gpa: Allocator, exe: []const u8, envp: zc.proc.Envp) Allocator.Error!?Resolved {
-    if (exe.len > 0 and exe[0] == '/') return .{ .path = exe, .owned = null };
-    const env = zc.env.Env.fromEnvp(envp);
-    const found = try zc.proc.resolveExecutable(gpa, exe, env.get("PATH"));
-    return if (found) |p| .{ .path = p, .owned = p } else null;
-}
-
-fn gitEnv(gpa: Allocator, base: zc.proc.Envp, store: bool) (Allocator.Error || error{InvalidArgument})!zc.env.Builder {
+fn gitEnv(gpa: Allocator, base: zc.proc.Envp) (Allocator.Error || error{InvalidArgument})!zc.env.Builder {
     var b = try zc.env.Builder.fromEnv(gpa, zc.env.Env.fromEnvp(base));
     errdefer b.deinit();
     try b.set("GIT_CONFIG_NOSYSTEM", "1");
     try b.set("GIT_CONFIG_GLOBAL", "/dev/null");
-    if (store) {
-        try b.set("GIT_TERMINAL_PROMPT", "0");
-        try b.set("LC_ALL", "C");
-        const drop = [_][]const u8{
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_INDEX_FILE",
-            "GIT_COMMON_DIR",
-            "GIT_OBJECT_DIRECTORY",
-            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        };
-        for (drop) |n| b.unset(n);
-    }
+    try b.set("GIT_TERMINAL_PROMPT", "0");
+    try b.set("LC_ALL", "C");
+    try b.set("GIT_NO_REPLACE_OBJECTS", "1");
+    const drop = [_][]const u8{
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_EXEC_PATH",
+        "GIT_SSH",
+        "GIT_SSH_COMMAND",
+        "GIT_TEMPLATE_DIR",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_NAMESPACE",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_PROXY_COMMAND",
+    };
+    for (drop) |n| b.unset(n);
     return b;
 }
 
@@ -167,13 +172,11 @@ fn runGit(
     check: bool,
     timeout_seconds: ?u64,
     envp: zc.proc.Envp,
-    full_env: bool,
 ) Allocator.Error!GitResult {
-    const resolved = (try resolveExe(gpa, git, envp)) orelse {
-        return .{ .err = try std.fmt.allocPrint(gpa, "cannot run {s}: No such file or directory (os error 2)", .{git}) };
-    };
-    defer if (resolved.owned) |p| gpa.free(p);
-    var env_b = gitEnv(gpa, envp, full_env) catch |e| switch (e) {
+    if (git.len == 0 or git[0] != '/') {
+        return .{ .err = try std.fmt.allocPrint(gpa, "cannot run {s}: git path must be absolute", .{git}) };
+    }
+    var env_b = gitEnv(gpa, envp) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return .{ .err = try std.fmt.allocPrint(gpa, "cannot run {s}: {s}", .{ git, @errorName(e) }) },
     };
@@ -182,7 +185,7 @@ fn runGit(
         error.OutOfMemory => return error.OutOfMemory,
         else => return .{ .err = try std.fmt.allocPrint(gpa, "cannot run {s}: {s}", .{ git, @errorName(e) }) },
     };
-    const ran = zc.proc.run(gpa, resolved.path, argv, child_env, .{
+    const ran = zc.proc.run(gpa, git, argv, child_env, .{
         .stdin = null,
         .stdout_limit = 1 << 30,
         .stderr_limit = 8 << 20,
@@ -209,35 +212,75 @@ fn runGit(
     return .{ .ok = ran };
 }
 
+fn dirTrusted(st: fsx.Stat) bool {
+    if (!st.isDir()) return false;
+    if (st.uid == linux.geteuid()) return (st.perm() & 0o002) == 0;
+    if (st.uid != 0) return false;
+    if ((st.perm() & linux.S.ISVTX) != 0) return true;
+    return (st.perm() & 0o022) == 0;
+}
+
+fn lstatChild(dirfd: sys.fd_t, name: []const u8) sys.Error!fsx.Stat {
+    return fsx.statAt(dirfd, name, false);
+}
+
 fn realDirs(gpa: Allocator, path: []const u8) (Allocator.Error)!union(enum) { ok: void, err: []u8 } {
     if (path.len == 0 or path[0] != '/') {
         return .{ .err = try std.fmt.allocPrint(gpa, "{s} is not a real directory", .{path}) };
     }
+    const root = sys.openat(fsx.cwd, "/", .{
+        .ACCMODE = .RDONLY,
+        .DIRECTORY = true,
+        .NOFOLLOW = true,
+    }, 0) catch |e| {
+        const raw = try eb.formatOsError(gpa, e);
+        defer gpa.free(raw);
+        return .{ .err = try std.fmt.allocPrint(gpa, "cannot read /: {s}", .{raw}) };
+    };
+    var dirfd = root;
+    defer sys.close(dirfd);
     var cur: std.ArrayList(u8) = .empty;
     defer cur.deinit(gpa);
     var it = std.mem.tokenizeScalar(u8, path, '/');
     while (it.next()) |comp| {
         try cur.append(gpa, '/');
         try cur.appendSlice(gpa, comp);
-        if (fsx.statAt(fsx.cwd, cur.items, false)) |st| {
-            if (!st.isDir()) {
+        var zbuf: [sys.path_max:0]u8 = undefined;
+        const zp = sys.z(&zbuf, comp) catch |ze| {
+            const raw = try eb.formatOsError(gpa, ze);
+            defer gpa.free(raw);
+            return .{ .err = try std.fmt.allocPrint(gpa, "cannot make {s}: {s}", .{ cur.items, raw }) };
+        };
+        if (lstatChild(dirfd, comp)) |st| {
+            if (!dirTrusted(st)) {
                 return .{ .err = try std.fmt.allocPrint(gpa, "{s} is not a real directory", .{cur.items}) };
             }
         } else |e| switch (e) {
             error.NotFound => {
-                var zbuf: [sys.path_max:0]u8 = undefined;
-                const zp = sys.z(&zbuf, cur.items) catch |ze| {
-                    const raw = try eb.formatOsError(gpa, ze);
-                    defer gpa.free(raw);
-                    return .{ .err = try std.fmt.allocPrint(gpa, "cannot make {s}: {s}", .{ cur.items, raw }) };
-                };
-                if (sys.call(linux.mkdirat, .{ fsx.cwd, zp.ptr, @as(linux.mode_t, 0o777) })) |_| {} else |me| switch (me) {
-                    error.Exists => {},
+                if (sys.call(linux.mkdirat, .{ dirfd, zp.ptr, @as(linux.mode_t, 0o700) })) |_| {} else |me| switch (me) {
+                    error.Exists => {
+                        const again = lstatChild(dirfd, comp) catch |se| {
+                            const raw = try eb.formatOsError(gpa, se);
+                            defer gpa.free(raw);
+                            return .{ .err = try std.fmt.allocPrint(gpa, "cannot read {s}: {s}", .{ cur.items, raw }) };
+                        };
+                        if (!dirTrusted(again)) {
+                            return .{ .err = try std.fmt.allocPrint(gpa, "{s} is not a real directory", .{cur.items}) };
+                        }
+                    },
                     else => {
                         const raw = try eb.formatOsError(gpa, me);
                         defer gpa.free(raw);
                         return .{ .err = try std.fmt.allocPrint(gpa, "cannot make {s}: {s}", .{ cur.items, raw }) };
                     },
+                }
+                const made = lstatChild(dirfd, comp) catch |se| {
+                    const raw = try eb.formatOsError(gpa, se);
+                    defer gpa.free(raw);
+                    return .{ .err = try std.fmt.allocPrint(gpa, "cannot read {s}: {s}", .{ cur.items, raw }) };
+                };
+                if (!dirTrusted(made)) {
+                    return .{ .err = try std.fmt.allocPrint(gpa, "{s} is not a real directory", .{cur.items}) };
                 }
             },
             else => {
@@ -246,6 +289,17 @@ fn realDirs(gpa: Allocator, path: []const u8) (Allocator.Error)!union(enum) { ok
                 return .{ .err = try std.fmt.allocPrint(gpa, "cannot read {s}: {s}", .{ cur.items, raw }) };
             },
         }
+        const next = sys.openat(dirfd, comp, .{
+            .ACCMODE = .RDONLY,
+            .DIRECTORY = true,
+            .NOFOLLOW = true,
+        }, 0) catch |oe| {
+            const raw = try eb.formatOsError(gpa, oe);
+            defer gpa.free(raw);
+            return .{ .err = try std.fmt.allocPrint(gpa, "cannot read {s}: {s}", .{ cur.items, raw }) };
+        };
+        sys.close(dirfd);
+        dirfd = next;
     }
     return .{ .ok = {} };
 }
@@ -254,18 +308,32 @@ fn initialise(self: *const Store, envp: zc.proc.Envp) (Allocator.Error)!?[]u8 {
     const gdir = try self.gitDir();
     defer self.gpa.free(gdir);
     var missing = false;
-    if (fsx.statAt(fsx.cwd, gdir, false)) |st| {
-        if (!st.isDir()) return try std.fmt.allocPrint(self.gpa, "{s} is not a real bare repository", .{gdir});
-    } else |_| {
-        missing = true;
+    if (lstatChild(fsx.cwd, gdir)) |st| {
+        if (!dirTrusted(st)) return try std.fmt.allocPrint(self.gpa, "{s} is not a real bare repository", .{gdir});
+    } else |e| switch (e) {
+        error.NotFound => missing = true,
+        else => {
+            const raw = try eb.formatOsError(self.gpa, e);
+            defer self.gpa.free(raw);
+            return try std.fmt.allocPrint(self.gpa, "cannot read {s}: {s}", .{ gdir, raw });
+        },
     }
     if (missing) {
         switch (try realDirs(self.gpa, self.root)) {
             .ok => {},
             .err => |e| return e,
         }
-        const argv = [_][]const u8{ self.git, "init", "--quiet", "--bare", gdir };
-        const ran = switch (try runGit(self.gpa, self.git, &argv, "git init", false, null, envp, false)) {
+        const argv = [_][]const u8{
+            self.git,
+            "--no-replace-objects",
+            "-c",
+            "protocol.ext.allow=never",
+            "init",
+            "--quiet",
+            "--bare",
+            gdir,
+        };
+        const ran = switch (try runGit(self.gpa, self.git, &argv, "git init", false, null, envp)) {
             .err => |e| return e,
             .ok => |r| r,
         };
@@ -274,6 +342,11 @@ fn initialise(self: *const Store, envp: zc.proc.Envp) (Allocator.Error)!?[]u8 {
             const err_txt = try lossyTrim(self.gpa, ran.stderr);
             defer self.gpa.free(err_txt);
             return try std.fmt.allocPrint(self.gpa, "git init --bare {s} failed: {s}", .{ gdir, err_txt });
+        }
+        if (lstatChild(fsx.cwd, gdir)) |st| {
+            if (!dirTrusted(st)) return try std.fmt.allocPrint(self.gpa, "{s} is not a real bare repository", .{gdir});
+        } else |_| {
+            return try std.fmt.allocPrint(self.gpa, "{s} is not a real bare repository", .{gdir});
         }
     }
     const bare = switch (try self.gitCmd(&.{ "rev-parse", "--is-bare-repository" }, true, envp)) {
@@ -347,8 +420,8 @@ fn freePaths(gpa: Allocator, paths: *std.ArrayList([]u8)) void {
 fn publish(gpa: Allocator, target: []const u8, content: []const u8) (Allocator.Error)!?[]u8 {
     var want: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(content, &want, .{});
-    if (fsx.statAt(fsx.cwd, target, false)) |st| {
-        if (!st.isReg()) return try std.fmt.allocPrint(gpa, "{s} is not a regular file", .{target});
+    if (lstatChild(fsx.cwd, target)) |st| {
+        if (!st.isReg() or st.isLink()) return try std.fmt.allocPrint(gpa, "{s} is not a regular file", .{target});
         const have = eb.readRegularFile(gpa, target, 1 << 30) catch |e| {
             if (e == error.OutOfMemory) return error.OutOfMemory;
             const raw = if (e == error.StreamTooLong) try gpa.dupe(u8, "stream too long") else try eb.formatOsError(gpa, e);
@@ -358,9 +431,18 @@ fn publish(gpa: Allocator, target: []const u8, content: []const u8) (Allocator.E
         defer gpa.free(have);
         var got: [32]u8 = undefined;
         std.crypto.hash.sha2.Sha256.hash(have, &got, .{});
-        if (std.mem.eql(u8, &got, &want)) return null;
-        return try std.fmt.allocPrint(gpa, "{s} is in the cache with other content; refusing to replace it", .{target});
-    } else |_| {}
+        if (!std.mem.eql(u8, &got, &want)) {
+            return try std.fmt.allocPrint(gpa, "{s} is in the cache with other content; refusing to replace it", .{target});
+        }
+        return null;
+    } else |e| switch (e) {
+        error.NotFound => {},
+        else => {
+            const raw = try eb.formatOsError(gpa, e);
+            defer gpa.free(raw);
+            return try std.fmt.allocPrint(gpa, "cannot read {s}: {s}", .{ target, raw });
+        },
+    }
     const parent = std.fs.path.dirname(target) orelse return try gpa.dupe(u8, "a cache file has a directory");
     switch (try realDirs(gpa, parent)) {
         .ok => {},
@@ -383,6 +465,7 @@ fn writeNew(tmp: []const u8, target: []const u8, content: []const u8) sys.Error!
         .ACCMODE = .WRONLY,
         .CREAT = true,
         .EXCL = true,
+        .NOFOLLOW = true,
     }, 0o444);
     var open_fd = true;
     defer if (open_fd) sys.close(fd);
@@ -391,6 +474,15 @@ fn writeNew(tmp: []const u8, target: []const u8, content: []const u8) sys.Error!
     sys.close(fd);
     open_fd = false;
     try sys.renameat(fsx.cwd, tmp, fsx.cwd, target);
+    if (std.fs.path.dirname(target)) |parent| {
+        const dfd = try sys.openat(fsx.cwd, parent, .{
+            .ACCMODE = .RDONLY,
+            .DIRECTORY = true,
+            .NOFOLLOW = true,
+        }, 0);
+        defer sys.close(dfd);
+        try sys.fsync(dfd);
+    }
 }
 
 fn pathUnsafe(rel: []const u8) bool {
@@ -634,6 +726,13 @@ fn freeArgs(gpa: Allocator, args: *std.ArrayList([]u8)) void {
     args.* = .empty;
 }
 
+fn pinOwns(pins: []const Pin, idx: usize) bool {
+    for (pins) |p| {
+        if (idx >= p.at and idx < p.at + p.width) return true;
+    }
+    return false;
+}
+
 /// `line` with each easyblocks pin replaced by the files `provider` gives.
 /// `provider.files` appends path slices and returns an owned error string, or null.
 pub fn rewrite(gpa: Allocator, line: *const list_mod.ListLine, provider: anytype) !RewriteResult {
@@ -649,6 +748,7 @@ pub fn rewrite(gpa: Allocator, line: *const list_mod.ListLine, provider: anytype
     var paths: std.ArrayList([]const u8) = .empty;
     defer paths.deinit(gpa);
     var first: ?usize = null;
+    var saw: usize = 0;
     var i: usize = 0;
     while (i < line.args.len) {
         const a = line.args[i];
@@ -658,6 +758,7 @@ pub fn rewrite(gpa: Allocator, line: *const list_mod.ListLine, provider: anytype
             break;
         };
         if (pin_here) |p| {
+            saw += 1;
             if (first == null) first = args.items.len;
             if (try provider.files(p.value, &paths)) |e| {
                 freeArgs(gpa, &args);
@@ -676,13 +777,19 @@ pub fn rewrite(gpa: Allocator, line: *const list_mod.ListLine, provider: anytype
                 freeArgs(gpa, &args);
                 return .{ .err = try gpa.dupe(u8, "--include-easyblocks has no paths") };
             }
-            var it = std.mem.splitScalar(u8, line.args[i + 1], ',');
-            while (it.next()) |part| try paths.append(gpa, part);
-            i += 1;
+            if (!pinOwns(pins, i + 1)) {
+                var it = std.mem.splitScalar(u8, line.args[i + 1], ',');
+                while (it.next()) |part| try paths.append(gpa, part);
+                i += 1;
+            }
         } else {
             try args.append(gpa, try gpa.dupe(u8, a));
         }
         i += 1;
+    }
+    if (saw != pins.len) {
+        freeArgs(gpa, &args);
+        return .{ .err = try gpa.dupe(u8, "easyblocks pin was not rewritten") };
     }
     const at = first orelse {
         freeArgs(gpa, &args);

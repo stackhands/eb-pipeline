@@ -13,13 +13,102 @@ const Allocator = std.mem.Allocator;
 
 const help_text = @embedFile("eb_cvmfs_help");
 const timeout_exit: u8 = 124;
+const transaction_open_exit: u8 = 3;
 const max_timeout_seconds: u64 = @intCast(std.math.maxInt(i32));
 const termination_grace_secs: u64 = 1;
 const termination_grace_ns: i128 = @as(i128, termination_grace_secs) * 1_000_000_000;
+const server_op_timeout_secs: u64 = 900;
+const unkillable_grace_ns: i128 = 5 * 1_000_000_000;
+
+var fatal_sig: i32 = 0;
+
+fn onFatalSig(sig: linux.SIG) callconv(.c) void {
+    @atomicStore(i32, &fatal_sig, @intCast(@backingInt(sig)), .monotonic);
+}
+
+fn fatalSig() i32 {
+    return @atomicLoad(i32, &fatal_sig, .monotonic);
+}
+
+fn signalExit(sig: i32) u8 {
+    if (sig <= 0) return 1;
+    const code: i32 = 128 + sig;
+    if (code > 255) return 1;
+    return @intCast(code);
+}
+
+fn assignSignalHandler(act: *linux.Sigaction, handler: linux.Sigaction.handler_fn) void {
+    const HandlerT = @TypeOf(@as(linux.Sigaction, undefined).handler);
+    const is_fn_ptr = comptime switch (@typeInfo(HandlerT)) {
+        .pointer, .optional => true,
+        else => false,
+    };
+    if (comptime is_fn_ptr) {
+        act.handler = handler;
+    } else {
+        act.handler = .{ .handler = handler };
+    }
+}
+
+fn setDefaultDisposition(sig: anytype) void {
+    var act = std.mem.zeroes(linux.Sigaction);
+    _ = linux.sigaction(sig, &act, null);
+}
+
+fn installParentSignals() void {
+    setDefaultDisposition(linux.SIG.CHLD);
+    var act = std.mem.zeroes(linux.Sigaction);
+    assignSignalHandler(&act, &onFatalSig);
+    _ = linux.sigaction(linux.SIG.HUP, &act, null);
+    _ = linux.sigaction(linux.SIG.INT, &act, null);
+    _ = linux.sigaction(linux.SIG.TERM, &act, null);
+}
+
+fn armDeathsig(parent_pid: usize) void {
+    const pr_set_pdeathsig: usize = 1;
+    _ = linux.syscall5(.prctl, pr_set_pdeathsig, @backingInt(linux.SIG.KILL), 0, 0, 0);
+    if (linux.syscall0(.getppid) != parent_pid) linux.exit_group(127);
+}
+
+fn childPrepare(parent_pid: usize, exec_pipe_wr: sys.fd_t, own_group: bool) void {
+    armDeathsig(parent_pid);
+    setDefaultDisposition(linux.SIG.CHLD);
+    setDefaultDisposition(linux.SIG.HUP);
+    setDefaultDisposition(linux.SIG.INT);
+    setDefaultDisposition(linux.SIG.TERM);
+    // A private group is only for a timed command, so the timeout can kill
+    // that group. With no timeout the child stays in the caller's group.
+    if (!own_group) return;
+    const pg_rc = linux.syscall2(.setpgid, 0, 0);
+    const pg_e = linux.errno(pg_rc);
+    if (pg_e != .SUCCESS) {
+        const e_code: i32 = @intCast(@backingInt(pg_e));
+        const bytes = std.mem.asBytes(&e_code);
+        _ = linux.write(exec_pipe_wr, bytes.ptr, bytes.len);
+        linux.exit_group(127);
+    }
+}
+
+const tiocgpgrp: usize = 0x540F;
+const tiocspgrp: usize = 0x5410;
+
+fn ttySetForeground(pgid: linux.pid_t) ?linux.pid_t {
+    var old: i32 = 0;
+    if (linux.errno(linux.syscall3(.ioctl, 0, tiocgpgrp, @intFromPtr(&old))) != .SUCCESS or old <= 0) return null;
+    var next: i32 = pgid;
+    if (linux.errno(linux.syscall3(.ioctl, 0, tiocspgrp, @intFromPtr(&next))) != .SUCCESS) return null;
+    return old;
+}
+
+fn ttyRestore(pgid: linux.pid_t) void {
+    var next: i32 = pgid;
+    _ = linux.syscall3(.ioctl, 0, tiocspgrp, @intFromPtr(&next));
+}
 
 const Args = struct {
     check: bool = false,
     dry_run: bool = false,
+    abort_stale: bool = false,
     metrics_file: ?[]const u8 = null,
     archive_manifest: ?[]const u8 = null,
     repository: []const u8 = "",
@@ -71,10 +160,15 @@ const MetricsGuard = struct {
         const fd = sys.openat(fsx_cwd, lock_path, .{
             .ACCMODE = .RDWR,
             .CREAT = true,
-        }, 0o666) catch |err| {
+            .CLOEXEC = true,
+            .NOFOLLOW = true,
+        }, 0o600) catch |err| {
             return .{ .err = try eb.formatOsError(gpa, err) };
         };
         errdefer sys.close(fd);
+        if (linux.errno(linux.syscall2(.fchmod, @as(usize, @intCast(fd)), @as(usize, 0o600))) != .SUCCESS) {
+            return .{ .err = try gpa.dupe(u8, "cannot restrict metrics lock mode") };
+        }
 
         const lock_ex: i32 = 2; // Linux LOCK_EX
         _ = sys.call(linux.flock, .{ fd, lock_ex }) catch |err| {
@@ -104,6 +198,7 @@ const ExecEnv = struct {
 };
 
 pub fn main(init: std.process.Init.Minimal) u8 {
+    installParentSignals();
     var arena_state = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena_state.deinit();
     const gpa = arena_state.allocator();
@@ -151,6 +246,8 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     }
     defer if (metrics_opt) |*g| g.deinit();
 
+    if (fatalSig() != 0) return signalExit(fatalSig());
+
     var facts: Facts = .{};
     const code: u8 = switch (run(gpa, &args, &facts, exec_env) catch {
         eb.logLine("eb-cvmfs: out of memory");
@@ -160,6 +257,10 @@ pub fn main(init: std.process.Init.Minimal) u8 {
         .err => |msg| blk: {
             eb.logPrint("eb-cvmfs: {s}", .{msg});
             break :blk 2;
+        },
+        .transaction_open => |msg| blk: {
+            eb.logPrint("eb-cvmfs: {s}", .{msg});
+            break :blk transaction_open_exit;
         },
     };
     facts.exit_code = code;
@@ -296,6 +397,10 @@ fn parse(gpa: Allocator, words: []const []const u8) !ParseResult {
         }
         if (std.mem.eql(u8, word, "--check")) {
             args.check = true;
+            continue;
+        }
+        if (std.mem.eql(u8, word, "--abort-stale")) {
+            args.abort_stale = true;
             continue;
         }
         if (std.mem.eql(u8, word, "--dry-run")) {
@@ -599,6 +704,7 @@ fn escapeLabel(gpa: Allocator, value: []const u8) ![]u8 {
 const RunResult = union(enum) {
     ok: u8,
     err: []u8,
+    transaction_open: []u8,
 };
 
 fn run(gpa: Allocator, args: *const Args, facts: *Facts, env: ExecEnv) !RunResult {
@@ -663,30 +769,45 @@ fn run(gpa: Allocator, args: *const Args, facts: *Facts, env: ExecEnv) !RunResul
     }
 
     // 1. `cvmfs_server list` (captured stdout + stderr)
-    const listed = switch (try runCaptured(gpa, &.{ "cvmfs_server", "list" }, env)) {
+    const listed = switch (try runCaptured(gpa, &.{ "cvmfs_server", "list" }, env, server_op_timeout_secs)) {
         .ok => |out| out,
         .start_err => |se| return .{ .err = try startError(gpa, "cvmfs_server list", se.errno) },
+        .timed_out, .unkillable => return .{ .err = try gpa.dupe(u8, "cvmfs_server list timed out") },
+        .lost_child => return .{ .err = try gpa.dupe(u8, "cvmfs_server list result lost") },
+        .signaled => |sig| return .{ .ok = signalExit(sig) },
     };
     defer {
         gpa.free(listed.stdout);
         gpa.free(listed.stderr);
     }
     if (!listed.status.success()) {
+        if (linux.W.IFSIGNALED(listed.status.raw)) return .{ .ok = listed.status.exitCode() };
         return .{ .err = try commandError(gpa, "cvmfs_server list", listed.status, listed.stderr) };
     }
     if (repositoryInTransaction(listed.stdout, args.repository)) {
-        return .{ .err = try std.fmt.allocPrint(gpa, "repository `{s}` is already in a transaction", .{args.repository}) };
+        if (!args.abort_stale) {
+            return .{ .err = try std.fmt.allocPrint(gpa, "repository `{s}` is already in a transaction", .{args.repository}) };
+        }
+        if (!try runAbort(gpa, args.repository, facts, env)) {
+            return .{ .err = try std.fmt.allocPrint(gpa, "repository `{s}` is already in a transaction and abort failed", .{args.repository}) };
+        }
     }
 
     // 2. `cvmfs_server transaction REPOSITORY`
     const transaction_started = eb.monotonicNs();
-    const tx_status = switch (try runInherited(gpa, &.{ "cvmfs_server", "transaction", args.repository }, null, env)) {
-        .exited => |st| st,
-        .timed_out => unreachable,
+    switch (try runInherited(gpa, &.{ "cvmfs_server", "transaction", args.repository }, server_op_timeout_secs, env)) {
+        .exited => |st| {
+            if (!st.success()) return .{ .ok = st.exitCode() };
+        },
+        .timed_out, .unkillable => {
+            timeoutMessage("transaction", server_op_timeout_secs);
+            return .{ .transaction_open = try gpa.dupe(u8, "cvmfs_server transaction timed out; rerun with --abort-stale if this repository is in a transaction") };
+        },
+        .lost_child, .dirty_group => {
+            return .{ .transaction_open = try gpa.dupe(u8, "cvmfs_server transaction result lost; rerun with --abort-stale if this repository is in a transaction") };
+        },
+        .signaled => |sig| return .{ .ok = signalExit(sig) },
         .start_err => |se| return .{ .err = try startError(gpa, "cvmfs_server transaction", se.errno) },
-    };
-    if (!tx_status.success()) {
-        return .{ .ok = tx_status.exitCode() };
     }
 
     // 3. Sync command
@@ -695,27 +816,31 @@ fn run(gpa: Allocator, args: *const Args, facts: *Facts, env: ExecEnv) !RunResul
     switch (try runInherited(gpa, args.sync.items, args.sync_timeout_secs, env)) {
         .exited => |st| {
             if (!st.success()) {
-                if (try runAbort(gpa, args.repository, facts, env)) {
-                    facts.transaction_duration_seconds = eb.roundMillisSeconds(eb.monotonicNs() - transaction_started);
-                }
+                _ = try abortRecord(gpa, args.repository, facts, env, transaction_started);
                 return .{ .ok = st.exitCode() };
             }
         },
-        .timed_out => {
+        .timed_out, .unkillable => {
             timeoutMessage("sync", args.sync_timeout_secs.?);
             facts.timed_out = "sync";
-            if (try runAbort(gpa, args.repository, facts, env)) {
-                facts.transaction_duration_seconds = eb.roundMillisSeconds(eb.monotonicNs() - transaction_started);
-            }
+            _ = try abortRecord(gpa, args.repository, facts, env, transaction_started);
             return .{ .ok = timeout_exit };
+        },
+        .lost_child, .dirty_group => {
+            eb.logLine("eb-cvmfs: sync command did not finish as one reaped process");
+            _ = try abortRecord(gpa, args.repository, facts, env, transaction_started);
+            return .{ .ok = 1 };
+        },
+        .signaled => |sig| {
+            eb.logPrint("eb-cvmfs: caught signal {d} during sync", .{sig});
+            _ = try abortRecord(gpa, args.repository, facts, env, transaction_started);
+            return .{ .ok = signalExit(sig) };
         },
         .start_err => |se| {
             const err_str = try eb.formatErrno(gpa, se.errno);
             defer gpa.free(err_str);
             eb.logPrint("eb-cvmfs: cannot start sync command `{s}`: {s}", .{ sync_name, err_str });
-            if (try runAbort(gpa, args.repository, facts, env)) {
-                facts.transaction_duration_seconds = eb.roundMillisSeconds(eb.monotonicNs() - transaction_started);
-            }
+            _ = try abortRecord(gpa, args.repository, facts, env, transaction_started);
             return .{ .ok = commandStartExit(se.errno) };
         },
     }
@@ -727,27 +852,31 @@ fn run(gpa: Allocator, args: *const Args, facts: *Facts, env: ExecEnv) !RunResul
         switch (try runInherited(gpa, vc.words, args.verify_timeout_secs, env)) {
             .exited => |st| {
                 if (!st.success()) {
-                    if (try runAbort(gpa, args.repository, facts, env)) {
-                        facts.transaction_duration_seconds = eb.roundMillisSeconds(eb.monotonicNs() - transaction_started);
-                    }
+                    _ = try abortRecord(gpa, args.repository, facts, env, transaction_started);
                     return .{ .ok = st.exitCode() };
                 }
             },
-            .timed_out => {
+            .timed_out, .unkillable => {
                 timeoutMessage("verification", args.verify_timeout_secs.?);
                 facts.timed_out = "verify";
-                if (try runAbort(gpa, args.repository, facts, env)) {
-                    facts.transaction_duration_seconds = eb.roundMillisSeconds(eb.monotonicNs() - transaction_started);
-                }
+                _ = try abortRecord(gpa, args.repository, facts, env, transaction_started);
                 return .{ .ok = timeout_exit };
+            },
+            .lost_child, .dirty_group => {
+                eb.logLine("eb-cvmfs: verification command did not finish as one reaped process");
+                _ = try abortRecord(gpa, args.repository, facts, env, transaction_started);
+                return .{ .ok = 1 };
+            },
+            .signaled => |sig| {
+                eb.logPrint("eb-cvmfs: caught signal {d} during verification", .{sig});
+                _ = try abortRecord(gpa, args.repository, facts, env, transaction_started);
+                return .{ .ok = signalExit(sig) };
             },
             .start_err => |se| {
                 const err_str = try eb.formatErrno(gpa, se.errno);
                 defer gpa.free(err_str);
                 eb.logPrint("eb-cvmfs: cannot start verification command `{s}`: {s}", .{ verify_name, err_str });
-                if (try runAbort(gpa, args.repository, facts, env)) {
-                    facts.transaction_duration_seconds = eb.roundMillisSeconds(eb.monotonicNs() - transaction_started);
-                }
+                _ = try abortRecord(gpa, args.repository, facts, env, transaction_started);
                 return .{ .ok = commandStartExit(se.errno) };
             },
         }
@@ -763,20 +892,25 @@ fn run(gpa: Allocator, args: *const Args, facts: *Facts, env: ExecEnv) !RunResul
 
     const published = switch (try runInherited(gpa, pub_argv.items, args.publish_timeout_secs, env)) {
         .exited => |st| st,
-        .timed_out => {
+        .timed_out, .unkillable => {
             timeoutMessage("publish", args.publish_timeout_secs.?);
             facts.timed_out = "publish";
-            if (try runAbort(gpa, args.repository, facts, env)) {
-                facts.transaction_duration_seconds = eb.roundMillisSeconds(eb.monotonicNs() - transaction_started);
-            }
+            _ = try abortRecord(gpa, args.repository, facts, env, transaction_started);
             return .{ .ok = timeout_exit };
+        },
+        .lost_child, .dirty_group => {
+            eb.logLine("eb-cvmfs: cvmfs_server publish result lost");
+            _ = try abortRecord(gpa, args.repository, facts, env, transaction_started);
+            return .{ .ok = 1 };
+        },
+        .signaled => |sig| {
+            _ = try abortRecord(gpa, args.repository, facts, env, transaction_started);
+            return .{ .ok = signalExit(sig) };
         },
         .start_err => |se| return .{ .err = try startError(gpa, "cvmfs_server publish", se.errno) },
     };
     facts.transaction_duration_seconds = eb.roundMillisSeconds(eb.monotonicNs() - transaction_started);
-    if (!published.success()) {
-        return .{ .ok = published.exitCode() };
-    }
+    if (!published.success()) return .{ .ok = published.exitCode() };
     facts.published_at_seconds = @as(f64, @floatFromInt(eb.realtimeMs())) / 1000.0;
 
     if (!args.check) return .{ .ok = 0 };
@@ -784,11 +918,13 @@ fn run(gpa: Allocator, args: *const Args, facts: *Facts, env: ExecEnv) !RunResul
     // 6. Optional `cvmfs_server check REPOSITORY`
     const checked = switch (try runInherited(gpa, &.{ "cvmfs_server", "check", args.repository }, args.check_timeout_secs, env)) {
         .exited => |st| st,
-        .timed_out => {
+        .timed_out, .unkillable => {
             timeoutMessage("check", args.check_timeout_secs.?);
             facts.timed_out = "check";
             return .{ .ok = timeout_exit };
         },
+        .lost_child, .dirty_group => return .{ .err = try gpa.dupe(u8, "cvmfs_server check result lost") },
+        .signaled => |sig| return .{ .ok = signalExit(sig) },
         .start_err => |se| return .{ .err = try startError(gpa, "cvmfs_server check", se.errno) },
     };
     return .{ .ok = checked.exitCode() };
@@ -855,6 +991,10 @@ const StartErr = struct { errno: linux.E };
 const InheritedResult = union(enum) {
     exited: WaitStatus,
     timed_out,
+    unkillable,
+    lost_child,
+    dirty_group,
+    signaled: i32,
     start_err: StartErr,
 };
 
@@ -867,6 +1007,10 @@ const CapturedOutput = struct {
 const CapturedResult = union(enum) {
     ok: CapturedOutput,
     start_err: StartErr,
+    timed_out,
+    unkillable,
+    lost_child,
+    signaled: i32,
 };
 
 /// Resolve executable path matching POSIX/Rust `Command::new`:
@@ -918,7 +1062,7 @@ fn makeCloexecPipe() !([2]sys.fd_t) {
     return fds;
 }
 
-fn runCaptured(gpa: Allocator, argv: []const []const u8, env: ExecEnv) !CapturedResult {
+fn runCaptured(gpa: Allocator, argv: []const []const u8, env: ExecEnv, timeout_secs: u64) !CapturedResult {
     const prog_z = switch (try resolveProgram(gpa, argv[0], env.env)) {
         .ok => |p| p,
         .err => |e| return .{ .start_err = .{ .errno = e } },
@@ -946,6 +1090,7 @@ fn runCaptured(gpa: Allocator, argv: []const []const u8, env: ExecEnv) !Captured
         return .{ .start_err = .{ .errno = .MFILE } };
     };
 
+    const parent_pid = linux.syscall0(.getpid);
     const pid_rc = linux.fork();
     const fork_e = linux.errno(pid_rc);
     if (fork_e != .SUCCESS) {
@@ -959,6 +1104,7 @@ fn runCaptured(gpa: Allocator, argv: []const []const u8, env: ExecEnv) !Captured
     }
     const pid: linux.pid_t = @intCast(pid_rc);
     if (pid == 0) {
+        childPrepare(parent_pid, exec_pipe[1], true);
         _ = linux.dup2(out_pipe[1], 1);
         _ = linux.dup2(err_pipe[1], 2);
         const exec_rc = linux.execve(prog_z.ptr, c_argv.ptrs, env.envp);
@@ -968,6 +1114,12 @@ fn runCaptured(gpa: Allocator, argv: []const []const u8, env: ExecEnv) !Captured
         linux.exit_group(127);
     }
 
+    _ = linux.syscall2(.setpgid, @as(usize, @intCast(pid)), @as(usize, @intCast(pid)));
+    const pinned = pidfdOpen(pid);
+    defer if (pinned) |pfd| sys.close(pfd);
+    const old_fg = ttySetForeground(pid);
+    defer if (old_fg) |old| ttyRestore(old);
+
     sys.close(out_pipe[1]);
     sys.close(err_pipe[1]);
     sys.close(exec_pipe[1]);
@@ -976,13 +1128,25 @@ fn runCaptured(gpa: Allocator, argv: []const []const u8, env: ExecEnv) !Captured
     defer sys.close(exec_pipe[0]);
 
     var exec_errno: i32 = 0;
-    const exec_n = readAllBytes(exec_pipe[0], std.mem.asBytes(&exec_errno));
-    if (exec_n == @sizeOf(i32)) {
-        _ = waitpidBlocking(pid);
-        return .{ .start_err = .{ .errno = @fromBackingInt(@intCast(@as(u16, @intCast(exec_errno)))) } };
+    switch (readAllBytes(exec_pipe[0], std.mem.asBytes(&exec_errno))) {
+        .signaled => {
+            abandonChild(pid, pinned);
+            return .{ .signaled = fatalSig() };
+        },
+        .n => |exec_n| {
+            if (exec_n == @sizeOf(i32)) {
+                switch (waitpidBlocking(pid)) {
+                    .signaled => {
+                        abandonChild(pid, pinned);
+                        return .{ .signaled = fatalSig() };
+                    },
+                    .exited, .failed => {},
+                }
+                return .{ .start_err = .{ .errno = @fromBackingInt(@intCast(@as(u16, @intCast(exec_errno)))) } };
+            }
+        },
     }
 
-    // Drain stdout and stderr concurrently with poll(2) so neither pipe blocks.
     var stdout_buf: std.ArrayList(u8) = .empty;
     errdefer stdout_buf.deinit(gpa);
     var stderr_buf: std.ArrayList(u8) = .empty;
@@ -991,7 +1155,20 @@ fn runCaptured(gpa: Allocator, argv: []const []const u8, env: ExecEnv) !Captured
     var out_open = true;
     var err_open = true;
     var tmp: [8192]u8 = undefined;
+    const deadline = eb.monotonicNs() + @as(i128, timeout_secs) * 1_000_000_000;
     while (out_open or err_open) {
+        if (fatalSig() != 0) {
+            stdout_buf.deinit(gpa);
+            stderr_buf.deinit(gpa);
+            abandonChild(pid, pinned);
+            return .{ .signaled = fatalSig() };
+        }
+        if (eb.monotonicNs() >= deadline) {
+            stdout_buf.deinit(gpa);
+            stderr_buf.deinit(gpa);
+            if (!terminateGroup(pid, pinned)) return .unkillable;
+            return .timed_out;
+        }
         var pfds: [2]linux.pollfd = undefined;
         var nfds: usize = 0;
         if (out_open) {
@@ -1002,9 +1179,18 @@ fn runCaptured(gpa: Allocator, argv: []const []const u8, env: ExecEnv) !Captured
             pfds[nfds] = .{ .fd = err_pipe[0], .events = linux.POLL.IN, .revents = 0 };
             nfds += 1;
         }
-        const prc = linux.poll(&pfds, nfds, -1);
-        if (linux.errno(prc) == .INTR) continue;
-        if (linux.errno(prc) != .SUCCESS) break;
+        const remaining = deadline - eb.monotonicNs();
+        var ms_128: i128 = @divFloor(remaining, 1_000_000);
+        if (ms_128 < 1) ms_128 = 1;
+        if (ms_128 > std.math.maxInt(i32)) ms_128 = std.math.maxInt(i32);
+        const prc = linux.poll(&pfds, nfds, @intCast(ms_128));
+        const pe = linux.errno(prc);
+        if (pe == .INTR) continue;
+        if (pe != .SUCCESS) {
+            sleepNs(10 * 1_000_000);
+            continue;
+        }
+        if (prc == 0) continue;
         for (pfds[0..nfds]) |p| {
             if (p.revents == 0) continue;
             const n_rc = linux.read(p.fd, &tmp, tmp.len);
@@ -1022,12 +1208,24 @@ fn runCaptured(gpa: Allocator, argv: []const []const u8, env: ExecEnv) !Captured
         }
     }
 
-    const st = waitpidBlocking(pid);
-    return .{ .ok = .{
-        .status = st,
-        .stdout = try stdout_buf.toOwnedSlice(gpa),
-        .stderr = try stderr_buf.toOwnedSlice(gpa),
-    } };
+    switch (waitpidBlocking(pid)) {
+        .exited => |st| return .{ .ok = .{
+            .status = st,
+            .stdout = try stdout_buf.toOwnedSlice(gpa),
+            .stderr = try stderr_buf.toOwnedSlice(gpa),
+        } },
+        .failed => {
+            stdout_buf.deinit(gpa);
+            stderr_buf.deinit(gpa);
+            return .lost_child;
+        },
+        .signaled => {
+            stdout_buf.deinit(gpa);
+            stderr_buf.deinit(gpa);
+            abandonChild(pid, pinned);
+            return .{ .signaled = fatalSig() };
+        },
+    }
 }
 
 fn runInherited(gpa: Allocator, argv: []const []const u8, timeout_secs: ?u64, env: ExecEnv) !InheritedResult {
@@ -1046,6 +1244,8 @@ fn runInherited(gpa: Allocator, argv: []const []const u8, timeout_secs: ?u64, en
 
     const exec_pipe = makeCloexecPipe() catch return .{ .start_err = .{ .errno = .MFILE } };
 
+    const own_group = timeout_secs != null;
+    const parent_pid = linux.syscall0(.getpid);
     const pid_rc = linux.fork();
     const fork_e = linux.errno(pid_rc);
     if (fork_e != .SUCCESS) {
@@ -1055,16 +1255,7 @@ fn runInherited(gpa: Allocator, argv: []const []const u8, timeout_secs: ?u64, en
     }
     const pid: linux.pid_t = @intCast(pid_rc);
     if (pid == 0) {
-        if (timeout_secs != null) {
-            const pg_rc = linux.syscall2(.setpgid, 0, 0);
-            const pg_e = linux.errno(pg_rc);
-            if (pg_e != .SUCCESS) {
-                const e_code: i32 = @intCast(@backingInt(pg_e));
-                const bytes = std.mem.asBytes(&e_code);
-                _ = linux.write(exec_pipe[1], bytes.ptr, bytes.len);
-                linux.exit_group(127);
-            }
-        }
+        childPrepare(parent_pid, exec_pipe[1], own_group);
         const exec_rc = linux.execve(prog_z.ptr, c_argv.ptrs, env.envp);
         const e_code: i32 = @intCast(@backingInt(linux.errno(exec_rc)));
         const bytes = std.mem.asBytes(&e_code);
@@ -1072,33 +1263,69 @@ fn runInherited(gpa: Allocator, argv: []const []const u8, timeout_secs: ?u64, en
         linux.exit_group(127);
     }
 
+    if (own_group) {
+        _ = linux.syscall2(.setpgid, @as(usize, @intCast(pid)), @as(usize, @intCast(pid)));
+    }
+    const pinned = pidfdOpen(pid);
+    defer if (pinned) |pfd| sys.close(pfd);
+
     sys.close(exec_pipe[1]);
     defer sys.close(exec_pipe[0]);
 
     var exec_errno: i32 = 0;
-    const exec_n = readAllBytes(exec_pipe[0], std.mem.asBytes(&exec_errno));
-    if (exec_n == @sizeOf(i32)) {
-        _ = waitpidBlocking(pid);
-        return .{ .start_err = .{ .errno = @fromBackingInt(@intCast(@as(u16, @intCast(exec_errno)))) } };
+    switch (readAllBytes(exec_pipe[0], std.mem.asBytes(&exec_errno))) {
+        .signaled => {
+            abandonChild(pid, pinned);
+            return .{ .signaled = fatalSig() };
+        },
+        .n => |exec_n| {
+            if (exec_n == @sizeOf(i32)) {
+                switch (waitpidBlocking(pid)) {
+                    .signaled => {
+                        abandonChild(pid, pinned);
+                        return .{ .signaled = fatalSig() };
+                    },
+                    .exited, .failed => {},
+                }
+                return .{ .start_err = .{ .errno = @fromBackingInt(@intCast(@as(u16, @intCast(exec_errno)))) } };
+            }
+        },
     }
 
     const t_secs = timeout_secs orelse {
-        return .{ .exited = waitpidBlocking(pid) };
+        switch (waitpidBlocking(pid)) {
+            .exited => |st| return finishLeader(st, pid, pinned),
+            .failed => return .lost_child,
+            .signaled => {
+                abandonChild(pid, pinned);
+                return .{ .signaled = fatalSig() };
+            },
+        }
     };
 
     const deadline = eb.monotonicNs() + @as(i128, t_secs) * 1_000_000_000;
-    const pidfd = pidfdOpen(pid);
-    defer if (pidfd) |pfd| sys.close(pfd);
-
     while (true) {
-        if (tryWaitpid(pid)) |st| return .{ .exited = st };
+        if (fatalSig() != 0) {
+            abandonChild(pid, pinned);
+            return .{ .signaled = fatalSig() };
+        }
+        switch (tryWaitpid(pid)) {
+            .exited => |st| return finishLeader(st, pid, pinned),
+            .failed => return .lost_child,
+            .running => {},
+        }
         const now = eb.monotonicNs();
         if (now >= deadline) {
-            terminateGroup(pid, pidfd);
+            switch (tryWaitpid(pid)) {
+                .exited => |st| return finishLeader(st, pid, pinned),
+                .failed => return .lost_child,
+                .running => {},
+            }
+            if (!terminateGroup(pid, pinned)) return .unkillable;
             return .timed_out;
         }
         const remaining_ns = deadline - now;
-        if (pidfd) |pfd| {
+        if (pinned) |pfd| {
             _ = pidfdWaitExit(pfd, remaining_ns);
             continue;
         }
@@ -1109,7 +1336,14 @@ fn runInherited(gpa: Allocator, argv: []const []const u8, timeout_secs: ?u64, en
 fn pidfdOpen(pid: linux.pid_t) ?sys.fd_t {
     const rc = linux.syscall2(.pidfd_open, @as(usize, @intCast(pid)), 0);
     if (linux.errno(rc) != .SUCCESS) return null;
-    return @intCast(rc);
+    const fd: sys.fd_t = @intCast(rc);
+    // F_SETFD=2, FD_CLOEXEC=1. The pidfd must not survive exec.
+    _ = linux.syscall3(.fcntl, @as(usize, @intCast(fd)), 2, 1);
+    return fd;
+}
+
+fn pidfdSend(pfd: sys.fd_t, sig: usize) void {
+    _ = linux.syscall4(.pidfd_send_signal, @as(usize, @intCast(pfd)), sig, 0, 0);
 }
 
 fn pidfdWaitExit(pfd: sys.fd_t, timeout_ns: i128) bool {
@@ -1120,6 +1354,7 @@ fn pidfdWaitExit(pfd: sys.fd_t, timeout_ns: i128) bool {
         .revents = 0,
     }};
     while (true) {
+        if (fatalSig() != 0) return false;
         const remaining = deadline - eb.monotonicNs();
         const ms: i32 = if (remaining <= 0) 0 else blk: {
             var ms_128 = @divFloor(remaining, 1_000_000);
@@ -1131,22 +1366,79 @@ fn pidfdWaitExit(pfd: sys.fd_t, timeout_ns: i128) bool {
         const e = linux.errno(rc);
         if (e == .SUCCESS and rc > 0) return true;
         if (e == .SUCCESS) return false;
-        if (e != .INTR) return true;
-        if (eb.monotonicNs() >= deadline) return false;
+        if (e == .INTR) {
+            if (fatalSig() != 0 or eb.monotonicNs() >= deadline) return false;
+            continue;
+        }
+        const left = deadline - eb.monotonicNs();
+        if (left > 0) sleepNs(left);
+        return false;
     }
 }
 
-fn terminateGroup(pid: linux.pid_t, pidfd: ?sys.fd_t) void {
-    _ = linux.kill(-pid, linux.SIG.TERM);
+fn terminateGroup(pid: linux.pid_t, pidfd: ?sys.fd_t) bool {
     if (pidfd) |pfd| {
+        pidfdSend(pfd, @backingInt(linux.SIG.TERM));
+        _ = linux.kill(-pid, linux.SIG.TERM);
         _ = pidfdWaitExit(pfd, termination_grace_ns);
-    } else {
-        sleepNs(termination_grace_ns);
+        pidfdSend(pfd, @backingInt(linux.SIG.KILL));
+        _ = linux.kill(-pid, linux.SIG.KILL);
+        return reapBounded(pid);
     }
-    // SIGKILL the group before reaping the leader, so descendants die while
-    // the process-group id cannot be reused.
-    _ = linux.kill(-pid, linux.SIG.KILL);
-    _ = waitpidBlocking(pid);
+    switch (tryWaitpid(pid)) {
+        .exited => return true,
+        .failed => return false,
+        .running => {
+            _ = linux.kill(pid, linux.SIG.KILL);
+            return reapBounded(pid);
+        },
+    }
+}
+
+fn reapBounded(pid: linux.pid_t) bool {
+    const deadline = eb.monotonicNs() + unkillable_grace_ns;
+    while (true) {
+        switch (tryWaitpid(pid)) {
+            .exited => return true,
+            .failed => return false,
+            .running => {
+                if (eb.monotonicNs() >= deadline) return false;
+                sleepNs(@min(deadline - eb.monotonicNs(), 10 * 1_000_000));
+            },
+        }
+    }
+}
+
+fn abandonChild(pid: linux.pid_t, pidfd: ?sys.fd_t) void {
+    const sig = fatalSig();
+    if (pidfd) |pfd| {
+        if (sig != 0) pidfdSend(pfd, @intCast(sig));
+        pidfdSend(pfd, @backingInt(linux.SIG.KILL));
+        _ = linux.kill(-pid, linux.SIG.KILL);
+        _ = reapBounded(pid);
+        return;
+    }
+    switch (tryWaitpid(pid)) {
+        .running => {
+            _ = linux.kill(pid, linux.SIG.KILL);
+            _ = reapBounded(pid);
+        },
+        .exited, .failed => {},
+    }
+}
+
+fn finishLeader(st: WaitStatus, pid: linux.pid_t, pidfd: ?sys.fd_t) InheritedResult {
+    if (pidfd != null) {
+        const probe = linux.kill(-pid, @fromBackingInt(@intCast(0)));
+        const e = linux.errno(probe);
+        if (e == .SUCCESS) {
+            _ = linux.kill(-pid, linux.SIG.KILL);
+            if (st.success()) return .dirty_group;
+        } else if (e == .PERM and st.success()) {
+            return .dirty_group;
+        }
+    }
+    return .{ .exited = st };
 }
 
 fn sleepNs(ns: i128) void {
@@ -1163,36 +1455,54 @@ fn sleepNs(ns: i128) void {
     }
 }
 
-fn readAllBytes(fd: sys.fd_t, buf: []u8) usize {
+const PipeRead = union(enum) { n: usize, signaled };
+
+fn readAllBytes(fd: sys.fd_t, buf: []u8) PipeRead {
     var off: usize = 0;
     while (off < buf.len) {
+        if (fatalSig() != 0) return .signaled;
         const rc = linux.read(fd, buf[off..].ptr, buf.len - off);
         const e = linux.errno(rc);
         if (e == .INTR) continue;
         if (e != .SUCCESS or rc == 0) break;
         off += rc;
     }
-    return off;
+    return .{ .n = off };
 }
 
-fn waitpidBlocking(pid: linux.pid_t) WaitStatus {
+const Reap = union(enum) {
+    exited: WaitStatus,
+    failed: linux.E,
+    signaled,
+};
+
+fn waitpidBlocking(pid: linux.pid_t) Reap {
     var status: i32 = 0;
     while (true) {
+        if (fatalSig() != 0) return .signaled;
         const rc = linux.waitpid(pid, &status, 0);
-        if (linux.errno(rc) == .INTR) continue;
-        break;
+        const e = linux.errno(rc);
+        if (e == .INTR) continue;
+        if (e != .SUCCESS) return .{ .failed = e };
+        return .{ .exited = .{ .raw = @bitCast(status) } };
     }
-    return .{ .raw = @bitCast(status) };
 }
 
-fn tryWaitpid(pid: linux.pid_t) ?WaitStatus {
+const PollChild = union(enum) {
+    exited: WaitStatus,
+    running,
+    failed: linux.E,
+};
+
+fn tryWaitpid(pid: linux.pid_t) PollChild {
     var status: i32 = 0;
     while (true) {
         const rc = linux.waitpid(pid, &status, linux.W.NOHANG);
         const e = linux.errno(rc);
         if (e == .INTR) continue;
-        if (e != .SUCCESS or rc == 0) return null;
-        return .{ .raw = @bitCast(status) };
+        if (e == .SUCCESS and rc == 0) return .running;
+        if (e != .SUCCESS) return .{ .failed = e };
+        return .{ .exited = .{ .raw = @bitCast(status) } };
     }
 }
 
@@ -1206,17 +1516,32 @@ fn timeoutMessage(phase: []const u8, secs: u64) void {
 }
 
 fn runAbort(gpa: Allocator, repository: []const u8, facts: *Facts, env: ExecEnv) !bool {
-    switch (try runInherited(gpa, &.{ "cvmfs_server", "abort", "-f", repository }, null, env)) {
+    switch (try runInherited(gpa, &.{ "cvmfs_server", "abort", "-f", repository }, server_op_timeout_secs, env)) {
         .exited => |st| {
             facts.aborts = 1;
             if (!st.success()) {
                 const disp = try st.formatDisplay(gpa);
                 defer gpa.free(disp);
                 eb.logPrint("eb-cvmfs: cvmfs_server abort failed with {s}", .{disp});
+                return false;
             }
             return true;
         },
-        .timed_out => unreachable,
+        .timed_out, .unkillable => {
+            facts.aborts = 1;
+            eb.logLine("eb-cvmfs: cvmfs_server abort timed out; transaction may still be open");
+            return false;
+        },
+        .lost_child, .dirty_group => {
+            facts.aborts = 1;
+            eb.logLine("eb-cvmfs: cvmfs_server abort result lost; transaction may still be open");
+            return false;
+        },
+        .signaled => {
+            facts.aborts = 1;
+            eb.logLine("eb-cvmfs: signal during cvmfs_server abort; transaction may still be open");
+            return false;
+        },
         .start_err => |se| {
             const err_str = try eb.formatErrno(gpa, se.errno);
             defer gpa.free(err_str);
@@ -1224,6 +1549,12 @@ fn runAbort(gpa: Allocator, repository: []const u8, facts: *Facts, env: ExecEnv)
             return false;
         },
     }
+}
+
+fn abortRecord(gpa: Allocator, repository: []const u8, facts: *Facts, env: ExecEnv, started: i128) !bool {
+    if (!try runAbort(gpa, repository, facts, env)) return false;
+    facts.transaction_duration_seconds = eb.roundMillisSeconds(eb.monotonicNs() - started);
+    return true;
 }
 
 fn startError(gpa: Allocator, name: []const u8, e: linux.E) ![]u8 {

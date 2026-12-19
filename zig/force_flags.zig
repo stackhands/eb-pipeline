@@ -305,11 +305,47 @@ fn runAbs(
     return .{ .ok = ran };
 }
 
+fn gitBlameEnv(gpa: Allocator, base: zc.proc.Envp) (Allocator.Error || error{InvalidArgument})!zc.env.Builder {
+    var b = try zc.env.Builder.fromEnv(gpa, zc.env.Env.fromEnvp(base));
+    errdefer b.deinit();
+    try b.set("GIT_CONFIG_NOSYSTEM", "1");
+    try b.set("GIT_CONFIG_GLOBAL", "/dev/null");
+    try b.set("GIT_TERMINAL_PROMPT", "0");
+    try b.set("LC_ALL", "C");
+    try b.set("GIT_NO_REPLACE_OBJECTS", "1");
+    const drop = [_][]const u8{
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_NAMESPACE",
+        "GIT_REPLACE_REF_BASE",
+    };
+    for (drop) |n| b.unset(n);
+    return b;
+}
+
 fn blameOne(gpa: Allocator, git: []const u8, repo: []const u8, list_path: []const u8, line: usize, envp: zc.proc.Envp) (Allocator.Error)!union(enum) { ok: Blame, err: []u8 } {
     const range = try std.fmt.allocPrint(gpa, "{d},{d}", .{ line, line });
     defer gpa.free(range);
-    const argv = [_][]const u8{ git, "-C", repo, "blame", "--porcelain", "-L", range, "--", list_path };
-    const ran = switch (try runAbs(gpa, git, &argv, envp, .{
+    // `--no-replace-objects` is a git global option and must precede `blame`.
+    // This git's blame has no `--no-mailmap`; an empty mailmap file plus the
+    // cleared git config is what stops a mailmap from rewriting the author.
+    const argv = [_][]const u8{ git, "--no-replace-objects", "-C", repo, "-c", "mailmap.file=/dev/null", "blame", "--porcelain", "-L", range, "--", list_path };
+    var env_b = gitBlameEnv(gpa, envp) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return .{ .err = try gpa.dupe(u8, "cannot build a git environment") },
+    };
+    defer env_b.deinit();
+    const child_env = env_b.envp() catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return .{ .err = try gpa.dupe(u8, "cannot build a git environment") },
+    };
+    const ran = switch (try runAbs(gpa, git, &argv, child_env, .{
         .stdin = null,
         .stdout_limit = 1 << 20,
         .stderr_limit = 1 << 20,

@@ -812,6 +812,31 @@ const RetryLinesRes = union(enum) {
     err: []u8,
 };
 
+fn outcomeRetries(
+    outcome: Outcome,
+    explicit_statuses: ?*const std.StringHashMapUnmanaged(void),
+) bool {
+    if (explicit_statuses) |set| return set.contains(outcome.status);
+    if (std.mem.eql(u8, outcome.status, "success")) return false;
+    // A `resumed:` note may record why a line was skipped. It must not hide
+    // failed, refused, pending, or unreached.
+    if (outcome.resumed and std.mem.eql(u8, outcome.status, "skipped")) return false;
+    return true;
+}
+
+fn takeExtraRetry(
+    q: *OutcomeQueue,
+    later_lines: usize,
+    explicit_statuses: ?*const std.StringHashMapUnmanaged(void),
+) ?Outcome {
+    var i = q.head + later_lines;
+    while (i < q.items.items.len) : (i += 1) {
+        if (!outcomeRetries(q.items.items[i], explicit_statuses)) continue;
+        return q.items.orderedRemove(i);
+    }
+    return null;
+}
+
 fn selectRetryLines(
     gpa: Allocator,
     lines: []const list_mod.ListLine,
@@ -819,21 +844,32 @@ fn selectRetryLines(
     explicit_statuses: ?*const std.StringHashMapUnmanaged(void),
 ) Allocator.Error!RetryLinesRes {
     var out: std.ArrayList(RetryLine) = .empty;
-    for (lines) |line| {
+    for (lines, 0..) |line, line_idx| {
         if (recorded.outcomes.getPtr(line.easyconfig)) |q| {
             if (q.popFront()) |outcome| {
-                const keep = if (explicit_statuses) |set|
-                    set.contains(outcome.status)
-                else
-                    (!std.mem.eql(u8, outcome.status, "success") and !outcome.resumed);
+                var later_lines: usize = 0;
+                for (lines[line_idx + 1 ..]) |later| {
+                    if (std.mem.eql(u8, later.easyconfig, line.easyconfig)) later_lines += 1;
+                }
+                var keep = outcomeRetries(outcome, explicit_statuses);
+                var log = outcome.log;
+                if (!keep) {
+                    if (takeExtraRetry(q, later_lines, explicit_statuses)) |extra| {
+                        keep = true;
+                        log = extra.log;
+                    }
+                }
                 if (keep) {
+                    while (takeExtraRetry(q, later_lines, explicit_statuses)) |extra| {
+                        if (log == null) log = extra.log;
+                    }
                     const args_const = try gpa.alloc([]const u8, line.args.len);
                     for (line.args, 0..) |a, i| args_const[i] = a;
                     try out.append(gpa, .{
                         .raw = line.raw,
                         .easyconfig = line.easyconfig,
                         .args = args_const,
-                        .log = outcome.log,
+                        .log = log,
                     });
                 }
                 continue;

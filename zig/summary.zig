@@ -98,12 +98,20 @@ pub fn statusOf(code: i32) []const u8 {
 }
 
 pub fn combinedCode(codes: []const i32) i32 {
-    const order = [_]i32{ 130, 143, 2, 1, 78, 75 };
+    const order = [_]i32{ 130, 143, 2, 1, 78 };
     for (order) |c| {
         for (codes) |x| if (x == c) return c;
     }
-    for (codes) |x| if (x != 0) return x;
-    return 0;
+    var pending: i32 = 0;
+    for (codes) |x| {
+        if (x == 0) continue;
+        if (x == 75) {
+            pending = 75;
+            continue;
+        }
+        return x;
+    }
+    return pending;
 }
 
 pub fn runDirOf(log_dir: []const u8) []const u8 {

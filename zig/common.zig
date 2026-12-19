@@ -617,6 +617,18 @@ pub const DirResult = union(enum) {
 /// Create a fresh mode-0700 private directory under `parent`, refusing any
 /// pre-existing path or symlink (`util::private_dir_in`).
 pub fn privateDirIn(gpa: Allocator, parent: []const u8, prefix: []const u8) !DirResult {
+    if (!tempPrefixOk(prefix)) {
+        return .{ .err = try gpa.dupe(u8, "temporary directory prefix must be one safe component") };
+    }
+    const parent_fd = sys.openat(fsx.cwd, parent, .{
+        .ACCMODE = .RDONLY,
+        .DIRECTORY = true,
+        .NOFOLLOW = true,
+        .CLOEXEC = true,
+    }, 0) catch |err| {
+        return .{ .err = try formatOsError(gpa, err) };
+    };
+    defer sys.close(parent_fd);
     const now_ns: u128 = blk: {
         var ts: linux.timespec = undefined;
         _ = linux.clock_gettime(.REALTIME, &ts);
@@ -629,29 +641,51 @@ pub fn privateDirIn(gpa: Allocator, parent: []const u8, prefix: []const u8) !Dir
         const seq = temp_dir_seq.fetchAdd(1, .monotonic);
         const name = try std.fmt.allocPrint(gpa, "{s}-{d}-{d}-{d}", .{ prefix, pid, now_ns, seq });
         defer gpa.free(name);
-        const path = try std.fs.path.join(gpa, &.{ parent, name });
-        errdefer gpa.free(path);
         var zbuf: [sys.path_max:0]u8 = undefined;
-        const zp = sys.z(&zbuf, path) catch |err| {
-            gpa.free(path);
+        const zp = sys.z(&zbuf, name) catch |err| {
             return .{ .err = try formatOsError(gpa, err) };
         };
-        if (sys.call(linux.mkdirat, .{ fsx.cwd, zp.ptr, @as(linux.mode_t, 0o700) })) |_| {
-            return .{ .ok = path };
-        } else |err| switch (err) {
-            error.Exists => {
-                gpa.free(path);
-                continue;
-            },
-            else => {
-                gpa.free(path);
+        if (sys.call(linux.mkdirat, .{ parent_fd, zp.ptr, @as(linux.mode_t, 0o700) })) |_| {
+            const fd = sys.openat(parent_fd, name, .{
+                .ACCMODE = .RDONLY,
+                .DIRECTORY = true,
+                .NOFOLLOW = true,
+                .CLOEXEC = true,
+            }, 0) catch |err| {
+                sys.unlinkat(parent_fd, name, sys.AT.REMOVEDIR) catch {};
                 return .{ .err = try formatOsError(gpa, err) };
-            },
+            };
+            defer sys.close(fd);
+            const st = fsx.fstat(fd) catch |err| {
+                sys.unlinkat(parent_fd, name, sys.AT.REMOVEDIR) catch {};
+                return .{ .err = try formatOsError(gpa, err) };
+            };
+            if (st.uid != linux.geteuid() or (st.perm() & 0o077) != 0) {
+                sys.unlinkat(parent_fd, name, sys.AT.REMOVEDIR) catch {};
+                return .{ .err = try gpa.dupe(u8, "temporary directory is not private") };
+            }
+            sys.fchmod(fd, 0o700) catch |err| {
+                sys.unlinkat(parent_fd, name, sys.AT.REMOVEDIR) catch {};
+                return .{ .err = try formatOsError(gpa, err) };
+            };
+            return .{ .ok = try std.fs.path.join(gpa, &.{ parent, name }) };
+        } else |err| switch (err) {
+            error.Exists => continue,
+            else => return .{ .err = try formatOsError(gpa, err) },
         }
     }
     const shown = try displayLossy(gpa, parent);
     defer gpa.free(shown);
     return .{ .err = try std.fmt.allocPrint(gpa, "no unused name for a `{s}` directory in {s}", .{ prefix, shown }) };
+}
+
+fn tempPrefixOk(prefix: []const u8) bool {
+    if (prefix.len == 0 or prefix.len > 32) return false;
+    for (prefix) |c| switch (c) {
+        'A'...'Z', 'a'...'z', '0'...'9', '.', '_', '-' => {},
+        else => return false,
+    };
+    return true;
 }
 
 /// Create a fresh mode-0700 private temporary directory under `$TMPDIR` (or
@@ -676,7 +710,16 @@ pub fn removeTree(gpa: Allocator, path: []const u8) void {
         sys.unlinkat(fsx.cwd, path, 0) catch {};
         return;
     };
+    const root_dev = if (fsx.fstat(dir_fd)) |st| st.dev else |_| {
+        sys.close(dir_fd);
+        return;
+    };
+    const complete = removeTreeFd(gpa, dir_fd, root_dev);
+    sys.close(dir_fd);
+    if (complete) sys.unlinkat(fsx.cwd, path, sys.AT.REMOVEDIR) catch {};
+}
 
+fn removeTreeFd(gpa: Allocator, dir_fd: sys.fd_t, root_dev: u64) bool {
     const Entry = struct { name: []u8, is_dir: bool };
     var entries: std.ArrayList(Entry) = .empty;
     defer {
@@ -685,40 +728,67 @@ pub fn removeTree(gpa: Allocator, path: []const u8) void {
     }
 
     var dents: [16 * 1024]u8 align(8) = undefined;
-    while (true) {
+    var listed = true;
+    while (listed) {
         const rc = linux.getdents64(dir_fd, &dents, dents.len);
         const e = linux.errno(rc);
         if (e == .INTR) continue;
-        if (e != .SUCCESS or rc == 0) break;
+        if (e != .SUCCESS) {
+            listed = false;
+            break;
+        }
+        if (rc == 0) break;
         var pos: usize = 0;
         while (pos < rc) {
-            const rec = fsx.direntAt(&dents, pos, rc) catch break;
+            const rec = fsx.direntAt(&dents, pos, rc) catch {
+                listed = false;
+                break;
+            };
             pos = rec.next;
             if (std.mem.eql(u8, rec.name, ".") or std.mem.eql(u8, rec.name, "..")) continue;
-            const is_dir = if (rec.type == linux.DT.DIR)
-                true
-            else if (rec.type == linux.DT.UNKNOWN) blk: {
-                const st = fsx.statAt(dir_fd, rec.name, false) catch break :blk false;
-                break :blk st.isDir();
-            } else false;
-            const duped = gpa.dupe(u8, rec.name) catch continue;
+            const is_dir = rec.type == linux.DT.DIR or rec.type == linux.DT.UNKNOWN;
+            const duped = gpa.dupe(u8, rec.name) catch {
+                listed = false;
+                break;
+            };
             entries.append(gpa, .{ .name = duped, .is_dir = is_dir }) catch {
                 gpa.free(duped);
+                listed = false;
+                break;
             };
         }
     }
-    sys.close(dir_fd);
+    if (!listed) return false;
 
     for (entries.items) |ent| {
-        const child = std.fs.path.join(gpa, &.{ path, ent.name }) catch continue;
-        defer gpa.free(child);
         if (ent.is_dir) {
-            removeTree(gpa, child);
+            const child = sys.openat(dir_fd, ent.name, .{
+                .ACCMODE = .RDONLY,
+                .DIRECTORY = true,
+                .NOFOLLOW = true,
+                .CLOEXEC = true,
+            }, 0) catch {
+                sys.unlinkat(dir_fd, ent.name, 0) catch {};
+                continue;
+            };
+            const st = fsx.fstat(child) catch {
+                sys.close(child);
+                return false;
+            };
+            if (st.dev != root_dev or !st.isDir()) {
+                sys.close(child);
+                sys.unlinkat(dir_fd, ent.name, 0) catch {};
+                continue;
+            }
+            const child_done = removeTreeFd(gpa, child, root_dev);
+            sys.close(child);
+            if (!child_done) return false;
+            sys.unlinkat(dir_fd, ent.name, sys.AT.REMOVEDIR) catch {};
         } else {
-            sys.unlinkat(fsx.cwd, child, 0) catch {};
+            sys.unlinkat(dir_fd, ent.name, 0) catch {};
         }
     }
-    sys.unlinkat(fsx.cwd, path, sys.AT.REMOVEDIR) catch {};
+    return true;
 }
 
 pub const Exit = struct {

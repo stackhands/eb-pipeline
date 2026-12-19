@@ -218,6 +218,42 @@ fn queryState(gpa: Allocator, squeue: []const u8, id: []const u8, envp: zc.proc.
     }
 }
 
+fn anchorFlag(arg: []const u8) enum { no, bare, value } {
+    if (arg.len < 2 or arg[0] != '-') return .no;
+    const banned = [_][]const u8{
+        "--wrap", "--export", "--uid", "--gid", "--chdir", "--output", "--error", "--job-name", "--parsable", "--input",
+    };
+    for (banned) |b| {
+        if (std.mem.eql(u8, arg, b) or (std.mem.startsWith(u8, arg, b) and arg.len > b.len and arg[b.len] == '=')) return .no;
+    }
+    const shorts = [_][]const u8{ "-o", "-e", "-J", "-D", "-W", "-i" };
+    for (shorts) |s| if (std.mem.eql(u8, arg, s) or std.mem.startsWith(u8, arg, s)) return .no;
+    const allow = [_][]const u8{ "--account", "--partition", "--qos", "--time", "--reservation", "--comment", "--clusters" };
+    for (allow) |a| {
+        if (std.mem.eql(u8, arg, a)) return .value;
+        if (std.mem.startsWith(u8, arg, a) and arg.len > a.len and arg[a.len] == '=') return .bare;
+    }
+    const allow_short = [_][]const u8{ "-A", "-p", "-q", "-t", "-M" };
+    for (allow_short) |s| if (std.mem.eql(u8, arg, s)) return .value;
+    return .no;
+}
+
+fn anchorArgsOk(args: []const []const u8) bool {
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        switch (anchorFlag(args[i])) {
+            .no => return false,
+            .bare => {},
+            .value => {
+                if (i + 1 >= args.len) return false;
+                i += 1;
+                if (args[i].len == 0 or args[i][0] == '-') return false;
+            },
+        }
+    }
+    return true;
+}
+
 /// Submit the anchor and wait until it is `RUNNING`, at most `wait_secs`,
 /// looking every `poll_secs`. 78 when it cannot be submitted, ends before it
 /// runs, or does not start in time. `stop` is asked between looks.
@@ -243,6 +279,9 @@ pub fn hold(
     defer argv.deinit(gpa);
     try argv.append(gpa, slurm.sbatch);
     try argv.append(gpa, "--parsable");
+    if (!anchorArgsOk(args)) {
+        return .{ .err = try refused(gpa, try gpa.dupe(u8, "anchor arguments are not an allow-listed sbatch option")) };
+    }
     try argv.appendSlice(gpa, args);
     const job_name = try std.fmt.allocPrint(gpa, "--job-name={s}", .{name});
     defer gpa.free(job_name);
