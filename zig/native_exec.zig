@@ -55,7 +55,88 @@ pub fn physPath(gpa: Allocator, path: []const u8) ![]u8 {
     if (out.items.len == 0) {
         try out.append(gpa, '/');
     }
-    return out.toOwnedSlice(gpa);
+    const prefix_for_check = if (trimmed_prefix.len == 0) "/" else trimmed_prefix;
+    const normalized = try normalizeUnderPrefix(gpa, prefix_for_check, out.items);
+    out.deinit(gpa);
+    return normalized;
+}
+
+fn isUnderPrefix(prefix: []const u8, path: []const u8) bool {
+    if (prefix.len == 0 or std.mem.eql(u8, prefix, "/")) {
+        return path.len > 0 and path[0] == '/';
+    }
+    if (std.mem.eql(u8, prefix, path)) return true;
+    return path.len > prefix.len and std.mem.startsWith(u8, path, prefix) and path[prefix.len] == '/';
+}
+
+fn normalizeLexical(gpa: Allocator, joined: []const u8) ![]u8 {
+    if (joined.len == 0 or joined[0] != '/') return error.NotDir;
+    var parts: std.ArrayList([]const u8) = .empty;
+    defer parts.deinit(gpa);
+    var it = std.mem.splitScalar(u8, joined, '/');
+    while (it.next()) |comp| {
+        if (comp.len == 0 or std.mem.eql(u8, comp, ".")) continue;
+        if (std.mem.eql(u8, comp, "..")) {
+            if (parts.items.len == 0) continue;
+            _ = parts.pop();
+            continue;
+        }
+        try parts.append(gpa, comp);
+    }
+    var norm: std.ArrayList(u8) = .empty;
+    errdefer norm.deinit(gpa);
+    if (parts.items.len == 0) {
+        try norm.append(gpa, '/');
+    } else {
+        for (parts.items) |comp| {
+            try norm.append(gpa, '/');
+            try norm.appendSlice(gpa, comp);
+        }
+    }
+    return norm.toOwnedSlice(gpa);
+}
+
+fn normalizeUnderPrefix(gpa: Allocator, prefix: []const u8, joined: []const u8) ![]u8 {
+    const norm = try normalizeLexical(gpa, joined);
+    errdefer gpa.free(norm);
+    const prefix_in = if (prefix.len == 0) "/" else prefix;
+    const norm_prefix = try normalizeLexical(gpa, prefix_in);
+    defer gpa.free(norm_prefix);
+    if (!isUnderPrefix(norm_prefix, norm)) return error.NotDir;
+    return norm;
+}
+
+fn safeJobToken(s: []const u8) bool {
+    if (s.len == 0 or s.len > 128) return false;
+    if (std.mem.eql(u8, s, ".") or std.mem.eql(u8, s, "..")) return false;
+    for (s) |c| switch (c) {
+        'A'...'Z', 'a'...'z', '0'...'9', '_', '-', '.', '@', '%' => {},
+        else => return false,
+    };
+    return true;
+}
+
+fn literalTemplateRoot(template: []const u8) ?[]const u8 {
+    if (template.len == 0 or template[0] != '/') return null;
+    const cut_job = std.mem.indexOf(u8, template, "{job}");
+    const cut_user = std.mem.indexOf(u8, template, "{user}");
+    const cut: usize = if (cut_job == null and cut_user == null)
+        template.len
+    else if (cut_job == null)
+        cut_user.?
+    else if (cut_user == null)
+        cut_job.?
+    else
+        @min(cut_job.?, cut_user.?);
+    if (cut == 0) return null;
+    const end = if (cut == template.len or template[cut - 1] == '/')
+        cut
+    else
+        (std.mem.lastIndexOfScalar(u8, template[0..cut], '/') orelse return null);
+    const trimmed = std.mem.trimEnd(u8, template[0..end], "/");
+    if (trimmed.len == 0) return "/";
+    if (trimmed[0] != '/') return null;
+    return trimmed;
 }
 
 /// Replace all occurrences of `needle` in `haystack` with `replacement`.
@@ -107,8 +188,9 @@ pub fn execDirect(gpa: Allocator, argv: []const []const u8, env_builder_opt: ?*z
     defer gpa.free(exe_z);
 
     const c_argv = gpa.allocSentinel(?[*:0]const u8, argv.len, null) catch return 1;
+    var filled: usize = 0;
     defer {
-        for (c_argv[0..argv.len]) |p| {
+        for (c_argv[0..filled]) |p| {
             if (p) |ptr| gpa.free(std.mem.span(ptr));
         }
         gpa.free(c_argv);
@@ -116,6 +198,7 @@ pub fn execDirect(gpa: Allocator, argv: []const []const u8, env_builder_opt: ?*z
     for (argv, 0..) |arg, idx| {
         const z = allocZ(gpa, arg) catch return 1;
         c_argv[idx] = z.ptr;
+        filled = idx + 1;
     }
 
     const rc = linux.execve(exe_z.ptr, c_argv.ptr, envp);
@@ -180,8 +263,27 @@ pub fn runRebuildDispatch(gpa: Allocator, args: []const []const u8, env_map: zc.
                     std.mem.eql(u8, prev, "--state-root"))
                 {
                     const resolved = physPath(gpa, arg) catch return 70;
-                    owned_paths.append(gpa, resolved) catch return 70;
+                    owned_paths.append(gpa, resolved) catch {
+                        gpa.free(resolved);
+                        return 70;
+                    };
                     out_arg = resolved;
+                } else if (std.mem.startsWith(u8, arg, "--software=") or
+                    std.mem.startsWith(u8, arg, "--modules=") or
+                    std.mem.startsWith(u8, arg, "--state-root="))
+                {
+                    const eq = std.mem.indexOfScalar(u8, arg, '=') orelse return 70;
+                    const resolved = physPath(gpa, arg[eq + 1 ..]) catch return 70;
+                    const joined = std.fmt.allocPrint(gpa, "{s}{s}", .{ arg[0 .. eq + 1], resolved }) catch {
+                        gpa.free(resolved);
+                        return 70;
+                    };
+                    gpa.free(resolved);
+                    owned_paths.append(gpa, joined) catch {
+                        gpa.free(joined);
+                        return 70;
+                    };
+                    out_arg = joined;
                 }
                 if (std.mem.eql(u8, arg, "--")) {
                     ended = true;
@@ -207,9 +309,12 @@ fn writeModeFile(path: []const u8, text: []const u8) !void {
         .ACCMODE = .WRONLY,
         .CREAT = true,
         .TRUNC = true,
-    }, 0o666);
+        .NOFOLLOW = true,
+        .CLOEXEC = true,
+    }, 0o644);
     defer zc.sys.close(fd);
     try zc.sys.writeAll(fd, text);
+    try zc.sys.fchmod(fd, 0o644);
 }
 
 /// Resolve the current user name without spawning `id -un`:
@@ -275,7 +380,7 @@ pub fn mkdirAllNative(gpa: Allocator, path: []const u8) zc.sys.Error!void {
 
     var zbuf: [zc.sys.path_max:0]u8 = undefined;
     const zp = try zc.sys.z(&zbuf, path);
-    _ = zc.sys.call(linux.mkdirat, .{ zc.fsx.cwd, zp.ptr, @as(linux.mode_t, 0o777) }) catch |err| switch (err) {
+    _ = zc.sys.call(linux.mkdirat, .{ zc.fsx.cwd, zp.ptr, @as(linux.mode_t, 0o755) }) catch |err| switch (err) {
         error.Exists => blk: {
             const st = try zc.fsx.statAt(zc.fsx.cwd, path, true);
             if (!st.isDir()) return error.NotDir;
@@ -323,10 +428,25 @@ pub fn runJobDir(gpa: Allocator, args: []const []const u8, env_map: zc.env.Env, 
     const template = env_map.get("EB_PIPELINE_JOB_DIR") orelse "";
     const user = resolveJobUser(gpa, env_map) catch return 1;
     defer gpa.free(user);
+    if (!safeJobToken(job_id) or !safeJobToken(user)) {
+        eb.logPrint("eb-pipeline: job {s} has a job id or user that cannot name a directory", .{job_id});
+        return 1;
+    }
+    const template_root = literalTemplateRoot(template) orelse {
+        eb.logPrint("eb-pipeline: job {s} has a filesystems.job_dir template that is not an absolute path", .{job_id});
+        return 1;
+    };
 
     const d_step1 = replaceAll(gpa, template, "{job}", job_id) catch return 1;
     defer gpa.free(d_step1);
-    var dir = replaceAll(gpa, d_step1, "{user}", user) catch return 1;
+    const expanded = replaceAll(gpa, d_step1, "{user}", user) catch return 1;
+    const norm = normalizeUnderPrefix(gpa, template_root, expanded) catch {
+        gpa.free(expanded);
+        eb.logPrint("eb-pipeline: job {s} would leave the directory filesystems.job_dir names", .{job_id});
+        return 1;
+    };
+    gpa.free(expanded);
+    var dir = norm;
     defer gpa.free(dir);
 
     const euid = linux.geteuid();
@@ -338,14 +458,48 @@ pub fn runJobDir(gpa: Allocator, args: []const []const u8, env_map: zc.env.Env, 
         const restart_count = env_map.get("SLURM_RESTART_COUNT") orelse "";
         const repo = env_map.get("EB_PIPELINE_WORKSPACE_REPO") orelse "";
         if (restart_count.len > 0 and !std.mem.eql(u8, restart_count, "0") and repo.len > 0) {
+            if (!safeJobToken(restart_count) or !safeJobToken(repo)) {
+                eb.logPrint("eb-pipeline: job {s} has a restart count or workspace name that cannot name a directory", .{job_id});
+                return 1;
+            }
             const sub = std.fmt.allocPrint(gpa, "{s}/{s}.r{s}", .{ dir, repo, restart_count }) catch return 1;
-            gpa.free(dir);
-            dir = sub;
-
-            mkdirAllNative(gpa, dir) catch {
-                eb.logPrint("eb-pipeline: job {s} cannot create {s}, which filesystems.job_dir names for a requeued job", .{ job_id, dir });
+            const sub_norm = normalizeUnderPrefix(gpa, dir, sub) catch {
+                gpa.free(sub);
+                eb.logPrint("eb-pipeline: job {s} would leave the directory filesystems.job_dir names", .{job_id});
                 return 1;
             };
+            gpa.free(sub);
+            const leaf = std.fmt.allocPrint(gpa, "{s}.r{s}", .{ repo, restart_count }) catch {
+                gpa.free(sub_norm);
+                return 1;
+            };
+            defer gpa.free(leaf);
+            const parent_fd = zc.sys.openat(zc.fsx.cwd, dir, .{
+                .ACCMODE = .RDONLY,
+                .DIRECTORY = true,
+                .NOFOLLOW = true,
+                .CLOEXEC = true,
+            }, 0) catch {
+                eb.logPrint("eb-pipeline: job {s} cannot create {s}, which filesystems.job_dir names for a requeued job", .{ job_id, sub_norm });
+                gpa.free(sub_norm);
+                return 1;
+            };
+            defer zc.sys.close(parent_fd);
+            var zbuf: [zc.sys.path_max:0]u8 = undefined;
+            const zp = zc.sys.z(&zbuf, leaf) catch {
+                gpa.free(sub_norm);
+                return 1;
+            };
+            _ = zc.sys.call(linux.mkdirat, .{ parent_fd, zp.ptr, @as(linux.mode_t, 0o700) }) catch |err| switch (err) {
+                error.Exists => {},
+                else => {
+                    eb.logPrint("eb-pipeline: job {s} cannot create {s}, which filesystems.job_dir names for a requeued job", .{ job_id, sub_norm });
+                    gpa.free(sub_norm);
+                    return 1;
+                },
+            };
+            gpa.free(dir);
+            dir = sub_norm;
             if (!verifyJobDir(dir, job_id, euid, false)) {
                 return 1;
             }

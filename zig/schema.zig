@@ -890,6 +890,27 @@ pub const SiteBuildTypeMap = struct {
     }
 };
 
+/// True when `[build_types.*.set]` may write `key`. The key stays in tables:
+/// it does not enter `targets` or `build_types`, and it does not set
+/// `site.env_overrides`. A numeric segment would index an array.
+pub fn buildTypeSetKeyOk(key: []const u8) bool {
+    if (key.len == 0) return false;
+    if (std.mem.eql(u8, key, "site.env_overrides") or std.mem.startsWith(u8, key, "site.env_overrides.")) return false;
+    var it = std.mem.splitScalar(u8, key, '.');
+    const first = it.next() orelse return false;
+    if (first.len == 0 or std.mem.eql(u8, first, "targets") or std.mem.eql(u8, first, "build_types")) return false;
+    if (segmentIndexesArray(first)) return false;
+    while (it.next()) |p| {
+        if (p.len == 0 or segmentIndexesArray(p)) return false;
+    }
+    return true;
+}
+
+fn segmentIndexesArray(p: []const u8) bool {
+    for (p) |c| if (c < '0' or c > '9') return false;
+    return true;
+}
+
 /// The release binaries `install` puts in place and `install --verify` checks.
 pub const Install = struct {
     root: []const u8,

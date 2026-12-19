@@ -27,6 +27,7 @@ const holding_states = "RUNNING,SUSPENDED,STOPPED,COMPLETING";
 const not_walked = [_][]const u8{ "software", "modules", "reprod" };
 const versioned_depth: usize = 7;
 const pin_limit: usize = 16 << 20;
+const git_timeout_ms: u32 = 120_000;
 
 pub const VarFn = *const fn (ctx: ?*anyopaque, name: []const u8) ?[]const u8;
 
@@ -346,10 +347,14 @@ fn jobDirInner(gpa: Allocator, is_resume: bool, cmd: []const []const u8) Allocat
             if (envCopy(gpa, "EB_PIPELINE_WORKSPACE_REPO") catch return oom()) |repo| {
                 defer gpa.free(repo);
                 if (repo.len != 0) {
+                    if (!onePathSegment(repo) or !decimalSegment(count.?)) {
+                        sayf(gpa, "job {s} refuses a requeued workspace {s}.r{s}: the repository and the restart count must each be one path segment", .{ job.?, repo, count.? });
+                        return FAILED;
+                    }
                     const next = try std.fmt.allocPrint(gpa, "{s}/{s}.r{s}", .{ dir, repo, count.? });
                     gpa.free(dir);
                     dir = next;
-                    mkdirAll(dir, 0o777) catch |err| {
+                    mkdirAll(dir, 0o700) catch |err| {
                         const inner = try eb.formatOsError(gpa, err);
                         defer gpa.free(inner);
                         sayf(gpa, "job {s} cannot create {s}, which filesystems.job_dir names for a requeued job: {s}", .{ job.?, dir, inner });
@@ -471,17 +476,47 @@ fn cleanTreesInner(gpa: Allocator) Allocator.Error!u8 {
             sayf(gpa, "{s} is not set, so no install tree is named", .{name});
             return REFUSED;
         }
-        if (!deepInstallPath(v.?)) {
-            sayf(gpa, "refusing to clean {s}: not an absolute path three levels deep", .{v.?});
-            gpa.free(v.?);
+        const raw = v.?;
+        if (!deepInstallPath(raw)) {
+            sayf(gpa, "refusing to clean {s}: not an absolute path three levels deep", .{raw});
+            gpa.free(raw);
             return REFUSED;
         }
-        trees[n] = v.?;
+        const canon = eb.realpathAlloc(gpa, raw) catch |err| switch (err) {
+            error.NotFound => {
+                gpa.free(raw);
+                continue;
+            },
+            error.OutOfMemory => return error.OutOfMemory,
+            else => |e| {
+                const inner = try eb.formatOsError(gpa, e);
+                defer gpa.free(inner);
+                sayf(gpa, "refusing to clean {s}: cannot resolve it: {s}", .{ raw, inner });
+                gpa.free(raw);
+                return REFUSED;
+            },
+        };
+        gpa.free(raw);
+        if (!deepInstallPath(canon)) {
+            sayf(gpa, "refusing to clean {s}: not an absolute path three levels deep", .{canon});
+            gpa.free(canon);
+            return REFUSED;
+        }
+        trees[n] = canon;
         n += 1;
     }
     for (trees[0..n]) |tree| {
-        const fd = sys.openat(fsx.cwd, tree, .{ .ACCMODE = .RDONLY, .DIRECTORY = true }, 0) catch |err| switch (err) {
+        const fd = sys.openat(fsx.cwd, tree, .{
+            .ACCMODE = .RDONLY,
+            .DIRECTORY = true,
+            .NOFOLLOW = true,
+            .CLOEXEC = true,
+        }, 0) catch |err| switch (err) {
             error.NotFound => continue,
+            error.SymLink => {
+                sayf(gpa, "refusing to clean {s}: it is a symbolic link", .{tree});
+                return REFUSED;
+            },
             else => {
                 const inner = try eb.formatOsError(gpa, err);
                 defer gpa.free(inner);
@@ -490,6 +525,22 @@ fn cleanTreesInner(gpa: Allocator) Allocator.Error!u8 {
             },
         };
         defer sys.close(fd);
+        const opened = fsx.fstat(fd) catch |err| {
+            const inner = try eb.formatOsError(gpa, err);
+            defer gpa.free(inner);
+            sayf(gpa, "cannot read {s}: {s}", .{ tree, inner });
+            return FAILED;
+        };
+        const named = fsx.statAt(fsx.cwd, tree, false) catch |err| {
+            const inner = try eb.formatOsError(gpa, err);
+            defer gpa.free(inner);
+            sayf(gpa, "cannot read {s}: {s}", .{ tree, inner });
+            return FAILED;
+        };
+        if (named.isLink() or !opened.isDir() or opened.dev != named.dev or opened.ino != named.ino) {
+            sayf(gpa, "refusing to clean {s}: it is not the directory that was resolved", .{tree});
+            return REFUSED;
+        }
         sayf(gpa, "cleaning {s}/*", .{tree});
         var it = fsx.DirIter.init(gpa, fd) catch return oom();
         defer it.deinit(gpa);
@@ -862,7 +913,7 @@ fn cacheFinalizeSteps(gpa: Allocator, cmd: []const []const u8) Allocator.Error!S
 
     const keep_src = (try envCopy(gpa, "EB_PIPELINE_CACHE_KEEP_ENV")) orelse try gpa.dupe(u8, "");
     defer gpa.free(keep_src);
-    var kept: std.ArrayList(struct { name: []u8, value: ?[]u8 }) = .empty;
+    var kept: std.ArrayList(KeptEnv) = .empty;
     defer {
         for (kept.items) |k| {
             gpa.free(k.name);
@@ -894,16 +945,7 @@ fn cacheFinalizeSteps(gpa: Allocator, cmd: []const []const u8) Allocator.Error!S
         .err => |e| return .{ .err = .{ .code = REFUSED, .msg = e } },
         .ok => {},
     }
-    for (kept.items) |k| {
-        if (k.value) |before| {
-            const now = try envCopy(gpa, k.name);
-            defer if (now) |n| gpa.free(n);
-            const now_nz: ?[]const u8 = if (now) |n| (if (n.len == 0) null else n) else null;
-            if (now_nz == null or !std.mem.eql(u8, now_nz.?, before)) {
-                return .{ .err = .{ .code = REFUSED, .msg = try std.fmt.allocPrint(gpa, "module load {s} changed {s}, which the target's keep_env keeps", .{ init_mod, k.name }) } };
-            }
-        }
-    }
+    if (try keptDrift(gpa, kept.items, init_mod)) |msg| return .{ .err = .{ .code = REFUSED, .msg = msg } };
     const mods_src = (try envCopy(gpa, "EB_PIPELINE_CACHE_MODULES")) orelse try gpa.dupe(u8, "");
     defer gpa.free(mods_src);
     var ms: usize = 0;
@@ -917,14 +959,25 @@ fn cacheFinalizeSteps(gpa: Allocator, cmd: []const []const u8) Allocator.Error!S
             .err => |e| return .{ .err = .{ .code = REFUSED, .msg = e } },
             .ok => {},
         }
+        if (try keptDrift(gpa, kept.items, mods_src[begin..ms])) |msg| return .{ .err = .{ .code = REFUSED, .msg = msg } };
     }
 
+    var bindings_copy: ?[]u8 = null;
+    defer if (bindings_copy) |p| {
+        sys.unlinkat(fsx.cwd, p, 0) catch {};
+        gpa.free(p);
+    };
     if (bindings_path) |b| {
-        switch (try readPinned(gpa, b, bindings_sha.?)) {
+        const pinned_body = switch (try readPinned(gpa, b, bindings_sha.?)) {
             .err => |e| return .{ .err = .{ .code = REFUSED, .msg = e } },
-            .ok => |body| gpa.free(body),
-        }
-        if (!setEnv(gpa, "EB_LMOD_CACHE_BINDINGS", b)) return .{ .err = .{ .code = FAILED, .msg = try gpa.dupe(u8, "out of memory") } };
+            .ok => |body| body,
+        };
+        defer gpa.free(pinned_body);
+        bindings_copy = switch (try privateCopy(gpa, pinned_body)) {
+            .err => |e| return .{ .err = .{ .code = FAILED, .msg = e } },
+            .ok => |p| p,
+        };
+        if (!setEnv(gpa, "EB_LMOD_CACHE_BINDINGS", bindings_copy.?)) return .{ .err = .{ .code = FAILED, .msg = try gpa.dupe(u8, "out of memory") } };
         if (!setEnv(gpa, "EB_LMOD_CACHE_BINDINGS_SHA256", bindings_sha.?)) return .{ .err = .{ .code = FAILED, .msg = try gpa.dupe(u8, "out of memory") } };
     }
 
@@ -1182,18 +1235,20 @@ pub fn capture(gpa: Allocator, file: []const u8, cmd: []const []const u8) u8 {
         sayf(gpa, "cannot write {s}: {s}", .{ file, inner });
         return FAILED;
     };
-    const rc = linux.dup2(fd, 1);
-    if (linux.errno(rc) != .SUCCESS) {
-        const inner = eb.formatErrno(gpa, linux.errno(rc)) catch {
+    if (fd != 1) {
+        const rc = linux.dup2(fd, 1);
+        if (linux.errno(rc) != .SUCCESS) {
+            const inner = eb.formatErrno(gpa, linux.errno(rc)) catch {
+                sys.close(fd);
+                return oom();
+            };
+            defer gpa.free(inner);
             sys.close(fd);
-            return oom();
-        };
-        defer gpa.free(inner);
+            sayf(gpa, "cannot redirect standard output to {s}: {s}", .{ file, inner });
+            return FAILED;
+        }
         sys.close(fd);
-        sayf(gpa, "cannot redirect standard output to {s}: {s}", .{ file, inner });
-        return FAILED;
     }
-    sys.close(fd);
     return execArgv(gpa, cmd);
 }
 
@@ -1462,38 +1517,35 @@ pub fn shardModuleDirs(gpa: Allocator, templates: []const []const u8, matches: [
     return try out.toOwnedSlice(gpa);
 }
 
-/// Robot paths from one `robot-paths (X) = ...` line of `eb --show-config`.
+/// Robot paths from `eb --show-config`. A match that names no absolute path
+/// is skipped so a later line can still supply them.
 pub fn showConfigRobotPaths(gpa: Allocator, text: []const u8) Allocator.Error![][]u8 {
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |raw| {
         var line = raw;
         if (line.len > 0 and line[line.len - 1] == '\r') line = line[0 .. line.len - 1];
-        if (!std.mem.startsWith(u8, line, "robot-paths")) continue;
-        var rest = trimStart(line["robot-paths".len..]);
+        const trimmed = trimStart(line);
+        if (!std.mem.startsWith(u8, trimmed, "robot-paths")) continue;
+        var rest = trimStart(trimmed["robot-paths".len..]);
         if (rest.len == 0 or rest[0] != '(') continue;
         rest = rest[1..];
         const close = std.mem.indexOfScalar(u8, rest, ')') orelse continue;
-        const tag = rest[0..close];
-        if (!allUpper(tag)) continue;
+        if (!configTag(rest[0..close])) continue;
         var value = trimStart(rest[close + 1 ..]);
+        if (value.len > 0 and value[0] == '[') {
+            const end = std.mem.indexOfScalar(u8, value, ']') orelse continue;
+            const mark = std.mem.trim(u8, value[1..end], " \t");
+            if (mark.len != 1 or (mark[0] != 'C' and mark[0] != 'D' and mark[0] != 'E' and mark[0] != 'F')) continue;
+            value = trimStart(value[end + 1 ..]);
+        }
         if (value.len == 0 or value[0] != '=') continue;
         value = trimStart(value[1..]);
-        var out: std.ArrayList([]u8) = .empty;
-        errdefer {
-            for (out.items) |p| gpa.free(p);
-            out.deinit(gpa);
+        const paths = try splitRobotValue(gpa, value);
+        if (paths.len == 0) {
+            gpa.free(paths);
+            continue;
         }
-        var parts = std.mem.splitScalar(u8, value, ',');
-        while (parts.next()) |part| {
-            const p = std.mem.trim(u8, part, " \t");
-            if (p.len == 0) continue;
-            try out.append(gpa, try gpa.dupe(u8, p));
-        }
-        if (out.items.len == 0) {
-            out.deinit(gpa);
-            return try gpa.alloc([]u8, 0);
-        }
-        return try out.toOwnedSlice(gpa);
+        return paths;
     }
     return try gpa.alloc([]u8, 0);
 }
@@ -1509,12 +1561,12 @@ pub fn ebRobotPaths(gpa: Allocator) !RobotPaths {
     const ran = zc.proc.run(gpa, abs, &argv, currentEnvp(), .{
         .stdout_limit = 16 << 20,
         .stderr_fd = 2,
-        .timeout_ms = null,
-        .new_session = false,
+        .timeout_ms = git_timeout_ms,
+        .new_session = true,
         .exec_error = true,
     }) catch |err| {
         if (err == error.OutOfMemory) return error.OutOfMemory;
-        const inner = if (asSys(err)) |e| try eb.formatOsError(gpa, e) else try gpa.dupe(u8, @errorName(err));
+        const inner = if (err == error.TimedOut) try gpa.dupe(u8, "timed out") else if (asSys(err)) |e| try eb.formatOsError(gpa, e) else try gpa.dupe(u8, @errorName(err));
         defer gpa.free(inner);
         return .{ .err = try std.fmt.allocPrint(gpa, "cannot run eb --show-config: {s}", .{inner}) };
     };
@@ -1562,15 +1614,15 @@ fn shardPathsInner(gpa: Allocator, matches: []const []const u8, templates: []con
         const ran = zc.proc.run(gpa, abs, &eb_argv, currentEnvp(), .{
             .stdout_limit = 16 << 20,
             .stderr_fd = 2,
-            .timeout_ms = null,
-            .new_session = false,
+            .timeout_ms = git_timeout_ms,
+            .new_session = true,
             .exec_error = true,
         }) catch |err| {
             if (err == error.OutOfMemory) return error.OutOfMemory;
-            const inner = if (asSys(err)) |e| try eb.formatOsError(gpa, e) else try gpa.dupe(u8, @errorName(err));
+            const inner = if (err == error.TimedOut) try gpa.dupe(u8, "timed out") else if (asSys(err)) |e| try eb.formatOsError(gpa, e) else try gpa.dupe(u8, @errorName(err));
             defer gpa.free(inner);
             sayf(gpa, "cannot run eb --show-config: {s}", .{inner});
-            return if (err == error.NotFound) NOT_FOUND else NOT_EXECUTABLE;
+            return if (err == error.NotFound) NOT_FOUND else if (err == error.TimedOut) FAILED else NOT_EXECUTABLE;
         };
         defer ran.deinit(gpa);
         if (!(ran.term == .exited and ran.term.exited == 0)) {
@@ -1700,13 +1752,38 @@ fn commitPinsStepInner(gpa: Allocator, git_program: []const u8, repo: []const u8
         gpa.free(pins);
     }
     if (pins.len != 0) {
+        if (!gitPositional(url) or !gitPositional(repo) or !gitPositional(branch)) {
+            say("commit-pins: url, repo and branch must be non-empty and must not start with '-'");
+            return REFUSED;
+        }
+        for (fallbacks) |fb| {
+            if (!gitPositional(fb)) {
+                say("commit-pins: a fallback url must be non-empty and must not start with '-'");
+                return REFUSED;
+            }
+        }
         if (std.fs.path.dirname(repo)) |parent| {
-            if (parent.len > 0) mkdirAll(parent, 0o777) catch |err| {
-                const inner = try eb.formatOsError(gpa, err);
-                defer gpa.free(inner);
-                sayf(gpa, "cannot create {s}: {s}", .{ parent, inner });
-                return FAILED;
-            };
+            if (parent.len > 0) {
+                const kind = parentKind(parent) catch |err| {
+                    const inner = try eb.formatOsError(gpa, err);
+                    defer gpa.free(inner);
+                    sayf(gpa, "cannot create {s}: {s}", .{ parent, inner });
+                    return FAILED;
+                };
+                switch (kind) {
+                    .dir => {},
+                    .missing => mkdirAll(parent, 0o755) catch |err| {
+                        const inner = try eb.formatOsError(gpa, err);
+                        defer gpa.free(inner);
+                        sayf(gpa, "cannot create {s}: {s}", .{ parent, inner });
+                        return FAILED;
+                    },
+                    .other => {
+                        sayf(gpa, "refusing to create {s}: the parent is not a directory", .{repo});
+                        return REFUSED;
+                    },
+                }
+            }
         }
         const lock_path = try std.fmt.allocPrint(gpa, "{s}.lock", .{repo});
         defer gpa.free(lock_path);
@@ -1721,10 +1798,20 @@ fn commitPinsStepInner(gpa: Allocator, git_program: []const u8, repo: []const u8
             return FAILED;
         };
         defer sys.close(lock_fd);
+        var waited: u64 = 0;
         while (true) {
-            const rc = linux.flock(lock_fd, @as(i32, std.posix.LOCK.EX));
+            const rc = linux.flock(lock_fd, @as(i32, std.posix.LOCK.EX | std.posix.LOCK.NB));
             switch (linux.errno(rc)) {
                 .SUCCESS => break,
+                .AGAIN => {
+                    if (waited >= git_timeout_ms) {
+                        sayf(gpa, "cannot lock {s}: timed out", .{lock_path});
+                        return FAILED;
+                    }
+                    var ts = linux.timespec{ .sec = 0, .nsec = 50_000_000 };
+                    _ = linux.nanosleep(&ts, null);
+                    waited += 50;
+                },
                 .INTR => continue,
                 else => |e| {
                     const inner = try eb.formatErrno(gpa, e);
@@ -1734,31 +1821,93 @@ fn commitPinsStepInner(gpa: Allocator, git_program: []const u8, repo: []const u8
                 },
             }
         }
-        const exists = if (fsx.statAt(fsx.cwd, repo, true)) |_| true else |_| false;
-        if (!exists) {
-            const clone_argv = [_][]const u8{
-                git_program, "clone", "--bare", "--filter=blob:none", "--depth=1", "--single-branch", "--branch", branch, url, repo,
-            };
-            if (!gitOk(gpa, git_program, &clone_argv)) {
-                sayf(gpa, "git cannot clone {s} into {s}", .{ url, repo });
+        const repo_st = fsx.statAt(fsx.cwd, repo, false) catch |err| switch (err) {
+            error.NotFound => null,
+            else => |e| {
+                const inner = try eb.formatOsError(gpa, e);
+                defer gpa.free(inner);
+                sayf(gpa, "cannot read {s}: {s}", .{ repo, inner });
                 return FAILED;
+            },
+        };
+        var need_clone = true;
+        if (repo_st) |st| {
+            if (st.isLink()) {
+                sayf(gpa, "refusing to use {s}: it is a symbolic link", .{repo});
+                return REFUSED;
+            }
+            if (!st.isDir()) {
+                sayf(gpa, "refusing to use {s}: it is not a directory", .{repo});
+                return FAILED;
+            }
+            switch (try gitBare(gpa, git_program, repo)) {
+                .yes => need_clone = false,
+                .no => {
+                    eb.removeTree(gpa, repo);
+                    need_clone = true;
+                },
+                .fail => |m| {
+                    defer gpa.free(m);
+                    say(m);
+                    return FAILED;
+                },
+            }
+        }
+        if (need_clone) {
+            switch (try gitClone(gpa, git_program, branch, url, repo)) {
+                .ok => |o| gpa.free(o),
+                .miss => {
+                    sayf(gpa, "git cannot clone {s} into {s}", .{ url, repo });
+                    return FAILED;
+                },
+                .fail => |m| {
+                    defer gpa.free(m);
+                    say(m);
+                    return FAILED;
+                },
             }
         }
         var fetched: usize = 0;
         for (pins) |pin| {
-            const object = try std.fmt.allocPrint(gpa, "{s}^{{commit}}", .{pin});
-            defer gpa.free(object);
-            const cat_argv = [_][]const u8{ git_program, "-C", repo, "cat-file", "-e", object };
-            if (gitOk(gpa, git_program, &cat_argv)) continue;
+            switch (try gitCat(gpa, git_program, repo, pin)) {
+                .ok => |o| {
+                    gpa.free(o);
+                    continue;
+                },
+                .fail => |m| {
+                    defer gpa.free(m);
+                    say(m);
+                    return FAILED;
+                },
+                .miss => {},
+            }
             var got = false;
-            const fetch_head = [_][]const u8{ git_program, "-C", repo, "fetch", "--filter=blob:none", "--depth=1", "--no-tags", url, pin };
-            if (gitOk(gpa, git_program, &fetch_head)) got = true;
+            switch (try gitFetch(gpa, git_program, repo, url, pin)) {
+                .ok => |o| {
+                    gpa.free(o);
+                    got = true;
+                },
+                .miss => {},
+                .fail => |m| {
+                    defer gpa.free(m);
+                    say(m);
+                    return FAILED;
+                },
+            }
             if (!got) {
                 for (fallbacks) |fb| {
-                    const fb_argv = [_][]const u8{ git_program, "-C", repo, "fetch", "--filter=blob:none", "--depth=1", "--no-tags", fb, pin };
-                    if (gitOk(gpa, git_program, &fb_argv)) {
-                        got = true;
-                        break;
+                    switch (try gitFetch(gpa, git_program, repo, fb, pin)) {
+                        .ok => |o| {
+                            gpa.free(o);
+                            got = true;
+                            break;
+                        },
+                        .miss => {},
+                        .fail => |m| {
+                            defer gpa.free(m);
+                            say(m);
+                            return FAILED;
+                        },
                     }
                 }
             }
@@ -1773,22 +1922,78 @@ fn commitPinsStepInner(gpa: Allocator, git_program: []const u8, repo: []const u8
     return execArgv(gpa, cmd);
 }
 
-fn gitOk(gpa: Allocator, program: []const u8, argv: []const []const u8) bool {
-    var b = zc.env.Builder.fromEnv(gpa, processEnv()) catch return false;
+const GitOutcome = union(enum) { ok: []u8, miss: void, fail: []u8 };
+
+fn gitRun(gpa: Allocator, program: []const u8, argv: []const []const u8) Allocator.Error!GitOutcome {
+    var b = zc.env.Builder.init(gpa);
     defer b.deinit();
-    b.set("GIT_CONFIG_NOSYSTEM", "1") catch return false;
-    b.set("GIT_CONFIG_GLOBAL", "/dev/null") catch return false;
-    b.set("GIT_TERMINAL_PROMPT", "0") catch return false;
-    const envp = b.envp() catch return false;
+    const path = envSpan("PATH") orelse "/usr/bin:/bin";
+    try b.set("PATH", path);
+    try b.set("GIT_CONFIG_NOSYSTEM", "1");
+    try b.set("GIT_CONFIG_GLOBAL", "/dev/null");
+    try b.set("GIT_TERMINAL_PROMPT", "0");
+    try b.set("LC_ALL", "C");
+    try b.set("GIT_NO_REPLACE_OBJECTS", "1");
+    // Transport lockdown stays in the environment so the argv the step
+    // records is the clone/fetch/cat-file line, not a string of -c flags.
+    try b.set("GIT_CONFIG_COUNT", "2");
+    try b.set("GIT_CONFIG_KEY_0", "protocol.file.allow");
+    try b.set("GIT_CONFIG_VALUE_0", "user");
+    try b.set("GIT_CONFIG_KEY_1", "protocol.ext.allow");
+    try b.set("GIT_CONFIG_VALUE_1", "never");
+    const envp = b.envp() catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return .{ .fail = try gpa.dupe(u8, "git environment is not usable") },
+    };
     const ran = zc.proc.run(gpa, program, argv, envp, .{
-        .stdout_fd = 2,
-        .stderr_fd = 2,
-        .timeout_ms = null,
-        .new_session = false,
+        .stdout_limit = 1 << 20,
+        .stderr_limit = 1 << 20,
+        .timeout_ms = git_timeout_ms,
+        .new_session = true,
         .exec_error = true,
-    }) catch return false;
+    }) catch |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        if (err == error.TimedOut) return .{ .fail = try gpa.dupe(u8, "git timed out") };
+        const inner = if (asSys(err)) |e| try eb.formatOsError(gpa, e) else try gpa.dupe(u8, @errorName(err));
+        defer gpa.free(inner);
+        return .{ .fail = try std.fmt.allocPrint(gpa, "cannot run git: {s}", .{inner}) };
+    };
     defer ran.deinit(gpa);
-    return ran.term == .exited and ran.term.exited == 0;
+    if (ran.term == .exited and ran.term.exited == 0) return .{ .ok = try gpa.dupe(u8, ran.stdout) };
+    return .miss;
+}
+
+fn gitClone(gpa: Allocator, program: []const u8, branch: []const u8, url: []const u8, dest: []const u8) Allocator.Error!GitOutcome {
+    const argv = [_][]const u8{
+        program, "clone", "--bare", "--filter=blob:none", "--depth=1", "--single-branch", "--branch", branch, url, dest,
+    };
+    return gitRun(gpa, program, &argv);
+}
+
+fn gitFetch(gpa: Allocator, program: []const u8, repo: []const u8, url: []const u8, pin: []const u8) Allocator.Error!GitOutcome {
+    const argv = [_][]const u8{ program, "-C", repo, "fetch", "--filter=blob:none", "--depth=1", "--no-tags", url, pin };
+    return gitRun(gpa, program, &argv);
+}
+
+fn gitCat(gpa: Allocator, program: []const u8, repo: []const u8, pin: []const u8) Allocator.Error!GitOutcome {
+    const object = try std.fmt.allocPrint(gpa, "{s}^{{commit}}", .{pin});
+    defer gpa.free(object);
+    const argv = [_][]const u8{ program, "-C", repo, "cat-file", "-e", object };
+    return gitRun(gpa, program, &argv);
+}
+
+const Bare = union(enum) { yes, no, fail: []u8 };
+
+fn gitBare(gpa: Allocator, program: []const u8, repo: []const u8) Allocator.Error!Bare {
+    const argv = [_][]const u8{ program, "-C", repo, "rev-parse", "--is-bare-repository" };
+    switch (try gitRun(gpa, program, &argv)) {
+        .ok => |o| {
+            defer gpa.free(o);
+            return if (std.mem.eql(u8, trimAscii(o), "true")) .yes else .no;
+        },
+        .miss => return .no,
+        .fail => |m| return .{ .fail = m },
+    }
 }
 
 /// `args` is `argv` after the program name. A leading `exec` is accepted.
@@ -2006,6 +2211,79 @@ fn listHas(list: []const []const u8, name: []const u8) bool {
 fn allUpper(s: []const u8) bool {
     for (s) |b| if (b < 'A' or b > 'Z') return false;
     return true;
+}
+
+fn configTag(s: []const u8) bool {
+    if (s.len == 0) return false;
+    for (s) |b| if (!((b >= 'A' and b <= 'Z') or b == '_')) return false;
+    return true;
+}
+
+fn splitRobotValue(gpa: Allocator, value: []const u8) Allocator.Error![][]u8 {
+    const trimmed = std.mem.trim(u8, value, " \t");
+    if (trimmed.len == 0 or std.mem.eql(u8, trimmed, "None")) return try gpa.alloc([]u8, 0);
+    var body = trimmed;
+    if (body.len >= 2 and body[0] == '[' and body[body.len - 1] == ']') body = body[1 .. body.len - 1];
+    const sep: u8 = if (std.mem.indexOfScalar(u8, body, ':') != null) ':' else ',';
+    var out: std.ArrayList([]u8) = .empty;
+    errdefer {
+        for (out.items) |p| gpa.free(p);
+        out.deinit(gpa);
+    }
+    var parts = std.mem.splitScalar(u8, body, sep);
+    while (parts.next()) |part| {
+        const p = std.mem.trim(u8, part, " \t[]'\"");
+        if (p.len == 0 or std.mem.eql(u8, p, "None")) continue;
+        if (p[0] != '/') continue;
+        try out.append(gpa, try gpa.dupe(u8, p));
+    }
+    if (out.items.len == 0) {
+        out.deinit(gpa);
+        return try gpa.alloc([]u8, 0);
+    }
+    return try out.toOwnedSlice(gpa);
+}
+
+const KeptEnv = struct { name: []u8, value: ?[]u8 };
+
+fn keptDrift(gpa: Allocator, kept: []const KeptEnv, which: []const u8) Allocator.Error!?[]u8 {
+    for (kept) |k| {
+        const now = try envCopy(gpa, k.name);
+        defer if (now) |n| gpa.free(n);
+        const now_nz: ?[]const u8 = if (now) |n| (if (n.len == 0) null else n) else null;
+        const changed = if (k.value) |before|
+            now_nz == null or !std.mem.eql(u8, now_nz.?, before)
+        else
+            now_nz != null;
+        if (changed) return try std.fmt.allocPrint(gpa, "module load {s} changed {s}, which the target's keep_env keeps", .{ which, k.name });
+    }
+    return null;
+}
+
+fn onePathSegment(s: []const u8) bool {
+    if (s.len == 0 or std.mem.eql(u8, s, ".") or std.mem.eql(u8, s, "..")) return false;
+    return std.mem.indexOfAny(u8, s, "/\\") == null;
+}
+
+fn decimalSegment(s: []const u8) bool {
+    if (s.len == 0) return false;
+    for (s) |ch| if (ch < '0' or ch > '9') return false;
+    return true;
+}
+
+fn gitPositional(s: []const u8) bool {
+    return s.len != 0 and s[0] != '-';
+}
+
+const ParentKind = enum { missing, dir, other };
+
+fn parentKind(path: []const u8) sys.Error!ParentKind {
+    const st = fsx.statAt(fsx.cwd, path, false) catch |err| switch (err) {
+        error.NotFound => return .missing,
+        else => |e| return e,
+    };
+    if (st.isLink() or !st.isDir()) return .other;
+    return .dir;
 }
 
 fn allHex(s: []const u8) bool {

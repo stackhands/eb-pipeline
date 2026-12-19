@@ -965,6 +965,7 @@ fn optStr(
 ) Allocator.Error!union(enum) { ok: ?[]const u8, err: []u8 } {
     const val = obj.get(key) orelse return .{ .ok = null };
     return switch (val) {
+        .null => .{ .ok = null },
         .string => |s| .{ .ok = s },
         else => .{ .err = try std.fmt.allocPrint(arena, "{s}.{s} must be a string", .{ what, key }) },
     };
@@ -992,6 +993,7 @@ fn optI64(
     what: []const u8,
 ) Allocator.Error!union(enum) { ok: ?i64, err: []u8 } {
     const val = obj.get(key) orelse return .{ .ok = null };
+    if (val == .null) return .{ .ok = null };
     const n = eb.jsonAsI64(val) orelse {
         return .{ .err = try std.fmt.allocPrint(arena, "{s}.{s} must be an integer", .{ what, key }) };
     };
@@ -1006,6 +1008,7 @@ fn optBool(
 ) Allocator.Error!union(enum) { ok: ?bool, err: []u8 } {
     const val = obj.get(key) orelse return .{ .ok = null };
     return switch (val) {
+        .null => .{ .ok = null },
         .bool => |b| .{ .ok = b },
         else => .{ .err = try std.fmt.allocPrint(arena, "{s}.{s} must be a boolean", .{ what, key }) },
     };
@@ -1018,6 +1021,7 @@ fn optSeconds(
     what: []const u8,
 ) Allocator.Error!union(enum) { ok: ?u64, err: []u8 } {
     const val = obj.get(key) orelse return .{ .ok = null };
+    if (val == .null) return .{ .ok = null };
     const is_num = switch (val) {
         .integer, .float, .number_string => true,
         else => false,

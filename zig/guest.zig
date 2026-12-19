@@ -715,7 +715,7 @@ fn verifyHome(gpa: Allocator, selected: []const u8, verified: []const u8, env_ge
         return .{ .err = try refuse(gpa, "guest home must be owned by the guest UID with mode 0700") };
     }
     const host_st = fsx.statAt(fsx.cwd, host, true) catch return .{ .err = try refuse(gpa, "guest home must differ from the real host home") };
-    if (host.len == 0 or host[0] != '/' or !host_st.isDir() or std.mem.eql(u8, host, home)) {
+    if (host.len == 0 or host[0] != '/' or !host_st.isDir() or std.mem.eql(u8, host, home) or (host_st.dev == meta.dev and host_st.ino == meta.ino)) {
         return .{ .err = try refuse(gpa, "guest home must differ from the real host home") };
     }
     const host_ro = readOnly(host) catch return .{ .err = try refuse(gpa, "real host home is not mounted read-only") };
@@ -873,7 +873,7 @@ pub fn parseCmdline(gpa: Allocator, line: []const u8) Allocator.Error!Result(Par
             var git = std.mem.splitScalar(u8, v, ',');
             while (git.next()) |g| {
                 if (g.len == 0) continue;
-                const n = std.fmt.parseInt(u32, g, 10) catch {
+                const n = idNum(g) orelse {
                     const msg = try std.fmt.allocPrint(gpa, "kb.groups: \"{s}\"", .{g});
                     armed = false;
                     p.deinit();
@@ -1026,14 +1026,22 @@ pub fn parseCmdline(gpa: Allocator, line: []const u8) Allocator.Error!Result(Par
 }
 
 fn absOk(v: []const u8) bool {
-    return v.len > 0 and v[0] == '/' and !hasDotDot(v);
+    if (v.len == 0 or v[0] != '/' or hasDotDot(v)) return false;
+    var named = false;
+    var it = std.mem.splitScalar(u8, v, '/');
+    while (it.next()) |c| {
+        if (c.len == 0 or std.mem.eql(u8, c, ".")) continue;
+        named = true;
+    }
+    return named;
 }
 
 fn idNum(v: []const u8) ?u32 {
-    if (v.len == 0) return null;
+    if (v.len == 0 or v.len > 10) return null;
     for (v) |b| if (!std.ascii.isDigit(b)) return null;
     const n = std.fmt.parseInt(u32, v, 10) catch return null;
-    if (n == 0) return null;
+    // 0 is root. 0xffffffff is `(uid_t)-1`, which setresuid leaves unchanged.
+    if (n == 0 or n == std.math.maxInt(u32)) return null;
     return n;
 }
 
@@ -1202,7 +1210,7 @@ fn symlinkAt(target: []const u8, link: []const u8) linux.E {
 
 fn joinNew(gpa: Allocator, rel: []const u8) []u8 {
     const rest = if (rel.len > 0 and rel[0] == '/') rel[1..] else rel;
-    return std.fmt.allocPrint(gpa, "{s}/{s}", .{ newroot, rest }) catch gpa.dupe(u8, newroot) catch return "";
+    return std.fmt.allocPrint(gpa, "{s}/{s}", .{ newroot, rest }) catch return "";
 }
 
 fn assemble(gpa: Allocator, p: *const Params) ?[]u8 {
@@ -1232,6 +1240,12 @@ fn assemble(gpa: Allocator, p: *const Params) ?[]u8 {
         };
         if (!st.isDir()) {
             return std.fmt.allocPrint(gpa, "mountpoint {s} does not exist in the read-only root", .{share.path}) catch null;
+        }
+        const root_st = fsx.statAt(fsx.cwd, newroot, false) catch {
+            return std.fmt.allocPrint(gpa, "mountpoint {s} does not exist in the read-only root", .{share.path}) catch null;
+        };
+        if (st.dev == root_st.dev and st.ino == root_st.ino) {
+            return std.fmt.allocPrint(gpa, "share {s} must not cover the guest root", .{share.path}) catch null;
         }
         const ro: u32 = if (share.readonly) rdonly else 0;
         if (mountMsg(gpa, share.tag, at, "virtiofs", ro | nodev | nosuid, "")) |e| return e;
@@ -1333,6 +1347,10 @@ fn becomeJob(gpa: Allocator, p: *const Params) noreturn {
             klog("ERROR: set ids");
             break :blk GUEST_INIT;
         }
+        if (linux.getuid() != p.uid or linux.getgid() != p.gid) {
+            klog("ERROR: ids unchanged");
+            break :blk GUEST_INIT;
+        }
         var hdr = CapHdr{ .version = 0x20080522, .pid = 0 };
         var data = [2]CapDat{
             .{ .effective = 0, .permitted = 0, .inheritable = 0 },
@@ -1419,14 +1437,27 @@ pub fn pid1() noreturn {
         klog("fork");
         finish(gpa, GUEST_INIT);
     }
-    if (raw == 0) becomeJob(gpa, &params);
+    if (raw == 0) {
+        _ = linux.setpgid(0, 0);
+        becomeJob(gpa, &params);
+    }
     const child: linux.pid_t = @intCast(raw);
+    _ = linux.setpgid(child, child);
+    var leader_rc: ?i32 = null;
+    var reap_deadline: i64 = 0;
     while (true) {
         var status: i32 = 0;
-        const wr = linux.waitpid(-1, &status, 0);
+        const flags: u32 = if (leader_rc != null) linux.W.NOHANG else 0;
+        const wr = linux.waitpid(-1, &status, flags);
         const e = linux.errno(wr);
         if (e == .INTR) continue;
-        if (e == .CHILD) finish(gpa, GUEST_INIT);
+        if (e == .CHILD) finish(gpa, leader_rc orelse GUEST_INIT);
+        if (leader_rc != null and e == .SUCCESS and wr == 0) {
+            if (zc.time.monotonicMs() >= reap_deadline) finish(gpa, leader_rc.?);
+            var req = linux.timespec{ .sec = 0, .nsec = 50_000_000 };
+            _ = linux.nanosleep(&req, null);
+            continue;
+        }
         if (e != .SUCCESS) continue;
         if (@as(linux.pid_t, @intCast(wr)) == child) {
             const bits: u32 = @bitCast(status);
@@ -1434,7 +1465,9 @@ pub fn pid1() noreturn {
                 linux.W.EXITSTATUS(bits)
             else
                 128 + @as(i32, @intCast(@backingInt(linux.W.TERMSIG(bits))));
-            finish(gpa, rc);
+            leader_rc = rc;
+            reap_deadline = zc.time.monotonicMs() + 5_000;
+            _ = linux.kill(-child, .KILL);
         }
     }
 }

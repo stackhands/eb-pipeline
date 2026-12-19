@@ -203,16 +203,21 @@ pub fn splitFileName(gpa: Allocator, base: []const u8) Allocator.Error!FileName 
     defer words.deinit(gpa);
     for (parts.items) |p| if (p.len != 0) try words.append(gpa, p);
     var name = try gpa.dupe(u8, parts.items[0]);
+    // `k` indexes `parts` (empties kept). `wi` indexes `words` (empties dropped).
+    var wi: usize = if (parts.items[0].len != 0) 1 else 0;
     var k: usize = 1;
     while (k < parts.items.len) : (k += 1) {
         const e = parts.items[k];
+        if (e.len == 0) continue;
         if (hasDigit(e)) {
-            const version = joinDash(gpa, wordTail(words.items, k)) catch |err| {
+            const tail = if (wi > words.items.len) words.items[words.items.len..] else words.items[wi..];
+            const version = joinDash(gpa, tail) catch |err| {
                 gpa.free(name);
                 return err;
             };
             return .{ .name = name, .version = version };
         }
+        wi += 1;
         const grown = std.fmt.allocPrint(gpa, "{s}-{s}", .{ name, e }) catch |err| {
             gpa.free(name);
             return err;
@@ -277,14 +282,14 @@ fn literalAssign(line: []const u8, key: []const u8) ?[]const u8 {
 }
 
 pub fn declaredName(text: []const u8) ?[]const u8 {
+    var found: ?[]const u8 = null;
     var it = std.mem.splitScalar(u8, text, '\n');
     while (it.next()) |raw| {
-        if (quotedAssign(stripCr(raw), "name")) |q| {
-            if (q.value.len == 0) return null;
-            return q.value;
-        }
+        if (quotedAssign(stripCr(raw), "name")) |q| found = q.value;
     }
-    return null;
+    const name = found orelse return null;
+    if (name.len == 0) return null;
+    return name;
 }
 
 fn dictValue(line: []const u8, key: []const u8) ?[]const u8 {
@@ -369,13 +374,13 @@ pub fn composedInstallDir(gpa: Allocator, text: []const u8) Allocator.Error!?[]u
     var it = std.mem.splitScalar(u8, text, '\n');
     while (it.next()) |raw| {
         const l = stripCr(raw);
-        if (literalAssign(l, "version") != null) any_lit = true;
-        if (version == null) {
-            if (quotedAssign(l, "version")) |q| version = q.value;
+        if (assigns(l, "version")) {
+            any_lit = literalAssign(l, "version") != null;
+            version = if (quotedAssign(l, "version")) |q| q.value else null;
         }
-        if (assigns(l, "versionsuffix")) suffix_assigned = true;
-        if (suffix_lit == null) {
-            if (literalAssign(l, "versionsuffix")) |v| suffix_lit = v;
+        if (assigns(l, "versionsuffix")) {
+            suffix_assigned = true;
+            suffix_lit = literalAssign(l, "versionsuffix");
         }
         if (assigns(l, "toolchain")) try tc_lines.append(gpa, l);
     }
@@ -386,22 +391,10 @@ pub fn composedInstallDir(gpa: Allocator, text: []const u8) Allocator.Error!?[]u
     const raw_suffix = suffix_lit orelse "";
     var tc: ?struct { n: []const u8, v: []const u8 } = null;
     if (tc_lines.items.len != 0) {
-        var system = false;
-        for (tc_lines.items) |l| if (systemToolchain(l)) {
-            system = true;
-            break;
-        };
-        if (!system) {
-            var tc_name: []const u8 = "";
-            var tc_ver: []const u8 = "";
-            for (tc_lines.items) |l| {
-                if (tc_name.len == 0) {
-                    if (dictValue(l, "name")) |n| tc_name = n;
-                }
-                if (tc_ver.len == 0) {
-                    if (dictValue(l, "version")) |n| tc_ver = n;
-                }
-            }
+        const l = tc_lines.items[tc_lines.items.len - 1];
+        if (!systemToolchain(l)) {
+            const tc_name = dictValue(l, "name") orelse "";
+            const tc_ver = dictValue(l, "version") orelse "";
             if (std.mem.eql(u8, tc_name, "system") or std.mem.eql(u8, tc_name, "dummy") or std.mem.eql(u8, tc_name, "SYSTEM") or std.mem.eql(u8, tc_name, "DUMMY")) {
                 tc = null;
             } else if (tc_name.len == 0 or tc_ver.len == 0) {
@@ -461,20 +454,18 @@ pub fn installDirName(
     root: []const u8,
     version: []const u8,
 ) (NotThisSoftware || Allocator.Error)!?[]const u8 {
-    if (declared) |d| if (!isPlainName(d)) return error.NotThisSoftware;
-    if (ec_name.len != 0 and !isPlainName(ec_name)) return error.NotThisSoftware;
-    if (declared) |d| if (try holds(gpa, root, d, version)) {
+    if (declared) |d| {
+        if (!isPlainName(d)) return error.NotThisSoftware;
         if (!std.mem.eql(u8, d, ec_name) and groupGid(cfg, d) != groupGid(cfg, ec_name)) return error.NotThisSoftware;
         return d;
-    };
+    }
+    if (ec_name.len != 0 and !isPlainName(ec_name)) return error.NotThisSoftware;
     if (ec_name.len != 0 and try holds(gpa, root, ec_name, version)) return ec_name;
     return null;
 }
 
 pub fn chgrp(path: []const u8, gid: u32) sys.Error!void {
-    var buf: [sys.path_max:0]u8 = undefined;
-    const z = try sys.z(&buf, path);
-    _ = try sys.call(linux.chown, .{ z.ptr, keep_uid, gid });
+    try lchgrp(path, gid);
 }
 
 fn lchgrp(path: []const u8, gid: u32) sys.Error!void {
@@ -499,6 +490,7 @@ fn sortedChildren(gpa: Allocator, path: []const u8) (sys.Error || Allocator.Erro
         names.deinit(gpa);
     }
     while (try it.next()) |ent| {
+        if (ent.name.len == 0 or std.mem.eql(u8, ent.name, ".") or std.mem.eql(u8, ent.name, "..")) continue;
         try names.append(gpa, try std.fs.path.join(gpa, &.{ path, ent.name }));
     }
     std.mem.sort([]u8, names.items, {}, struct {
@@ -509,52 +501,69 @@ fn sortedChildren(gpa: Allocator, path: []const u8) (sys.Error || Allocator.Erro
     return names.toOwnedSlice(gpa);
 }
 
-pub fn chgrpTree(gpa: Allocator, path: []const u8, gid: u32) (sys.Error || Allocator.Error)!void {
-    try lchgrp(path, gid);
+pub fn chgrpTree(gpa: Allocator, path: []const u8, gid: u32) (sys.Error || Allocator.Error || error{Symlink})!void {
+    try chgrpWithin(gpa, path, gid, path, true);
+}
+
+fn chgrpWithin(gpa: Allocator, path: []const u8, gid: u32, boundary: []const u8, top: bool) (sys.Error || Allocator.Error || error{Symlink})!void {
     const st = try fsx.statAt(fsx.cwd, path, false);
+    if (st.isLink()) {
+        if (top or try symlinkEscapes(gpa, boundary, path)) return error.Symlink;
+        return;
+    }
+    try lchgrp(path, gid);
     if (!st.isDir()) return;
     const kids = try sortedChildren(gpa, path);
     defer freePaths(gpa, kids);
-    var first: ?(sys.Error || Allocator.Error) = null;
-    for (kids) |p| chgrpTree(gpa, p, gid) catch |err| {
+    var first: ?(sys.Error || Allocator.Error || error{Symlink}) = null;
+    for (kids) |p| chgrpWithin(gpa, p, gid, boundary, false) catch |err| {
         if (first == null) first = err;
     };
     if (first) |e| return e;
 }
 
-pub fn chmodOther(path: []const u8, clear: u32, set: u32) sys.Error!void {
-    const st = try fsx.statAt(fsx.cwd, path, true);
+pub fn chmodOther(path: []const u8, clear: u32, set: u32) (sys.Error || error{Symlink})!void {
+    const st = try fsx.statAt(fsx.cwd, path, false);
+    if (st.isLink()) return error.Symlink;
     const mode: u32 = (st.perm() & ~clear) | set;
-    var buf: [sys.path_max:0]u8 = undefined;
-    const z = try sys.z(&buf, path);
-    _ = try sys.call(linux.chmod, .{ z.ptr, mode });
+    const fd = try sys.openat(fsx.cwd, path, .{ .ACCMODE = .RDONLY, .NOFOLLOW = true }, 0);
+    defer sys.close(fd);
+    _ = try sys.call(linux.fchmod, .{ fd, mode });
 }
 
-fn closeBelow(gpa: Allocator, dir: []const u8) (sys.Error || Allocator.Error)!void {
+fn closeBelow(gpa: Allocator, dir: []const u8, boundary: []const u8) (sys.Error || Allocator.Error || error{Symlink})!void {
     const kids = try sortedChildren(gpa, dir);
     defer freePaths(gpa, kids);
-    var first: ?(sys.Error || Allocator.Error) = null;
+    var first: ?(sys.Error || Allocator.Error || error{Symlink}) = null;
     for (kids) |p| {
         const st = fsx.statAt(fsx.cwd, p, false) catch |err| {
             if (first == null) first = err;
             continue;
         };
-        if (st.isLink()) continue;
+        if (st.isLink()) {
+            const escapes = symlinkEscapes(gpa, boundary, p) catch |err| {
+                if (first == null) first = err;
+                continue;
+            };
+            if (escapes and first == null) first = error.Symlink;
+            continue;
+        }
         if (chmodOther(p, 0o007, 0)) |_| {} else |err| {
             if (first == null) first = err;
             continue;
         }
-        if (st.isDir()) closeBelow(gpa, p) catch |err| {
+        if (st.isDir()) closeBelow(gpa, p, boundary) catch |err| {
             if (first == null) first = err;
         };
     }
     if (first) |e| return e;
 }
 
-pub fn closeTree(gpa: Allocator, path: []const u8) (sys.Error || Allocator.Error)!void {
+pub fn closeTree(gpa: Allocator, path: []const u8) (sys.Error || Allocator.Error || error{Symlink})!void {
+    const st = try fsx.statAt(fsx.cwd, path, false);
+    if (st.isLink()) return error.Symlink;
     try chmodOther(path, 0o007, 0);
-    const st = try fsx.statAt(fsx.cwd, path, true);
-    if (st.isDir()) try closeBelow(gpa, path);
+    if (st.isDir()) try closeBelow(gpa, path, path);
 }
 
 pub fn otherBits(path: []const u8) ?u32 {
@@ -639,8 +648,13 @@ fn lastSlash(p: []const u8) []const u8 {
 fn closeBuildLogs(gpa: Allocator, dir: []const u8, r: *Report) Allocator.Error!void {
     const e = try std.fs.path.join(gpa, &.{ dir, "easybuild" });
     defer gpa.free(e);
-    if (!fsx.isDir(fsx.cwd, e, true)) return;
-    if (otherBits(e)) |b| if (b == 0) return;
+    const st = fsx.statAt(fsx.cwd, e, false) catch return;
+    if (st.isLink()) {
+        try say(gpa, r, "ERROR: {s} is a symlink. Refusing to follow a log directory.", .{e});
+        try fail(gpa, r, "FAILED: build log left readable in a licensed install", .{});
+        return;
+    }
+    if (!st.isDir()) return;
     try say(gpa, r, "Closing {s} to others: a licensed build's log carries the licence number on every compile line.", .{e});
     closeTree(gpa, e) catch |err| {
         const text = try fsText(gpa, e, err);
@@ -651,9 +665,20 @@ fn closeBuildLogs(gpa: Allocator, dir: []const u8, r: *Report) Allocator.Error!v
 }
 
 fn closeLineLogs(gpa: Allocator, line: *const Line, r: *Report) Allocator.Error!void {
+    if (!isPlainName(line.stem)) {
+        try say(gpa, r, "ERROR: log stem '{s}' is not a single path segment. Refusing to chmod it.", .{line.stem});
+        try fail(gpa, r, "FAILED: log stem is not a plain name", .{});
+        return;
+    }
     const kids: ?[][]u8 = sortedChildren(gpa, line.log_dir) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => null,
+        else => blk: {
+            const text = try fsText(gpa, line.log_dir, err);
+            defer gpa.free(text);
+            try say(gpa, r, "ERROR: could not list {s}, so licensed build logs there may still be readable: {s}", .{ line.log_dir, text });
+            try fail(gpa, r, "FAILED: could not list the log directory", .{});
+            break :blk null;
+        },
     };
     defer if (kids) |k| freePaths(gpa, k);
     const prefix = try std.fmt.allocPrint(gpa, "{s}.", .{line.stem});
@@ -661,7 +686,18 @@ fn closeLineLogs(gpa: Allocator, line: *const Line, r: *Report) Allocator.Error!
     if (kids) |list| for (list) |p| {
         const base = std.fs.path.basename(p);
         if (!std.mem.startsWith(u8, base, prefix)) continue;
-        const st = fsx.statAt(fsx.cwd, p, false) catch continue;
+        const st = fsx.statAt(fsx.cwd, p, false) catch |err| {
+            const text = try fsText(gpa, p, err);
+            defer gpa.free(text);
+            try say(gpa, r, "ERROR: could not stat {s}: {s}", .{ p, text });
+            try fail(gpa, r, "FAILED: licensed build log left readable in the log directory", .{});
+            continue;
+        };
+        if (st.isLink()) {
+            try say(gpa, r, "ERROR: {s} is a symlink. Refusing to follow a build log.", .{p});
+            try fail(gpa, r, "FAILED: licensed build log left readable in the log directory", .{});
+            continue;
+        }
         if (!st.isReg()) continue;
         closeTree(gpa, p) catch |err| {
             const text = try fsText(gpa, p, err);
@@ -682,6 +718,190 @@ fn closeLineLogs(gpa: Allocator, line: *const Line, r: *Report) Allocator.Error!
     } else |_| {}
 }
 
+fn pathUnder(boundary: []const u8, child: []const u8) bool {
+    if (boundary.len == 0 or child.len <= boundary.len) return false;
+    if (!std.mem.startsWith(u8, child, boundary)) return false;
+    if (boundary[boundary.len - 1] == '/') return true;
+    return child[boundary.len] == '/';
+}
+
+fn normalizeLex(gpa: Allocator, path: []const u8) Allocator.Error![]u8 {
+    const abs = path.len > 0 and path[0] == '/';
+    var parts: std.ArrayList([]const u8) = .empty;
+    defer parts.deinit(gpa);
+    var it = std.mem.splitScalar(u8, path, '/');
+    while (it.next()) |c| {
+        if (c.len == 0 or std.mem.eql(u8, c, ".")) continue;
+        if (std.mem.eql(u8, c, "..")) {
+            if (parts.items.len > 0) _ = parts.pop();
+            continue;
+        }
+        try parts.append(gpa, c);
+    }
+    if (parts.items.len == 0) return gpa.dupe(u8, if (abs) "/" else "");
+    var n: usize = 0;
+    for (parts.items, 0..) |p, i| {
+        if (i > 0 or abs) n += 1;
+        n += p.len;
+    }
+    const out = try gpa.alloc(u8, n);
+    var i: usize = 0;
+    for (parts.items, 0..) |p, k| {
+        if (k > 0 or abs) {
+            out[i] = '/';
+            i += 1;
+        }
+        @memcpy(out[i..][0..p.len], p);
+        i += p.len;
+    }
+    return out;
+}
+
+fn readLinkInto(path: []const u8, buf: []u8) sys.Error!usize {
+    var zbuf: [sys.path_max:0]u8 = undefined;
+    const z = try sys.z(&zbuf, path);
+    return try sys.call(linux.readlink, .{ z.ptr, buf.ptr, buf.len });
+}
+
+/// One-hop lexical target of `link_path`. Null when the link cannot be read,
+/// is truncated, or resolves outside `boundary`.
+fn resolveUnder(gpa: Allocator, boundary: []const u8, link_path: []const u8) Allocator.Error!?[]u8 {
+    var buf: [sys.path_max]u8 = undefined;
+    const n = readLinkInto(link_path, &buf) catch return null;
+    if (n == 0 or n >= buf.len) return null;
+    const target = buf[0..n];
+    const dir = std.fs.path.dirname(link_path) orelse boundary;
+    const joined = if (target[0] == '/')
+        try gpa.dupe(u8, target)
+    else
+        try std.fs.path.join(gpa, &.{ dir, target });
+    const norm = normalizeLex(gpa, joined) catch |err| {
+        gpa.free(joined);
+        return err;
+    };
+    gpa.free(joined);
+    if (!pathUnder(boundary, norm)) {
+        gpa.free(norm);
+        return null;
+    }
+    return norm;
+}
+
+fn symlinkEscapes(gpa: Allocator, boundary: []const u8, link_path: []const u8) Allocator.Error!bool {
+    const resolved = (try resolveUnder(gpa, boundary, link_path)) orelse return true;
+    gpa.free(resolved);
+    return false;
+}
+
+fn chmodReport(gpa: Allocator, r: *Report, path: []const u8, clear: u32, set: u32) Allocator.Error!void {
+    chmodOther(path, clear, set) catch |err| {
+        const text = try fsText(gpa, path, err);
+        defer gpa.free(text);
+        try say(gpa, r, "ERROR: could not set other-bits on {s}: {s}", .{ path, text });
+        try fail(gpa, r, "FAILED: chmod failed on {s}", .{path});
+    };
+}
+
+fn closeSkippedEntries(gpa: Allocator, r: *Report, parent: []const u8, gid: ?u32) Allocator.Error!void {
+    const pst = fsx.statAt(fsx.cwd, parent, false) catch return;
+    if (pst.isLink() or !pst.isDir()) return;
+    const kids = sortedChildren(gpa, parent) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {
+            const text = try fsText(gpa, parent, err);
+            defer gpa.free(text);
+            try say(gpa, r, "ERROR: could not list {s}: {s}", .{ parent, text });
+            try fail(gpa, r, "FAILED: could not list package directory", .{});
+            return;
+        },
+    };
+    defer freePaths(gpa, kids);
+    for (kids) |p| {
+        const base = std.fs.path.basename(p);
+        if (base.len == 0 or std.mem.eql(u8, base, ".") or std.mem.eql(u8, base, "..")) continue;
+        const hidden = base[0] == '.';
+        const st = fsx.statAt(fsx.cwd, p, false) catch |err| {
+            const text = try fsText(gpa, p, err);
+            defer gpa.free(text);
+            try say(gpa, r, "ERROR: could not stat {s}: {s}", .{ p, text });
+            try fail(gpa, r, "FAILED: could not close {s}", .{base});
+            continue;
+        };
+        if (!hidden and st.isDir()) continue;
+        if (st.isLink()) {
+            try say(gpa, r, "ERROR: {s} is a symlink. Refusing to follow it.", .{p});
+            try fail(gpa, r, "FAILED: package entry is a symlink", .{});
+            continue;
+        }
+        if (gid) |g| lchgrp(p, g) catch |err| {
+            const text = try fsText(gpa, p, err);
+            defer gpa.free(text);
+            try say(gpa, r, "ERROR: chgrp failed on {s}: {s}", .{ p, text });
+            try fail(gpa, r, "FAILED: chgrp failed on {s}", .{base});
+        };
+        closeTree(gpa, p) catch |err| {
+            const text = try fsText(gpa, p, err);
+            defer gpa.free(text);
+            try say(gpa, r, "ERROR: o-rwx failed on {s}: {s}", .{ p, text });
+            try fail(gpa, r, "FAILED: chmod o-rwx failed on {s}", .{base});
+        };
+    }
+}
+
+fn closeOneInstallLogs(gpa: Allocator, r: *Report, parent: []const u8, dir: []const u8) Allocator.Error!void {
+    const st = fsx.statAt(fsx.cwd, dir, false) catch |err| {
+        const text = try fsText(gpa, dir, err);
+        defer gpa.free(text);
+        try say(gpa, r, "ERROR: could not inspect {s}: {s}", .{ dir, text });
+        try fail(gpa, r, "FAILED: build log left readable in a licensed install", .{});
+        return;
+    };
+    if (!st.isLink()) {
+        if (st.isDir()) try closeBuildLogs(gpa, dir, r);
+        return;
+    }
+    const resolved = try resolveUnder(gpa, parent, dir);
+    defer if (resolved) |p| gpa.free(p);
+    if (resolved) |p| {
+        const rst = fsx.statAt(fsx.cwd, p, false) catch return;
+        if (rst.isLink() or !rst.isDir()) {
+            try say(gpa, r, "ERROR: {s} is a symlink that does not stay a directory under {s}.", .{ dir, parent });
+            try fail(gpa, r, "FAILED: build log left readable in a licensed install", .{});
+            return;
+        }
+        try closeBuildLogs(gpa, p, r);
+    } else {
+        try say(gpa, r, "ERROR: {s} is a symlink that leaves {s}. Refusing to follow it.", .{ dir, parent });
+        try fail(gpa, r, "FAILED: version directory symlink leaves the package", .{});
+    }
+}
+
+const VersionTarget = struct {
+    path: []const u8,
+    owned: ?[]u8 = null,
+    escaped: bool = false,
+
+    fn deinit(self: VersionTarget, gpa: Allocator) void {
+        if (self.owned) |p| gpa.free(p);
+    }
+};
+
+fn versionTarget(gpa: Allocator, parent: []const u8, path: []const u8) (sys.Error || Allocator.Error)!VersionTarget {
+    const st = try fsx.statAt(fsx.cwd, path, false);
+    if (!st.isLink()) return .{ .path = path };
+    const resolved = try resolveUnder(gpa, parent, path);
+    const owned = resolved orelse return .{ .path = path, .escaped = true };
+    const rst = fsx.statAt(fsx.cwd, owned, false) catch {
+        gpa.free(owned);
+        return .{ .path = path, .escaped = true };
+    };
+    if (rst.isLink() or !rst.isDir()) {
+        gpa.free(owned);
+        return .{ .path = path, .escaped = true };
+    }
+    return .{ .path = owned, .owned = owned };
+}
+
 fn permissions(
     gpa: Allocator,
     cfg: *const Config,
@@ -695,7 +915,7 @@ fn permissions(
     group: ?Group,
     untouched: bool,
 ) Allocator.Error!void {
-    if (!line.success) {
+    if (!line.success and !untouched) {
         try say(gpa, r, "{s} did not install cleanly, but it is licensed and EasyBuild leaves a failed build's install directory in place. Applying the Unix group to whatever is there.", .{shown});
     }
     const declared = if (recipe) |t| declaredName(t) else null;
@@ -715,25 +935,36 @@ fn permissions(
     defer gpa.free(parent);
 
     if (untouched) {
-        try say(gpa, r, "{s}/{s} enforces its own licence: nothing changes its group or its permissions.", .{ name, verstr });
+        try say(gpa, r, "{s}/{s} enforces its own licence: that version directory is left unchanged. Hidden entries and loose files are closed.", .{ name, verstr });
+        const pst = fsx.statAt(fsx.cwd, parent, false) catch null;
+        if (pst) |st| if (st.isLink()) {
+            try say(gpa, r, "ERROR: {s} is a symlink. Refusing to follow it.", .{parent});
+            try fail(gpa, r, "FAILED: package directory is a symlink", .{});
+            return;
+        };
+        const stray_gid: ?u32 = if (cfg.groups.get(name)) |sg| sg.gid else null;
+        try closeSkippedEntries(gpa, r, parent, stray_gid);
         const dirs = try dirsUnder(gpa, parent);
         defer freePaths(gpa, dirs);
-        for (dirs) |d| try closeBuildLogs(gpa, d, r);
-        if (fsx.isDir(fsx.cwd, parent, true)) {
-            if (fsx.statAt(fsx.cwd, parent, true)) |st| {
-                if (st.perm() & 0o001 == 0) {
-                    try say(gpa, r, "Adding traversal for others on {s} so this installation can be reached without the Unix group.", .{parent});
-                    chmodOther(parent, 0, 0o001) catch {};
-                }
-            } else |_| {}
-        }
+        for (dirs) |d| try closeOneInstallLogs(gpa, r, parent, d);
+        if (line.success) if (pst) |st| if (st.isDir()) {
+            try say(gpa, r, "Keeping only traversal for others on {s} so this installation can be reached without the Unix group.", .{parent});
+            try chmodReport(gpa, r, parent, 0o006, 0o001);
+        };
         return;
     }
     const g = group orelse return;
+    if (fsx.statAt(fsx.cwd, parent, false)) |pst0| {
+        if (pst0.isLink()) {
+            try say(gpa, r, "ERROR: {s} is a symlink. Refusing to follow it, so the Unix group '{s}' was not applied to {s}.", .{ parent, g.name, shown });
+            try fail(gpa, r, "FAILED: package directory is a symlink", .{});
+            return;
+        }
+    } else |_| {}
     {
         const dirs = try dirsUnder(gpa, parent);
         defer freePaths(gpa, dirs);
-        for (dirs) |d| try closeBuildLogs(gpa, d, r);
+        for (dirs) |d| try closeOneInstallLogs(gpa, r, parent, d);
     }
     const threshold = cfg.below.get(name);
     var exempt_sibling = false;
@@ -745,7 +976,12 @@ fn permissions(
             else => {},
         };
     }
-    if (fsx.isDir(fsx.cwd, parent, true)) {
+    if (fsx.statAt(fsx.cwd, parent, false)) |pst| {
+        if (pst.isLink() or !pst.isDir()) {
+            try say(gpa, r, "ERROR: {s} is a symlink or not a directory. Refusing to follow it, so the Unix group '{s}' was not applied to {s}.", .{ parent, g.name, shown });
+            try fail(gpa, r, "FAILED: package directory is a symlink", .{});
+            return;
+        }
         try say(gpa, r, "Changing group ownership for directory {s}", .{parent});
         chgrp(parent, g.gid) catch |err| {
             const text = try fsText(gpa, parent, err);
@@ -755,12 +991,13 @@ fn permissions(
         };
         if (exempt_sibling) {
             try say(gpa, r, "{s} has an installation at or above {s} that is not group-managed; keeping traversal on the parent (o-rw, o+x) so it stays reachable, and no read so others cannot list it.", .{ name, threshold orelse "" });
-            chmodOther(parent, 0o006, 0o001) catch {};
-        } else chmodOther(parent, 0o007, 0) catch {};
-    } else {
+            try chmodReport(gpa, r, parent, 0o006, 0o001);
+        } else try chmodReport(gpa, r, parent, 0o007, 0);
+    } else |_| {
         try say(gpa, r, "ERROR: {s} does not exist, so the Unix group '{s}' could not be applied to {s}.", .{ parent, g.name, shown });
         try fail(gpa, r, "FAILED: licensed, group could not be applied", .{});
     }
+    try closeSkippedEntries(gpa, r, parent, g.gid);
 
     const line_version = versionOfInstall(verstr);
     const composed = if (recipe) |t| try composedInstallDir(gpa, t) else null;
@@ -789,28 +1026,42 @@ fn permissions(
         }
         count += 1;
         if (composed) |c| seen = seen or std.mem.eql(u8, base, c) else seen = seen or std.mem.eql(u8, versionOfInstall(base), line_version);
-        if (groupOf(d) == @as(?u32, g.gid)) {
-            try say(gpa, r, "Directory {s} already has group {s} set.", .{ d, g.name });
-        } else {
-            try say(gpa, r, "Changing group ownership for directory {s} (to {s}).", .{ d, g.name });
-            chgrpTree(gpa, d, g.gid) catch |err| {
-                const text = try fsText(gpa, d, err);
-                defer gpa.free(text);
-                try say(gpa, r, "ERROR: chgrp {s} ({d}) failed on {s}: {s}. The installation is licensed and is not in the group that restricts it.", .{ g.name, g.gid, d, text });
-                try fail(gpa, r, "FAILED: chgrp to {s} failed on {s}", .{ g.name, base });
-            };
+        const inspected = versionTarget(gpa, parent, d) catch |err| {
+            const text = try fsText(gpa, d, err);
+            defer gpa.free(text);
+            try say(gpa, r, "ERROR: could not inspect {s}: {s}. The installation is licensed and is not in the group that restricts it.", .{ d, text });
+            try fail(gpa, r, "FAILED: chgrp to {s} failed on {s}", .{ g.name, base });
+            continue;
+        };
+        defer inspected.deinit(gpa);
+        if (inspected.escaped) {
+            try say(gpa, r, "ERROR: {s} is a symlink that leaves {s}. Refusing to follow it.", .{ d, parent });
+            try fail(gpa, r, "FAILED: version directory symlink leaves the package", .{});
+            continue;
         }
-        if (otherBits(d) == @as(?u32, 0)) {
-            try say(gpa, r, "Directory {s} already has correct file permissions for others.", .{d});
+        const target = inspected.path;
+        if (groupOf(target) == @as(?u32, g.gid)) {
+            try say(gpa, r, "Directory {s} already has group {s} set; checking children.", .{ target, g.name });
         } else {
-            try say(gpa, r, "Closing {s} to others (o-rwx).", .{d});
-            closeTree(gpa, d) catch |err| {
-                const text = try fsText(gpa, d, err);
-                defer gpa.free(text);
-                try say(gpa, r, "ERROR: o-rwx failed on {s}, so a licensed installation is still readable by others: {s}", .{ d, text });
-                try fail(gpa, r, "FAILED: chmod o-rwx failed on {s}", .{base});
-            };
+            try say(gpa, r, "Changing group ownership for directory {s} (to {s}).", .{ target, g.name });
         }
+        chgrpTree(gpa, target, g.gid) catch |err| {
+            const text = try fsText(gpa, target, err);
+            defer gpa.free(text);
+            try say(gpa, r, "ERROR: chgrp {s} ({d}) failed on {s}: {s}. The installation is licensed and is not in the group that restricts it.", .{ g.name, g.gid, target, text });
+            try fail(gpa, r, "FAILED: chgrp to {s} failed on {s}", .{ g.name, base });
+        };
+        if (otherBits(target) == @as(?u32, 0)) {
+            try say(gpa, r, "Directory {s} has no other-bits; checking children.", .{target});
+        } else {
+            try say(gpa, r, "Closing {s} to others (o-rwx).", .{target});
+        }
+        closeTree(gpa, target) catch |err| {
+            const text = try fsText(gpa, target, err);
+            defer gpa.free(text);
+            try say(gpa, r, "ERROR: o-rwx failed on {s}, so a licensed installation is still readable by others: {s}", .{ target, text });
+            try fail(gpa, r, "FAILED: chmod o-rwx failed on {s}", .{base});
+        };
     }
     if (!line.success) {
         if (count == 0) try say(gpa, r, "Nothing under {s} was group-managed, which is expected: {s} did not install.", .{ install_name, shown });
@@ -846,9 +1097,15 @@ pub fn apply(gpa: Allocator, cfg: *const Config, line: *const Line) Allocator.Er
     var r = Report{};
     errdefer r.deinit(gpa);
     const base = lastSlash(line.easyconfig);
-    const name = base[0 .. std.mem.findScalar(u8, base, '-') orelse base.len];
     const split = try splitFileName(gpa, base);
     defer split.deinit(gpa);
+    if (!isPlainName(split.name)) {
+        try say(gpa, &r, "ERROR: '{s}' is not a plain software name. Refusing to touch anything.", .{split.name});
+        try fail(gpa, &r, "FAILED: easyconfig name is not a plain directory name", .{});
+        try closeLineLogs(gpa, line, &r);
+        return r;
+    }
+    const name = split.name;
     const verstr = split.version;
     const recipe_text: ?[]u8 = if (line.recipe) |p| eb.readTextFile(gpa, p, file_limit) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -876,7 +1133,7 @@ pub fn apply(gpa: Allocator, cfg: *const Config, line: *const Line) Allocator.Er
             return r;
         },
     }
-    if (group != null or (untouched and line.success)) {
+    if (group != null or untouched) {
         if (line.root) |root| {
             try permissions(gpa, cfg, line, &r, root, name, verstr, shown, recipe_text, group, untouched);
         } else if (group != null) {
@@ -1044,8 +1301,8 @@ fn rwx(bits: u32) [3]u8 {
 }
 
 pub fn fileContains(gpa: Allocator, path: []const u8, needle: []const u8) (sys.Error || Allocator.Error)!bool {
-    if (needle.len == 0) return true;
-    const fd = try sys.openat(fsx.cwd, path, .{ .ACCMODE = .RDONLY }, 0);
+    if (needle.len == 0) return false;
+    const fd = try sys.openat(fsx.cwd, path, .{ .ACCMODE = .RDONLY, .NOFOLLOW = true }, 0);
     defer sys.close(fd);
     const buf = try gpa.alloc(u8, 1 << 16);
     defer gpa.free(buf);
@@ -1064,16 +1321,120 @@ pub fn fileContains(gpa: Allocator, path: []const u8, needle: []const u8) (sys.E
     }
 }
 
-fn treeContains(gpa: Allocator, dir: []const u8, needle: []const u8) (sys.Error || Allocator.Error)!bool {
+fn staysWithin(gpa: Allocator, root: []const u8, path: []const u8) Allocator.Error!?bool {
+    const rr = eb.realpathAlloc(gpa, root) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    defer gpa.free(rr);
+    const rp = eb.realpathAlloc(gpa, path) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    defer gpa.free(rp);
+    if (std.mem.eql(u8, rr, "/")) return rp.len > 1 and rp[0] == '/';
+    if (rp.len <= rr.len or !std.mem.startsWith(u8, rp, rr)) return false;
+    return rp[rr.len] == '/';
+}
+
+fn isElfFile(path: []const u8) sys.Error!bool {
+    const fd = try sys.openat(fsx.cwd, path, .{ .ACCMODE = .RDONLY }, 0);
+    defer sys.close(fd);
+    var mag: [4]u8 = undefined;
+    const n = try sys.read(fd, &mag);
+    return n >= 4 and mag[0] == 0x7f and mag[1] == 'E' and mag[2] == 'L' and mag[3] == 'F';
+}
+
+const BinScan = enum { enforced, absent, no_binary };
+
+fn scanBinEvidence(gpa: Allocator, dir: []const u8, needle: []const u8) (sys.Error || Allocator.Error)!BinScan {
+    if (needle.len == 0) return .absent;
+    const kids = try sortedChildren(gpa, dir);
+    defer freePaths(gpa, kids);
+    var saw = false;
+    var miss = false;
+    for (kids) |p| {
+        const st = try fsx.statAt(fsx.cwd, p, false);
+        if (st.isLink()) continue;
+        if (st.isDir()) {
+            switch (try scanBinEvidence(gpa, p, needle)) {
+                .enforced => saw = true,
+                .absent => {
+                    saw = true;
+                    miss = true;
+                },
+                .no_binary => {},
+            }
+            continue;
+        }
+        if (!st.isReg() or !try isElfFile(p)) continue;
+        saw = true;
+        if (!try fileContains(gpa, p, needle)) miss = true;
+    }
+    if (!saw) return .no_binary;
+    if (miss) return .absent;
+    return .enforced;
+}
+
+fn versionTreeClosed(gpa: Allocator, root: []const u8, dir: []const u8, gid: u32) (sys.Error || Allocator.Error)!bool {
+    const st = try fsx.statAt(fsx.cwd, dir, true);
+    if (!st.isDir() or st.gid != gid or st.perm() & 0o7 != 0) return false;
+    const kids = try sortedChildren(gpa, dir);
+    defer freePaths(gpa, kids);
+    for (kids) |p| {
+        const cs = try fsx.statAt(fsx.cwd, p, false);
+        if (cs.isLink()) {
+            if (try staysWithin(gpa, root, p) != true) return false;
+            continue;
+        }
+        if (cs.isDir()) {
+            if (std.mem.eql(u8, dir, root) and std.mem.eql(u8, std.fs.path.basename(p), "easybuild")) continue;
+            if (!try versionTreeClosed(gpa, root, p, gid)) return false;
+            continue;
+        }
+        if (cs.gid != gid or cs.perm() & 0o7 != 0) return false;
+    }
+    return true;
+}
+
+fn auditEasybuild(
+    gpa: Allocator,
+    root: []const u8,
+    dir: []const u8,
+    problems: *std.ArrayList([]u8),
+    name: []const u8,
+    verstr: []const u8,
+) (sys.Error || Allocator.Error)!void {
     const kids = try sortedChildren(gpa, dir);
     defer freePaths(gpa, kids);
     for (kids) |p| {
         const st = try fsx.statAt(fsx.cwd, p, false);
+        if (st.isLink()) {
+            if (try staysWithin(gpa, root, p) != true) {
+                try problems.append(gpa, try std.fmt.allocPrint(gpa, "logs {s} {s}: symlink leaves the install tree {s}", .{ name, verstr, p }));
+            }
+            continue;
+        }
         if (st.isDir()) {
-            if (try treeContains(gpa, p, needle)) return true;
-        } else if (st.isReg() and try fileContains(gpa, p, needle)) return true;
+            if (st.perm() & 0o7 != 0) {
+                const bits = rwx(st.perm() & 0o7);
+                try problems.append(gpa, try std.fmt.allocPrint(gpa, "logs {s} {s}: other={s} (want ---) {s}", .{ name, verstr, &bits, p }));
+            }
+            try auditEasybuild(gpa, root, p, problems, name, verstr);
+            continue;
+        }
+        if (!st.isReg() or st.perm() & 0o7 == 0) continue;
+        const hit = fileContains(gpa, p, "-DLICENSE=") catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => {
+                try problems.append(gpa, try std.fmt.allocPrint(gpa, "logs {s} {s}: other-readable file cannot be read {s}", .{ name, verstr, p }));
+                continue;
+            },
+        };
+        if (!hit) continue;
+        const bits = rwx(st.perm() & 0o7);
+        try problems.append(gpa, try std.fmt.allocPrint(gpa, "logs {s} {s}: other={s} (want ---) carries a licence number {s}", .{ name, verstr, &bits, p }));
     }
-    return false;
 }
 
 fn filesBelow(gpa: Allocator, dir: []const u8, out: *std.ArrayList([]u8)) Allocator.Error!void {
@@ -1281,15 +1642,27 @@ pub fn checkInstalled(
             for (versions) |d| {
                 checked += 1;
                 const verstr = std.fs.path.basename(d);
-                const m = fsx.statAt(fsx.cwd, d, true) catch continue;
+                const m = fsx.statAt(fsx.cwd, d, false) catch continue;
+                if (m.isLink() or !m.isDir()) {
+                    try problems.append(gpa, try std.fmt.allocPrint(gpa, "group {s} {s}: version path is not a real directory {s}", .{ name, verstr, d }));
+                    continue;
+                }
                 const gid = m.gid;
                 const other = m.perm() & 0o7;
                 const logs = try std.fs.path.join(gpa, &.{ d, "easybuild" });
                 defer gpa.free(logs);
                 if (fsx.statAt(fsx.cwd, logs, false)) |lm| {
-                    if (lm.isDir() and lm.perm() & 0o7 != 0) {
-                        const bits = rwx(lm.perm() & 0o7);
-                        try problems.append(gpa, try std.fmt.allocPrint(gpa, "logs {s} {s}: easybuild/ other={s} (want ---) {s}", .{ name, verstr, &bits, logs }));
+                    if (lm.isLink()) {
+                        try problems.append(gpa, try std.fmt.allocPrint(gpa, "logs {s} {s}: easybuild/ is a symlink {s}", .{ name, verstr, logs }));
+                    } else if (lm.isDir()) {
+                        if (lm.perm() & 0o7 != 0) {
+                            const bits = rwx(lm.perm() & 0o7);
+                            try problems.append(gpa, try std.fmt.allocPrint(gpa, "logs {s} {s}: easybuild/ other={s} (want ---) {s}", .{ name, verstr, &bits, logs }));
+                        }
+                        auditEasybuild(gpa, d, logs, &problems, name, verstr) catch |err| switch (err) {
+                            error.OutOfMemory => return error.OutOfMemory,
+                            else => try problems.append(gpa, try std.fmt.allocPrint(gpa, "logs {s} {s}: cannot inspect {s}: {s}", .{ name, verstr, logs, @errorName(err) })),
+                        };
                     }
                 } else |_| {}
                 const exempt = threshold.len != 0 and !groupApplies(versionOfInstall(verstr), threshold);
@@ -1311,14 +1684,14 @@ pub fn checkInstalled(
                         try problems.append(gpa, try std.fmt.allocPrint(gpa, "exempt {s} {s}: no bin/ to check for licence enforcement {s}", .{ name, verstr, d }));
                         continue;
                     }
-                    if (treeContains(gpa, bin, ev)) |hit| {
-                        if (hit) {
-                            try ok.append(gpa, try std.fmt.allocPrint(gpa, "exempt {s} {s}: group={s} other={s} (enforces its own licence)", .{ name, verstr, gn, &ob }));
-                        } else {
-                            try problems.append(gpa, try std.fmt.allocPrint(gpa, "exempt {s} {s}: group={s} other={s} NO LICENCE ENFORCEMENT: at or above the {s} threshold {s}, so no group is applied, and its binaries do not carry the vendor's licence check; restrict it under the group or remove it {s}", .{ name, verstr, gn, &ob, name, threshold, d }));
-                        }
-                    } else |_| {
+                    const scan = scanBinEvidence(gpa, bin, ev) catch |err| {
+                        if (err == error.OutOfMemory) return error.OutOfMemory;
                         try notes.append(gpa, try std.fmt.allocPrint(gpa, "{s} {s}: cannot read bin/ to check licence enforcement", .{ name, verstr }));
+                        continue;
+                    };
+                    switch (scan) {
+                        .enforced => try ok.append(gpa, try std.fmt.allocPrint(gpa, "exempt {s} {s}: group={s} other={s} (enforces its own licence)", .{ name, verstr, gn, &ob })),
+                        .absent, .no_binary => try problems.append(gpa, try std.fmt.allocPrint(gpa, "exempt {s} {s}: group={s} other={s} NO LICENCE ENFORCEMENT: at or above the {s} threshold {s}, so no group is applied, and its binaries do not carry the vendor's licence check; restrict it under the group or remove it {s}", .{ name, verstr, gn, &ob, name, threshold, d })),
                     }
                     continue;
                 }
@@ -1326,7 +1699,12 @@ pub fn checkInstalled(
                 if (threshold.len != 0 and !plainVersion(version)) {
                     try notes.append(gpa, try std.fmt.allocPrint(gpa, "{s} {s}: version cannot be compared with {s}; treated as group-managed", .{ name, verstr, threshold }));
                 }
-                if (gid == want.gid and other == 0) {
+                const closed = versionTreeClosed(gpa, d, d, want.gid) catch |err| {
+                    if (err == error.OutOfMemory) return error.OutOfMemory;
+                    try notes.append(gpa, try std.fmt.allocPrint(gpa, "{s} {s}: cannot walk {s} to check the group", .{ name, verstr, d }));
+                    continue;
+                };
+                if (closed) {
                     try ok.append(gpa, try std.fmt.allocPrint(gpa, "group {s} {s}: group={s} other=---", .{ name, verstr, want.name }));
                 } else {
                     try problems.append(gpa, try std.fmt.allocPrint(gpa, "group {s} {s}: group={s} other={s} (want group={s} other=---) {s}", .{ name, verstr, gn, &ob, want.name, d }));
@@ -2069,14 +2447,16 @@ test "installed trees are checked as the step leaves them" {
     defer fsx.deleteTree(gpa, fsx.cwd, root) catch {};
     try writeRel(gpa, root, "2026/software/VASP6/6.5.1-foss-2026.1/bin/vasp_std", "x");
     try writeRel(gpa, root, "2026/software/VASP6/6.5.1-foss-2026.1/easybuild/log", "x");
-    try writeRel(gpa, root, "2026/software/VASP6/6.6.1-foss-2026.1/bin/vasp_std", "/srv/revoked.txt");
-    try writeRel(gpa, root, "2026/software/VASP6/6.6.1.pl2-foss-2026.1/bin/vasp_std", "nothing");
+    try writeRel(gpa, root, "2026/software/VASP6/6.6.1-foss-2026.1/bin/vasp_std", "\x7fELF\x02\x01\x01\x00/srv/revoked.txt");
+    try writeRel(gpa, root, "2026/software/VASP6/6.6.1.pl2-foss-2026.1/bin/vasp_std", "\x7fELF\x02\x01\x01\x00nothing");
     try writeRel(gpa, root, "2026/logs/eb-VASP6.log", "mpif90 -DLICENSE=1234");
     try writeRel(gpa, root, "2026/logs/eb-zlib.log", "gcc -O2");
     const empty = try std.fs.path.join(gpa, &.{ root, "2026/software/VASP6/6.7.0-empty" });
     defer gpa.free(empty);
     try mkdirAll(empty);
     try modeRel(gpa, root, "2026/software/VASP6/6.5.1-foss-2026.1", 0o750);
+    try modeRel(gpa, root, "2026/software/VASP6/6.5.1-foss-2026.1/bin", 0o750);
+    try modeRel(gpa, root, "2026/software/VASP6/6.5.1-foss-2026.1/bin/vasp_std", 0o640);
     try modeRel(gpa, root, "2026/software/VASP6/6.5.1-foss-2026.1/easybuild", 0o755);
     try modeRel(gpa, root, "2026/software/VASP6", 0o751);
     try modeRel(gpa, root, "2026/logs/eb-VASP6.log", 0o644);

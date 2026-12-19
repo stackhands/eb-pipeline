@@ -47,10 +47,10 @@ fn chmodHeld(fd: sys.fd_t, mode: u32) sys.Error!void {
     _ = try sys.call(linux.chmod, .{ path.ptr, @as(linux.mode_t, mode) });
 }
 
-fn fchownName(dir: sys.fd_t, name: []const u8, gid: u32) sys.Error!void {
-    var buf: [sys.path_max:0]u8 = undefined;
-    const z = try sys.z(&buf, name);
-    _ = try sys.call(linux.fchownat, .{ dir, z.ptr, keep_uid, gid, linux.AT.SYMLINK_NOFOLLOW });
+fn chownHeld(fd: sys.fd_t, gid: u32) sys.Error!void {
+    var buf: [64]u8 = undefined;
+    const path = procFd(&buf, fd);
+    _ = try sys.call(linux.chown, .{ path.ptr, keep_uid, gid });
 }
 
 fn listNames(gpa: Allocator, fd: sys.fd_t) (sys.Error || Allocator.Error)![][]u8 {
@@ -87,14 +87,21 @@ fn closeAt(
     gid: u32,
     count: *usize,
     fail: *?[]u8,
+    fail_link: bool,
 ) (sys.Error || Allocator.Error || error{Replaced})!void {
     const held = try openAt(dir, name, .{ .PATH = true });
     defer sys.close(held);
     const st = try fstat(held);
-    if (kind(st) == fsx.S.IFLNK) return;
+    if (kind(st) == fsx.S.IFLNK) {
+        if (fail_link) {
+            fail.* = try std.fmt.allocPrint(gpa, "{s} is a symbolic link", .{name});
+            return error.Replaced;
+        }
+        return;
+    }
     // A chown can clear the set-id bits, so the mode read before it is the
     // one written back, onto the inode this descriptor holds.
-    try fchownName(dir, name, gid);
+    try chownHeld(held, gid);
     try chmodHeld(held, st.perm() & ~@as(u32, 0o007));
     count.* += 1;
     if (kind(st) != fsx.S.IFDIR) return;
@@ -108,7 +115,7 @@ fn closeAt(
     }
     const names = try listNames(gpa, d);
     defer freeNames(gpa, names);
-    for (names) |n| try closeAt(gpa, d, n, gid, count, fail);
+    for (names) |n| try closeAt(gpa, d, n, gid, count, fail, false);
 }
 
 const PathResult = union(enum) { ok, err: []u8 };
@@ -117,29 +124,46 @@ fn osText(gpa: Allocator, err: sys.Error) Allocator.Error![]u8 {
     return eb.formatOsError(gpa, err);
 }
 
+fn openWalk(path: []const u8) sys.Error!sys.fd_t {
+    var dir = try sys.openat(fsx.cwd, "/", .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true }, 0);
+    errdefer sys.close(dir);
+    var it = std.mem.splitScalar(u8, path, '/');
+    while (it.next()) |comp| {
+        if (comp.len == 0) continue;
+        if (std.mem.eql(u8, comp, ".") or std.mem.eql(u8, comp, "..")) return error.NotDir;
+        const next = try openAt(dir, comp, .{ .ACCMODE = .RDONLY, .DIRECTORY = true });
+        sys.close(dir);
+        dir = next;
+    }
+    return dir;
+}
+
 fn closePath(gpa: Allocator, path: []const u8, gid: u32, count: *usize) Allocator.Error!PathResult {
     if (std.mem.findScalar(u8, path, 0) != null) {
         return .{ .err = try gpa.dupe(u8, "data provided contains a nul byte") };
     }
+    if (!std.fs.path.isAbsolute(path)) {
+        return .{ .err = try std.fmt.allocPrint(gpa, "{s} is not absolute", .{path}) };
+    }
     const name = std.fs.path.basename(path);
-    if (name.len == 0) {
+    if (name.len == 0 or std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) {
         return .{ .err = try std.fmt.allocPrint(gpa, "{s} names no entry", .{path}) };
     }
-    const parent: []const u8 = std.fs.path.dirname(path) orelse blk: {
-        if (std.fs.path.isAbsolute(path)) {
-            return .{ .err = try std.fmt.allocPrint(gpa, "{s} names no entry", .{path}) };
-        }
-        break :blk "";
+    const parent: []const u8 = std.fs.path.dirname(path) orelse {
+        return .{ .err = try std.fmt.allocPrint(gpa, "{s} names no entry", .{path}) };
     };
-    const dir = sys.openat(fsx.cwd, parent, .{ .ACCMODE = .RDONLY, .DIRECTORY = true }, 0) catch |err| {
+    const dir = openWalk(parent) catch |err| {
+        if (err == error.NotFound) {
+            return .{ .err = try std.fmt.allocPrint(gpa, "{s} does not exist", .{path}) };
+        }
         return .{ .err = try osText(gpa, err) };
     };
     defer sys.close(dir);
     var fail: ?[]u8 = null;
-    closeAt(gpa, dir, name, gid, count, &fail) catch |err| {
+    closeAt(gpa, dir, name, gid, count, &fail, true) catch |err| {
         if (err == error.NotFound) {
             if (fail) |m| gpa.free(m);
-            return .ok;
+            return .{ .err = try std.fmt.allocPrint(gpa, "{s} does not exist", .{path}) };
         }
         if (fail) |m| return .{ .err = m };
         if (err == error.OutOfMemory) return error.OutOfMemory;
@@ -346,7 +370,7 @@ fn mainInner(gpa: Allocator, gid: ?u32, context_path: []const u8) Allocator.Erro
         },
         .err => |e| {
             defer gpa.free(e);
-            zc.cli.print(2, "staged-prepare: {s}; the live tree was not swapped\n", .{e});
+            zc.cli.print(2, "staged-prepare: {s}\n", .{e});
             return 1;
         },
     }

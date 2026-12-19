@@ -41,7 +41,10 @@ const Node = union(enum) {
             .integer => |n| .{ .integer = n },
             .float => |f| .{ .float = f },
             .boolean => |b| .{ .boolean = b },
-            .offset_datetime, .local_datetime, .local_date, .local_time => .{ .datetime = "" },
+            .offset_datetime => |odt| .{ .datetime = try formatOffsetDateTime(arena, odt) },
+            .local_datetime => |dt| .{ .datetime = try std.fmt.allocPrint(arena, "{s}T{s}", .{ try formatTomlDate(arena, dt.date), try formatTomlTime(arena, dt.time) }) },
+            .local_date => |d| .{ .datetime = try formatTomlDate(arena, d) },
+            .local_time => |t| .{ .datetime = try formatTomlTime(arena, t) },
             .array => |arr| blk: {
                 var out: std.ArrayList(Node) = .empty;
                 try out.ensureTotalCapacity(arena, arr.len);
@@ -99,6 +102,25 @@ pub fn loadFor(arena: Allocator, path: []const u8, env_map: zc.env.Env, build_ty
     return parseFor(arena, text, vars.items, build_type);
 }
 
+fn formatTomlDate(arena: Allocator, d: zc.toml.Date) Allocator.Error![]u8 {
+    return std.fmt.allocPrint(arena, "{d:0>4}-{d:0>2}-{d:0>2}", .{ d.year, d.month, d.day });
+}
+
+fn formatTomlTime(arena: Allocator, t: zc.toml.Time) Allocator.Error![]u8 {
+    return std.fmt.allocPrint(arena, "{d:0>2}:{d:0>2}:{d:0>2}", .{ t.hour, t.minute, t.second });
+}
+
+fn formatOffsetDateTime(arena: Allocator, odt: zc.toml.OffsetDateTime) Allocator.Error![]u8 {
+    const date = try formatTomlDate(arena, odt.date);
+    const time = try formatTomlTime(arena, odt.time);
+    if (odt.offset_minutes == 0) return std.fmt.allocPrint(arena, "{s}T{s}Z", .{ date, time });
+    const neg = odt.offset_minutes < 0;
+    const abs: i32 = if (neg) -@as(i32, odt.offset_minutes) else odt.offset_minutes;
+    const hh: u32 = @intCast(@divTrunc(abs, 60));
+    const mm: u32 = @intCast(@mod(abs, 60));
+    return std.fmt.allocPrint(arena, "{s}T{s}{s}{d:0>2}:{d:0>2}", .{ date, time, if (neg) "-" else "+", hh, mm });
+}
+
 pub fn parse(arena: Allocator, text: []const u8) Allocator.Error!ParseResult {
     return parseFor(arena, text, &.{}, null);
 }
@@ -123,13 +145,16 @@ pub fn parseFor(arena: Allocator, text: []const u8, vars: []const EnvPair, build
     var table = try Node.tableFromToml(arena, root_toml);
     const old_repo = configsRepo(&table);
     var refuse_text: []const []const u8 = &.{};
+    var skip_rewrite: std.ArrayList([]const u8) = .empty;
     if (build_type) |name| {
-        switch (try applyBuildType(arena, &table, name)) {
+        switch (try applyBuildType(arena, &table, name, &skip_rewrite)) {
             .ok => |rt| refuse_text = rt,
             .err => |m| return .{ .err = m },
         }
     }
     const has_overrides = vars.len > 0;
+    var allowed: AllowedOverrides = .all;
+    var env_set_repo = false;
 
     if (has_overrides) {
         const sorted = try arena.dupe(EnvPair, vars);
@@ -141,7 +166,7 @@ pub fn parseFor(arena: Allocator, text: []const u8, vars: []const EnvPair, build
             }
         }.lessThan);
 
-        const allowed = switch (try AllowedOverrides.of(arena, &table)) {
+        allowed = switch (try AllowedOverrides.of(arena, &table)) {
             .ok => |a| a,
             .err => |m| return .{ .err = m },
         };
@@ -151,28 +176,15 @@ pub fn parseFor(arena: Allocator, text: []const u8, vars: []const EnvPair, build
             }
         }
         for (sorted) |pair| {
-            if (try applyOverride(arena, &table, pair.name, pair.value)) |err_msg| {
+            if (overrideSetsRepo(pair.name)) env_set_repo = true;
+            if (try applyOverride(arena, &table, pair.name, pair.value, &skip_rewrite)) |err_msg| {
                 return .{ .err = err_msg };
             }
         }
     }
 
-    if (old_repo) |old| {
-        if (configsRepo(&table)) |new| {
-            if (!std.mem.eql(u8, old, new)) {
-                const physical = eb.realpathAlloc(arena, new) catch |err| {
-                    const detail = try eb.formatOsError(arena, err);
-                    return .{ .err = try std.fmt.allocPrint(arena, "filesystems.configs_repo: cannot resolve {s}: {s}", .{ new, detail }) };
-                };
-                if (table.getPtr("filesystems")) |fsn| {
-                    switch (fsn.*) {
-                        .table => |*ft| try ft.put(arena, "configs_repo", .{ .string = physical }),
-                        else => {},
-                    }
-                }
-                try rebase(arena, &table, old, physical);
-            }
-        }
+    if (try relocateConfigsRepo(arena, &table, old_repo, allowed, env_set_repo, skip_rewrite.items)) |err_msg| {
+        return .{ .err = err_msg };
     }
     for (refuse_text) |t| {
         if (t.len == 0) continue;
@@ -304,18 +316,18 @@ fn overrideValue(arena: Allocator, raw: []const u8) Allocator.Error!Node {
     return .{ .string = try arena.dupe(u8, raw) };
 }
 
-fn applyOverride(arena: Allocator, table: *std.StringArrayHashMapUnmanaged(Node), name: []const u8, raw: []const u8) Allocator.Error!?[]u8 {
+fn applyOverride(arena: Allocator, table: *std.StringArrayHashMapUnmanaged(Node), name: []const u8, raw: []const u8, skip: *std.ArrayList([]const u8)) Allocator.Error!?[]u8 {
     const path = switch (try overridePath(arena, name)) {
         .ok => |p| p,
         .err => |m| return m,
     };
     const full = try joinDot(arena, path);
     eb.logPrint("INFO [site] -: {s} set from {s}", .{ full, name });
-    return setAt(arena, table, path, name, try overrideValue(arena, raw));
+    return setAt(arena, table, path, name, try overrideValue(arena, raw), skip);
 }
 
 /// Set the value at `path`, creating missing tables. `name` labels an error.
-fn setAt(arena: Allocator, table: *std.StringArrayHashMapUnmanaged(Node), path: []const []const u8, name: []const u8, value: Node) Allocator.Error!?[]u8 {
+fn setAt(arena: Allocator, table: *std.StringArrayHashMapUnmanaged(Node), path: []const []const u8, name: []const u8, value: Node, skip: *std.ArrayList([]const u8)) Allocator.Error!?[]u8 {
     const parents = path[0 .. path.len - 1];
     const last = path[path.len - 1];
     var here = table;
@@ -350,6 +362,7 @@ fn setAt(arena: Allocator, table: *std.StringArrayHashMapUnmanaged(Node), path: 
         }
     }
     try here.put(arena, last, value);
+    if (value == .string) try skip.append(arena, value.string);
     return null;
 }
 
@@ -385,7 +398,7 @@ fn configsRepo(table: *const std.StringArrayHashMapUnmanaged(Node)) ?[]const u8 
 
 const BuildTypeApply = union(enum) { ok: []const []const u8, err: []u8 };
 
-fn applyBuildType(arena: Allocator, table: *std.StringArrayHashMapUnmanaged(Node), name: []const u8) Allocator.Error!BuildTypeApply {
+fn applyBuildType(arena: Allocator, table: *std.StringArrayHashMapUnmanaged(Node), name: []const u8, skip: *std.ArrayList([]const u8)) Allocator.Error!BuildTypeApply {
     const bt_node = table.getPtr("build_types") orelse return .{ .ok = &.{} };
     const bt_tbl = switch (bt_node.*) {
         .table => |*t| t,
@@ -406,9 +419,14 @@ fn applyBuildType(arena: Allocator, table: *std.StringArrayHashMapUnmanaged(Node
         if (table.getPtr("filesystems")) |fsn| {
             switch (fsn.*) {
                 .table => |*ft| try ft.put(arena, "install_root", root_node),
-                else => {},
+                else => return .{ .err = try std.fmt.allocPrint(arena, "build_types.{s}.install_root: filesystems is not a table", .{name}) },
             }
+        } else {
+            var fs: std.StringArrayHashMapUnmanaged(Node) = .empty;
+            try fs.put(arena, "install_root", root_node);
+            try table.put(arena, "filesystems", .{ .table = fs });
         }
+        try skip.append(arena, root);
         if (table.getPtr("targets")) |tn| {
             switch (tn.*) {
                 .array => |targets| {
@@ -444,19 +462,12 @@ fn applyBuildType(arena: Allocator, table: *std.StringArrayHashMapUnmanaged(Node
                     var parts: std.ArrayList([]const u8) = .empty;
                     var pit = std.mem.splitScalar(u8, key, '.');
                     while (pit.next()) |p| try parts.append(arena, p);
-                    var bad = parts.items.len == 0 or std.mem.eql(u8, parts.items[0], "build_types") or std.mem.eql(u8, key, env_overrides_key);
-                    if (!bad) {
-                        for (parts.items) |p| if (p.len == 0) {
-                            bad = true;
-                            break;
-                        };
-                    }
-                    if (bad) {
+                    if (!schema.buildTypeSetKeyOk(key)) {
                         return .{ .err = try std.fmt.allocPrint(arena, "build_types.{s}: set: `{s}` is not a key a build type sets", .{ name, key }) };
                     }
                     eb.logPrint("INFO [site] -: {s} set by build type {s}", .{ key, name });
                     const label = try std.fmt.allocPrint(arena, "build_types.{s}.set.\"{s}\"", .{ name, key });
-                    if (try setAt(arena, table, parts.items, label, try cloneNode(arena, e.value_ptr.*))) |msg| {
+                    if (try setAt(arena, table, parts.items, label, try cloneNode(arena, e.value_ptr.*), skip)) |msg| {
                         return .{ .err = msg };
                     }
                 }
@@ -467,37 +478,102 @@ fn applyBuildType(arena: Allocator, table: *std.StringArrayHashMapUnmanaged(Node
     return .{ .ok = bt.refuse_text };
 }
 
-fn rebase(arena: Allocator, table: *std.StringArrayHashMapUnmanaged(Node), old: []const u8, new: []const u8) Allocator.Error!void {
+fn overrideSetsRepo(name: []const u8) bool {
+    return std.mem.endsWith(u8, name, "FILESYSTEMS__CONFIGS_REPO") or std.mem.eql(u8, name, "filesystems.configs_repo");
+}
+
+fn stripRepoSlash(s: []const u8) []const u8 {
+    if (s.len <= 1) return s;
+    var end = s.len;
+    while (end > 1 and s[end - 1] == '/') end -= 1;
+    return s[0..end];
+}
+
+fn relocateConfigsRepo(
+    arena: Allocator,
+    table: *std.StringArrayHashMapUnmanaged(Node),
+    old_repo: ?[]const u8,
+    allowed: AllowedOverrides,
+    env_set_repo: bool,
+    skip: []const []const u8,
+) Allocator.Error!?[]u8 {
+    const old = old_repo orelse return null;
+    const new = configsRepo(table) orelse return null;
+    const old_s = stripRepoSlash(old);
+    const new_s = stripRepoSlash(new);
+    if (old_s.len == 0) return try arena.dupe(u8, "filesystems.configs_repo: the previous root is empty");
+    if (std.mem.eql(u8, old_s, new_s)) return null;
+    if (new.len == 0 or new[0] != '/') {
+        return try std.fmt.allocPrint(arena, "filesystems.configs_repo: `{s}` is not an absolute path", .{new});
+    }
+    if (env_set_repo) {
+        switch (allowed) {
+            .all => {},
+            else => return try arena.dupe(u8, "filesystems.configs_repo: an environment override rewrites every path under the repository; set site.env_overrides to \"all\" or change the root in the site file"),
+        }
+    }
+    const physical = eb.realpathAlloc(arena, new) catch |err| {
+        const detail = try eb.formatOsError(arena, err);
+        return try std.fmt.allocPrint(arena, "filesystems.configs_repo: cannot resolve {s}: {s}", .{ new, detail });
+    };
+    const phys_s = stripRepoSlash(physical);
+    if (try rebase(arena, table, old_s, phys_s, skip)) |left| {
+        return try std.fmt.allocPrint(arena, "filesystems.configs_repo: `{s}` leaves {s}", .{ left, phys_s });
+    }
+    if (table.getPtr("filesystems")) |fsn| {
+        switch (fsn.*) {
+            .table => |*ft| try ft.put(arena, "configs_repo", .{ .string = phys_s }),
+            else => {},
+        }
+    }
+    return null;
+}
+
+fn sameSlice(skip: []const []const u8, s: []const u8) bool {
+    for (skip) |k| if (k.ptr == s.ptr and k.len == s.len) return true;
+    return false;
+}
+
+fn rebase(arena: Allocator, table: *std.StringArrayHashMapUnmanaged(Node), old: []const u8, new: []const u8, skip: []const []const u8) Allocator.Error!?[]const u8 {
     var it = table.iterator();
     while (it.next()) |e| {
         if (std.mem.eql(u8, e.key_ptr.*, "build_types")) continue;
-        try rebaseNode(arena, e.value_ptr, old, new);
+        if (try rebaseNode(arena, e.value_ptr, old, new, skip)) |left| return left;
     }
+    return null;
 }
 
-fn rebaseNode(arena: Allocator, n: *Node, old: []const u8, new: []const u8) Allocator.Error!void {
+fn rebaseNode(arena: Allocator, n: *Node, old: []const u8, new: []const u8, skip: []const []const u8) Allocator.Error!?[]const u8 {
     switch (n.*) {
         .string => |s| {
-            if (try rebaseString(arena, s, old, new)) |moved| n.* = .{ .string = moved };
+            if (sameSlice(skip, s)) return null;
+            if (rebaseString(arena, s, old, new) catch |err| switch (err) {
+                error.RepoEscape => return s,
+                else => |e| return e,
+            }) |moved| {
+                n.* = .{ .string = moved };
+            }
         },
         .array => |*a| {
-            for (a.items) |*item| try rebaseNode(arena, item, old, new);
+            for (a.items) |*item| if (try rebaseNode(arena, item, old, new, skip)) |left| return left;
         },
         .table => |*t| {
             var it = t.iterator();
-            while (it.next()) |e| try rebaseNode(arena, e.value_ptr, old, new);
+            while (it.next()) |e| if (try rebaseNode(arena, e.value_ptr, old, new, skip)) |left| return left;
         },
         else => {},
     }
+    return null;
 }
 
-fn rebaseString(arena: Allocator, s: []const u8, old: []const u8, new: []const u8) Allocator.Error!?[]u8 {
+fn rebaseString(arena: Allocator, s: []const u8, old: []const u8, new: []const u8) (Allocator.Error || error{RepoEscape})!?[]u8 {
     var any = false;
     var it = std.mem.splitScalar(u8, s, ':');
     while (it.next()) |p| {
-        if (try movedPart(arena, p, old, new) != null) {
-            any = true;
-            break;
+        switch (try movedPart(arena, p, old, new)) {
+            .keep => {},
+            .moved => any = true,
+            .escape => return error.RepoEscape,
         }
     }
     if (!any) return null;
@@ -507,20 +583,52 @@ fn rebaseString(arena: Allocator, s: []const u8, old: []const u8, new: []const u
     while (it.next()) |p| {
         if (!first) try out.append(arena, ':');
         first = false;
-        if (try movedPart(arena, p, old, new)) |m| {
-            try out.appendSlice(arena, m);
-        } else {
-            try out.appendSlice(arena, p);
+        switch (try movedPart(arena, p, old, new)) {
+            .keep => try out.appendSlice(arena, p),
+            .moved => |m| try out.appendSlice(arena, m),
+            .escape => return error.RepoEscape,
         }
     }
     return try out.toOwnedSlice(arena);
 }
 
-fn movedPart(arena: Allocator, part: []const u8, old: []const u8, new: []const u8) Allocator.Error!?[]u8 {
-    if (!std.mem.startsWith(u8, part, old)) return null;
-    const tail = part[old.len..];
-    if (tail.len != 0 and !std.mem.startsWith(u8, tail, "/")) return null;
-    return try std.fmt.allocPrint(arena, "{s}{s}", .{ new, tail });
+const PartMove = union(enum) { keep, moved: []u8, escape };
+
+fn movedPart(arena: Allocator, part: []const u8, old: []const u8, new: []const u8) Allocator.Error!PartMove {
+    const old_s = stripRepoSlash(old);
+    const new_s = stripRepoSlash(new);
+    if (old_s.len == 0) return .keep;
+    if (!std.mem.startsWith(u8, part, old_s)) return .keep;
+    const tail = part[old_s.len..];
+    if (tail.len != 0 and !std.mem.startsWith(u8, tail, "/")) return .keep;
+    if (hasParentDirComponent(tail)) return .escape;
+    const joined = try std.fmt.allocPrint(arena, "{s}{s}", .{ new_s, tail });
+    const cleaned = (try lexicalAbsolute(arena, joined)) orelse return .escape;
+    const under = std.mem.eql(u8, cleaned, new_s) or (std.mem.startsWith(u8, cleaned, new_s) and cleaned.len > new_s.len and cleaned[new_s.len] == '/');
+    if (!under) return .escape;
+    return .{ .moved = cleaned };
+}
+
+fn lexicalAbsolute(arena: Allocator, path: []const u8) Allocator.Error!?[]u8 {
+    if (path.len == 0 or path[0] != '/') return null;
+    var parts: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitScalar(u8, path, '/');
+    while (it.next()) |c| {
+        if (c.len == 0 or std.mem.eql(u8, c, ".")) continue;
+        if (std.mem.eql(u8, c, "..")) {
+            if (parts.items.len == 0) return null;
+            _ = parts.pop();
+            continue;
+        }
+        try parts.append(arena, c);
+    }
+    if (parts.items.len == 0) return try arena.dupe(u8, "/");
+    var out: std.ArrayList(u8) = .empty;
+    for (parts.items) |p| {
+        try out.append(arena, '/');
+        try out.appendSlice(arena, p);
+    }
+    return try out.toOwnedSlice(arena);
 }
 
 fn findText(arena: Allocator, table: *const std.StringArrayHashMapUnmanaged(Node), text: []const u8) Allocator.Error!?[]u8 {
@@ -1720,8 +1828,8 @@ pub fn checkWebhookUrl(url: []const u8) ?[]const u8 {
         return "must start with http:// or https://";
 
     for (url) |c| {
-        if (std.ascii.isWhitespace(c) or std.ascii.isControl(c) or c == '"' or c == '\\') {
-            return "must not hold a space, a quote, a backslash or a control character";
+        if (std.ascii.isWhitespace(c) or std.ascii.isControl(c) or c == '"' or c == '\\' or c == '$' or c == '`' or c == '!') {
+            return "must not hold a space, a quote, a backslash, a shell expansion, or a control character";
         }
     }
     const auth_end = std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len;
@@ -1875,12 +1983,30 @@ fn containsUnresolvedJobDir(s: []const u8) bool {
         std.mem.indexOf(u8, s, "{user}") != null;
 }
 
+fn expandRouteText(gpa: Allocator, text: []const u8, work: []const u8, target: []const u8, root: []const u8, ro: []const u8, rw: []const u8) Allocator.Error![]u8 {
+    const a = try native_exec.replaceAll(gpa, text, "{work_dir}", work);
+    defer gpa.free(a);
+    const b = try native_exec.replaceAll(gpa, a, "{target}", target);
+    defer gpa.free(b);
+    const c = try native_exec.replaceAll(gpa, b, "{runtime_root}", root);
+    defer gpa.free(c);
+    const d = try native_exec.replaceAll(gpa, c, "{shares_ro}", ro);
+    defer gpa.free(d);
+    return native_exec.replaceAll(gpa, d, "{shares_rw}", rw);
+}
+
 fn routeNamesUnresolvedJobDir(gpa: Allocator, target_name: []const u8, build_path: []const u8, r: *const schema.Route) Allocator.Error!bool {
     const work = try native_exec.replaceAll(gpa, build_path, "{target}", target_name);
     defer gpa.free(work);
-    const root = r.runtime_root orelse "";
+    const root_in = r.runtime_root orelse "";
+    const root = try expandRouteText(gpa, root_in, work, target_name, "", "", "");
+    defer gpa.free(root);
     if (containsUnresolvedJobDir(root)) return true;
-    if (r.command) |cmd| if (containsUnresolvedJobDir(cmd)) return true;
+    if (r.command) |cmd| {
+        const cmd_exp = try expandRouteText(gpa, cmd, work, target_name, root, "", "");
+        defer gpa.free(cmd_exp);
+        if (containsUnresolvedJobDir(cmd_exp)) return true;
+    }
 
     var ro_buf: std.ArrayList(u8) = .empty;
     defer ro_buf.deinit(gpa);
@@ -1948,17 +2074,22 @@ fn validateJobDir(gpa: Allocator, s: *const schema.Site, e: *std.ArrayList([]u8)
     if (std.mem.indexOf(u8, j, "{job}") == null) {
         try e.append(gpa, try gpa.dupe(u8, "filesystems.job_dir: must hold {job}, which makes the directory the job's own"));
     }
+    if (hasParentDirComponent(j) or hasParentDirComponent(fs.build_path) or hasParentDirComponent(fs.tmp)) {
+        try e.append(gpa, try gpa.dupe(u8, "filesystems.job_dir: job_dir, build_path and tmp must not contain `..`"));
+    }
     if (!std.mem.eql(u8, s.scheduler.kind, "slurm")) {
         try e.append(gpa, try std.fmt.allocPrint(gpa, "filesystems.job_dir: needs scheduler.kind = \"slurm\", found `{s}`; the Slurm job id names the directory", .{s.scheduler.kind}));
     }
-    if (std.mem.indexOf(u8, fs.build_path, "{job_dir}") == null and std.mem.indexOf(u8, fs.tmp, "{job_dir}") == null) {
+    const build_uses = std.mem.indexOf(u8, fs.build_path, "{job_dir}") != null;
+    const tmp_uses = std.mem.indexOf(u8, fs.tmp, "{job_dir}") != null;
+    if (!build_uses and !tmp_uses) {
         try e.append(gpa, try gpa.dupe(u8, "filesystems.job_dir: neither filesystems.build_path nor filesystems.tmp has {job_dir}"));
-    }
-    if (std.mem.indexOf(u8, fs.build_path, "{job_dir}") == null) return;
-    for (s.targets) |t| {
-        if (t.route) |*r| {
-            if (try routeNamesUnresolvedJobDir(gpa, t.name, fs.build_path, r)) {
-                try e.append(gpa, try std.fmt.allocPrint(gpa, "targets.{s}.route: {{work_dir}} is filesystems.build_path, whose {{job_dir}} is resolved inside the job, after the route has started", .{t.name}));
+    } else {
+        for (s.targets) |t| {
+            if (t.route) |*r| {
+                if (try routeNamesUnresolvedJobDir(gpa, t.name, fs.build_path, r)) {
+                    try e.append(gpa, try std.fmt.allocPrint(gpa, "targets.{s}.route: {{work_dir}} is filesystems.build_path, whose {{job_dir}} is resolved inside the job, after the route has started", .{t.name}));
+                }
             }
         }
     }
@@ -2142,6 +2273,39 @@ fn isSha256(s: []const u8) bool {
     return true;
 }
 
+fn anchorSbatchOk(words: []const []const u8) bool {
+    var i: usize = 0;
+    while (i < words.len) : (i += 1) {
+        const arg = words[i];
+        if (arg.len < 2 or arg[0] != '-') return false;
+        const banned = [_][]const u8{
+            "--wrap", "--export", "--uid", "--gid", "--chdir", "--output", "--error", "--job-name", "--parsable", "--input",
+        };
+        for (banned) |b| {
+            if (std.mem.eql(u8, arg, b) or (std.mem.startsWith(u8, arg, b) and arg.len > b.len and arg[b.len] == '=')) return false;
+        }
+        const shorts = [_][]const u8{ "-o", "-e", "-J", "-D", "-W", "-i" };
+        for (shorts) |s| if (std.mem.eql(u8, arg, s) or std.mem.startsWith(u8, arg, s)) return false;
+        const allow = [_][]const u8{ "--account", "--partition", "--qos", "--time", "--reservation", "--comment", "--clusters" };
+        var kind: u2 = 0;
+        for (allow) |a| {
+            if (std.mem.eql(u8, arg, a)) kind = 2;
+            if (std.mem.startsWith(u8, arg, a) and arg.len > a.len and arg[a.len] == '=') kind = 1;
+        }
+        const allow_short = [_][]const u8{ "-A", "-p", "-q", "-t", "-M" };
+        for (allow_short) |s| {
+            if (std.mem.eql(u8, arg, s)) kind = 2;
+        }
+        if (kind == 0) return false;
+        if (kind == 2) {
+            if (i + 1 >= words.len) return false;
+            i += 1;
+            if (words[i].len == 0 or words[i][0] == '-') return false;
+        }
+    }
+    return true;
+}
+
 fn keepEnvName(s: []const u8) bool {
     if (s.len == 0) return false;
     if (!(s[0] == '_' or std.ascii.isAlphabetic(s[0]))) return false;
@@ -2150,16 +2314,25 @@ fn keepEnvName(s: []const u8) bool {
 }
 
 fn refuseRepoUrl(gpa: Allocator, key: []const u8, u: []const u8, e: *std.ArrayList([]u8)) Allocator.Error!void {
-    if (std.mem.trim(u8, u, " \t\r\n").len == 0 or std.mem.startsWith(u8, u, "-")) {
+    const t = std.mem.trim(u8, u, " \t\r\n");
+    const bad = t.len == 0 or t[0] == '-' or std.mem.indexOfAny(u8, t, " \t\r\n\"'`$") != null or std.mem.startsWith(u8, t, "ext::");
+    const ok = std.mem.startsWith(u8, t, "https://") or std.mem.startsWith(u8, t, "ssh://") or std.mem.startsWith(u8, t, "git://") or std.mem.startsWith(u8, t, "git@");
+    if (bad or !ok) {
         try e.append(gpa, try std.fmt.allocPrint(gpa, "shards.{s}: `{s}` is not a repository URL", .{ key, u }));
     }
 }
 
 fn planningDirOk(template: []const u8) bool {
+    if (template.len == 0) return false;
     var i: usize = 0;
     var abs = false;
     var seen = false;
     while (i < template.len) {
+        if (template[i] == '/') {
+            if (!seen) abs = true;
+            i += 1;
+            continue;
+        }
         if (i + 1 < template.len and template[i] == '$' and template[i + 1] == '{') {
             const after = template[i + 2 ..];
             const j = std.mem.indexOfScalar(u8, after, '}') orelse return false;
@@ -2167,13 +2340,15 @@ fn planningDirOk(template: []const u8) bool {
             if (!seen) abs = true;
             seen = true;
             i += 2 + j + 1;
-        } else {
-            if (!seen and template[i] == '/') abs = true;
-            seen = true;
-            i += 1;
+            continue;
         }
+        const start = i;
+        while (i < template.len and template[i] != '/') i += 1;
+        const comp = template[start..i];
+        if (comp.len == 0 or std.mem.eql(u8, comp, ".") or std.mem.eql(u8, comp, "..")) return false;
+        seen = true;
     }
-    return abs;
+    return abs and seen;
 }
 
 fn globChar(c: u8) bool {
@@ -2347,7 +2522,7 @@ fn validateBuiltSource(gpa: Allocator, i: usize, b: schema.BuiltSource, e: *std.
     for (paths) |p| {
         if (!relInside(p.v)) try e.append(gpa, try std.fmt.allocPrint(gpa, "{s}.{s}: `{s}` is not a path inside filesystems.configs_repo", .{ at, p.k, p.v }));
     }
-    if (b.top.len == 0 or std.mem.indexOfScalar(u8, b.top, '/') != null) {
+    if (b.top.len == 0 or std.mem.eql(u8, b.top, ".") or std.mem.eql(u8, b.top, "..") or std.mem.indexOfScalar(u8, b.top, '/') != null) {
         try e.append(gpa, try std.fmt.allocPrint(gpa, "{s}.top: `{s}` is not one directory name", .{ at, b.top }));
     }
 }
@@ -2505,12 +2680,30 @@ pub fn validate(gpa: Allocator, s: *const schema.Site, lists_dir: ?[]const u8) A
         }
         if (s.eessiOn() != null) try validateEessiTarget(gpa, t, &e);
         if (lists_dir) |ldir| {
-            for (t.build_lists) |l| {
-                const full = try std.fs.path.join(gpa, &.{ ldir, l });
-                defer gpa.free(full);
-                const is_file = if (zc.fsx.statAt(zc.fsx.cwd, full, true)) |st| st.isReg() else |_| false;
-                if (!is_file) {
-                    try e.append(gpa, try std.fmt.allocPrint(gpa, "targets.{s}.build_lists: `{s}` not found in {s}", .{ t.name, l, ldir }));
+            const lists_real = eb.realpathAlloc(gpa, ldir) catch |err| blk: {
+                const detail = if (zc.sys.asError(err)) |se| try eb.formatOsError(gpa, se) else @errorName(err);
+                try e.append(gpa, try std.fmt.allocPrint(gpa, "targets.{s}.build_lists: cannot resolve {s}: {s}", .{ t.name, ldir, detail }));
+                break :blk null;
+            };
+            defer if (lists_real) |p| gpa.free(p);
+            if (lists_real) |root| {
+                for (t.build_lists) |l| {
+                    if (!relInside(l)) {
+                        try e.append(gpa, try std.fmt.allocPrint(gpa, "targets.{s}.build_lists: `{s}` is not inside {s}", .{ t.name, l, ldir }));
+                        continue;
+                    }
+                    const full = try std.fs.path.join(gpa, &.{ ldir, l });
+                    defer gpa.free(full);
+                    const resolved = eb.realpathAlloc(gpa, full) catch {
+                        try e.append(gpa, try std.fmt.allocPrint(gpa, "targets.{s}.build_lists: `{s}` not found in {s}", .{ t.name, l, ldir }));
+                        continue;
+                    };
+                    defer gpa.free(resolved);
+                    const under = std.mem.eql(u8, resolved, root) or (std.mem.startsWith(u8, resolved, root) and resolved.len > root.len and resolved[root.len] == '/');
+                    const is_file = if (zc.fsx.statAt(zc.fsx.cwd, resolved, false)) |st| st.isReg() and !st.isLink() else |_| false;
+                    if (!under or !is_file) {
+                        try e.append(gpa, try std.fmt.allocPrint(gpa, "targets.{s}.build_lists: `{s}` is not inside {s}", .{ t.name, l, ldir }));
+                    }
                 }
             }
         }
@@ -2621,11 +2814,8 @@ pub fn validate(gpa: Allocator, s: *const schema.Site, lists_dir: ?[]const u8) A
         for (a.live_jobs_skip) |p| {
             if (p.len == 0) try e.append(gpa, try gpa.dupe(u8, "admission.live_jobs_skip: an empty prefix leaves out every job"));
         }
-        for (a.anchor) |w| {
-            const trimmed = std.mem.trim(u8, w, " \t\r\n");
-            if (trimmed.len == 0 or std.mem.startsWith(u8, w, "--wrap") or std.mem.startsWith(u8, w, "--job-name") or std.mem.startsWith(u8, w, "--output")) {
-                try e.append(gpa, try std.fmt.allocPrint(gpa, "admission.anchor: `{s}` is not an sbatch argument the anchor takes; run sets the script, the job name and the output", .{w}));
-            }
+        if (a.anchor.len > 0 and !anchorSbatchOk(a.anchor)) {
+            try e.append(gpa, try gpa.dupe(u8, "admission.anchor: an argument is not an sbatch option the anchor takes; run sets the script, the job name and the output"));
         }
         if (!envNameOk(a.job_id_env)) {
             try e.append(gpa, try gpa.dupe(u8, "admission.job_id_env: use letters, digits and `_`"));

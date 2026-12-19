@@ -139,9 +139,43 @@ fn writePaddedOctal(dst: []u8, value: u64) bool {
     return v == 0;
 }
 
+fn repoRelOk(rel: []const u8) bool {
+    if (rel.len == 0 or rel[0] == '/' or std.mem.indexOfScalar(u8, rel, 0) != null) return false;
+    var any = false;
+    var it = std.mem.splitScalar(u8, rel, '/');
+    while (it.next()) |seg| {
+        if (seg.len == 0 or std.mem.eql(u8, seg, ".") or std.mem.eql(u8, seg, "..")) return false;
+        any = true;
+    }
+    return any;
+}
+
+fn tarMemberSafe(name: []const u8) bool {
+    if (name.len == 0 or name[0] == '/' or name[0] == '\\') return false;
+    if (std.mem.indexOfScalar(u8, name, 0) != null) return false;
+    var start: usize = 0;
+    var i: usize = 0;
+    var saw = false;
+    while (i <= name.len) : (i += 1) {
+        if (i != name.len and name[i] != '/') continue;
+        const seg = name[start..i];
+        if (seg.len == 0) {
+            if (i != name.len or !saw) return false;
+        } else if (std.mem.eql(u8, seg, ".") or std.mem.eql(u8, seg, "..")) {
+            return false;
+        } else saw = true;
+        if (i == name.len) break;
+        start = i + 1;
+    }
+    return saw;
+}
+
 /// One GNU tar header block. Names longer than 99 bytes are refused: the
 /// Rust writer does not emit a GNU long-name entry.
 pub fn header(gpa: Allocator, name: []const u8, mode: u32, size: u64, mtime: u64, kind: u8) Allocator.Error!HeaderResult {
+    if (!tarMemberSafe(name)) {
+        return .{ .err = try std.fmt.allocPrint(gpa, "`{s}` is not a safe archive member name", .{name}) };
+    }
     if (name.len > 99) {
         return .{ .err = try std.fmt.allocPrint(gpa, "`{s}`: longer than 99 bytes, which needs a GNU long-name entry", .{name}) };
     }
@@ -539,6 +573,22 @@ fn archiveEnv(gpa: Allocator, base: zc.proc.Envp) (Allocator.Error || error{Inva
     try b.set("GIT_CONFIG_GLOBAL", "/dev/null");
     try b.set("GIT_TERMINAL_PROMPT", "0");
     try b.set("LC_ALL", "C");
+    try b.set("GIT_NO_REPLACE_OBJECTS", "1");
+    const drop = [_][]const u8{
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_EXEC_PATH",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_NAMESPACE",
+        "GIT_REPLACE_REF_BASE",
+    };
+    for (drop) |n| b.unset(n);
     return b;
 }
 
@@ -554,7 +604,7 @@ fn errSe(se: sys.Error) sys.Error {
 
 /// The tree `dir` of `repo`'s `HEAD`, read from `git archive`.
 pub fn headTree(gpa: Allocator, git: []const u8, repo: []const u8, dir: []const u8, envp: zc.proc.Envp) (Allocator.Error)!TreeResult {
-    const argv = [_][]const u8{ git, "-C", repo, "archive", "--format=tar", "HEAD", "--", dir };
+    const argv = [_][]const u8{ git, "--no-replace-objects", "-C", repo, "-c", "tar.umask=0022", "archive", "--format=tar", "HEAD", "--", dir };
     const resolved = (try resolveExe(gpa, git, envp)) orelse {
         return .{ .err = try std.fmt.allocPrint(gpa, "cannot start {s}: No such file or directory (os error 2)", .{git}) };
     };
@@ -661,10 +711,117 @@ fn ioPrefix(gpa: Allocator, path: []const u8, err: anyerror) Allocator.Error![]u
     return std.fmt.allocPrint(gpa, "{s}: {s}", .{ path, raw });
 }
 
+fn nameKeyAt(line: []const u8, name: []const u8) ?usize {
+    var i: usize = 0;
+    while (i < line.len) : (i += 1) {
+        const q = line[i];
+        if (q != '\'' and q != '"') continue;
+        if (i + 1 + name.len >= line.len or line[i + 1 + name.len] != q) continue;
+        if (!std.mem.eql(u8, line[i + 1 .. i + 1 + name.len], name)) continue;
+        return i;
+    }
+    return null;
+}
+
+fn digestOnLine(line: []const u8, name: []const u8) ?[64]u8 {
+    const at = nameKeyAt(line, name) orelse return null;
+    var j = at + name.len + 2;
+    while (j < line.len and (line[j] == ' ' or line[j] == '\t')) j += 1;
+    if (j >= line.len or line[j] != ':') return null;
+    j += 1;
+    if (firstHex(line[j..])) |hex| return hex64(hex);
+    return hex64(line[j..]);
+}
+
+fn listBody(text: []const u8, key: []const u8) ?[]const u8 {
+    var i: usize = 0;
+    while (i + key.len <= text.len) : (i += 1) {
+        if (!std.mem.eql(u8, text[i..][0..key.len], key)) continue;
+        if (i > 0 and (std.ascii.isAlphanumeric(text[i - 1]) or text[i - 1] == '_')) continue;
+        var j = i + key.len;
+        while (j < text.len and (text[j] == ' ' or text[j] == '\t')) j += 1;
+        if (j >= text.len or text[j] != '=') continue;
+        j += 1;
+        while (j < text.len and (text[j] == ' ' or text[j] == '\t' or text[j] == '\n' or text[j] == '\r')) j += 1;
+        if (j >= text.len or text[j] != '[') continue;
+        var depth: usize = 1;
+        var k = j + 1;
+        while (k < text.len and depth > 0) : (k += 1) {
+            if (text[k] == '[') depth += 1 else if (text[k] == ']') depth -= 1;
+        }
+        if (depth != 0) return null;
+        return text[j + 1 .. k - 1];
+    }
+    return null;
+}
+
+fn nextPyString(s: []const u8, i: *usize) ?[]const u8 {
+    while (i.* < s.len) {
+        const q = s[i.*];
+        if (q != '\'' and q != '"') {
+            i.* += 1;
+            continue;
+        }
+        var j = i.* + 1;
+        while (j < s.len and s[j] != q) {
+            if (s[j] == '\\' and j + 1 < s.len) {
+                j += 2;
+                continue;
+            }
+            j += 1;
+        }
+        if (j >= s.len) return null;
+        const v = s[i.* + 1 .. j];
+        i.* = j + 1;
+        return v;
+    }
+    return null;
+}
+
+fn quotesName(text: []const u8, name: []const u8) bool {
+    var i: usize = 0;
+    while (i < text.len) : (i += 1) {
+        const q = text[i];
+        if (q != '\'' and q != '"') continue;
+        if (i + 1 + name.len >= text.len) continue;
+        if (text[i + 1 + name.len] != q) continue;
+        if (std.mem.eql(u8, text[i + 1 .. i + 1 + name.len], name)) return true;
+    }
+    return false;
+}
+
+fn hex64(s: []const u8) ?[64]u8 {
+    const t = std.mem.trim(u8, s, " \t\r");
+    if (t.len != 64) return null;
+    var out: [64]u8 = undefined;
+    for (t, 0..) |c, n| {
+        if (std.ascii.isDigit(c) or (c >= 'a' and c <= 'f')) {
+            out[n] = c;
+        } else if (c >= 'A' and c <= 'F') {
+            out[n] = c - 'A' + 'a';
+        } else return null;
+    }
+    return out;
+}
+
+fn rememberDigest(
+    gpa: Allocator,
+    digests: *std.ArrayList([]u8),
+    seen: *std.StringHashMapUnmanaged(void),
+    hex: []const u8,
+) Allocator.Error!void {
+    if (hex.len != 64) return;
+    if (seen.contains(hex)) return;
+    const owned = try gpa.dupe(u8, hex);
+    digests.append(gpa, owned) catch |e| {
+        gpa.free(owned);
+        return e;
+    };
+    seen.put(gpa, owned, {}) catch |e| return e;
+}
+
 /// The SHA-256 values the recipes in `dir` declare for the file `name`.
 pub fn declared(gpa: Allocator, dir: []const u8, name: []const u8) (Allocator.Error)!DeclaredResult {
-    const key = try std.fmt.allocPrint(gpa, "'{s}':", .{name});
-    defer gpa.free(key);
     const names = eb.listDirNames(gpa, dir) catch |e| {
         if (e == error.OutOfMemory) return error.OutOfMemory;
         return .{ .err = try ioPrefix(gpa, dir, e) };
@@ -692,9 +849,18 @@ pub fn declared(gpa: Allocator, dir: []const u8, name: []const u8) (Allocator.Er
         if (rustExtension(n) == null or !std.mem.eql(u8, rustExtension(n).?, "eb")) continue;
         const path = try std.fs.path.join(gpa, &.{ dir, n });
         defer gpa.free(path);
-        const st = fsx.statAt(fsx.cwd, path, true) catch continue;
-        if (!st.isReg()) continue;
-        const text = eb.readTextFile(gpa, path, 1 << 30) catch |e| {
+        const opened = fsx.openRegular(fsx.cwd, path, false) catch |e| {
+            if (e == error.NotFound) continue;
+            const msg = try ioPrefix(gpa, path, e);
+            for (recipes.items) |s| gpa.free(s);
+            recipes.deinit(gpa);
+            for (digests.items) |s| gpa.free(s);
+            digests.deinit(gpa);
+            return .{ .err = msg };
+        };
+        defer zc.sys.close(opened.fd);
+        if (!opened.stat.isReg()) continue;
+        const bytes = fsx.readAll(gpa, opened.fd, 1 << 30) catch |e| {
             if (e == error.OutOfMemory) return error.OutOfMemory;
             const msg = try ioPrefix(gpa, path, e);
             for (recipes.items) |s| gpa.free(s);
@@ -703,8 +869,17 @@ pub fn declared(gpa: Allocator, dir: []const u8, name: []const u8) (Allocator.Er
             digests.deinit(gpa);
             return .{ .err = msg };
         };
-        defer gpa.free(text);
-        if (std.mem.indexOf(u8, text, name) == null) continue;
+        defer gpa.free(bytes);
+        if (!std.unicode.utf8ValidateSlice(bytes)) {
+            const msg = try std.fmt.allocPrint(gpa, "{s}: stream did not contain valid UTF-8", .{path});
+            for (recipes.items) |s| gpa.free(s);
+            recipes.deinit(gpa);
+            for (digests.items) |s| gpa.free(s);
+            digests.deinit(gpa);
+            return .{ .err = msg };
+        }
+        const text = bytes;
+        if (!quotesName(text, name)) continue;
         try recipes.append(gpa, try gpa.dupe(u8, n));
         var li: usize = 0;
         var lines_buf: std.ArrayList([]const u8) = .empty;
@@ -713,17 +888,27 @@ pub fn declared(gpa: Allocator, dir: []const u8, name: []const u8) (Allocator.Er
             try lines_buf.append(gpa, line);
         }
         for (lines_buf.items, 0..) |line, line_i| {
-            const at = std.mem.indexOf(u8, line, key) orelse continue;
-            const after = line[at + key.len ..];
-            const next = if (line_i + 1 < lines_buf.items.len) lines_buf.items[line_i + 1] else "";
-            const hex = firstHex(after) orelse firstHex(next) orelse continue;
-            if (seen.contains(hex)) continue;
-            const owned = try gpa.dupe(u8, hex);
-            digests.append(gpa, owned) catch |e| {
-                gpa.free(owned);
-                return e;
-            };
-            seen.put(gpa, owned, {}) catch |e| return e;
+            if (digestOnLine(line, name)) |h| {
+                try rememberDigest(gpa, &digests, &seen, &h);
+                continue;
+            }
+            if (nameKeyAt(line, name) != null) {
+                const next = if (line_i + 1 < lines_buf.items.len) lines_buf.items[line_i + 1] else "";
+                if (firstHex(next)) |hex| {
+                    if (hex64(hex)) |h| try rememberDigest(gpa, &digests, &seen, &h);
+                }
+            }
+        }
+        if (listBody(text, "sources")) |src_body| {
+            if (listBody(text, "checksums")) |sum_body| {
+                var si: usize = 0;
+                var ci: usize = 0;
+                while (nextPyString(src_body, &si)) |src| {
+                    const sum = nextPyString(sum_body, &ci) orelse break;
+                    if (!std.mem.eql(u8, src, name)) continue;
+                    if (hex64(sum)) |h| try rememberDigest(gpa, &digests, &seen, &h);
+                }
+            }
         }
     }
     sortStrings(digests.items);
@@ -753,6 +938,9 @@ fn freeMsgs(gpa: Allocator, lines: [][]u8) void {
 
 /// Rebuild `b` from `HEAD` of `repo`. With `write`, replace the tarball.
 pub fn run(gpa: Allocator, b: *const schema.BuiltSource, repo: []const u8, write: bool, envp: zc.proc.Envp) (Allocator.Error)!RunResult {
+    if (!repoRelOk(b.tarball) or !repoRelOk(b.recipes) or !repoRelOk(b.tree) or !tarMemberSafe(b.top)) {
+        return .{ .err = try gpa.dupe(u8, "built source paths must stay inside the repository") };
+    }
     var tree = switch (try headTree(gpa, b.git, repo, b.tree, envp)) {
         .ok => |t| t,
         .err => |e| return .{ .err = e },
@@ -790,17 +978,18 @@ pub fn run(gpa: Allocator, b: *const schema.BuiltSource, repo: []const u8, write
     if (found.recipes.len == 0) {
         try push(gpa, &problems, try std.fmt.allocPrint(gpa, "{s}: no recipe in {s} names {s}, so the check certifies a file nothing installs; remove the tarball and {s} or restore the recipe's reference", .{ b.tarball, b.recipes, file_name, b.tree }));
     } else if (found.digests.len == 0) {
-        try push(gpa, &notes, try std.fmt.allocPrint(gpa, "{d} recipe(s) in {s} name {s} and none declares a SHA-256 for it", .{ found.recipes.len, b.recipes, file_name }));
+        try push(gpa, &problems, try std.fmt.allocPrint(gpa, "{d} recipe(s) in {s} name {s} and none declares a SHA-256 for it", .{ found.recipes.len, b.recipes, file_name }));
     }
     const digest = try gpa.dupe(u8, &hex);
     errdefer gpa.free(digest);
     if (write) {
         if (try eb.writeAtomic(gpa, tarball, bytes)) |msg| {
             defer gpa.free(msg);
+            const err_msg = try std.fmt.allocPrint(gpa, "{s}: {s}", .{ tarball, msg });
             gpa.free(digest);
             dropMsgs(gpa, &problems);
             dropMsgs(gpa, &notes);
-            return .{ .err = try std.fmt.allocPrint(gpa, "{s}: {s}", .{ tarball, msg }) };
+            return .{ .err = err_msg };
         }
         try push(gpa, &notes, try std.fmt.allocPrint(gpa, "wrote {s} ({s})", .{ b.tarball, digest }));
         for (found.digests) |d| if (!std.mem.eql(u8, d, digest)) {
@@ -816,10 +1005,11 @@ pub fn run(gpa: Allocator, b: *const schema.BuiltSource, repo: []const u8, write
     }
     const on_disk = eb.readRegularFile(gpa, tarball, 1 << 30) catch |e| {
         if (e == error.OutOfMemory) return error.OutOfMemory;
+        const err_msg = try ioPrefix(gpa, tarball, e);
         gpa.free(digest);
         dropMsgs(gpa, &problems);
         dropMsgs(gpa, &notes);
-        return .{ .err = try ioPrefix(gpa, tarball, e) };
+        return .{ .err = err_msg };
     };
     defer gpa.free(on_disk);
     const disk_hex = eb.sha256Hex(on_disk);

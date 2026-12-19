@@ -625,16 +625,19 @@ pub fn hold(a: Allocator, dir: []const u8, target: []const u8) !union(enum) { ok
     }, 0o666) catch |err| {
         return .{ .err = Fail.failed(try std.fmt.allocPrint(a, "cannot open {s}: {s}", .{ p, try eb.formatOsError(a, err) })) };
     };
-    switch (flockCall(fd, LOCK_EX | LOCK_NB)) {
-        .SUCCESS => return .{ .ok = fd },
-        .AGAIN => {
-            zc.sys.close(fd);
-            return .{ .err = .{ .code = eb.Exit.tempfail, .msg = try std.fmt.allocPrint(a, "another watch of target {s} holds {s}", .{ target, p }) } };
-        },
-        else => |e| {
-            zc.sys.close(fd);
-            return .{ .err = Fail.failed(try std.fmt.allocPrint(a, "cannot lock {s}: {s}", .{ p, @tagName(e) })) };
-        },
+    while (true) {
+        switch (flockCall(fd, LOCK_EX | LOCK_NB)) {
+            .SUCCESS => return .{ .ok = fd },
+            .INTR => continue,
+            .AGAIN => {
+                zc.sys.close(fd);
+                return .{ .err = .{ .code = eb.Exit.tempfail, .msg = try std.fmt.allocPrint(a, "another watch of target {s} holds {s}", .{ target, p }) } };
+            },
+            else => |e| {
+                zc.sys.close(fd);
+                return .{ .err = Fail.failed(try std.fmt.allocPrint(a, "cannot lock {s}: {s}", .{ p, @tagName(e) })) };
+            },
+        }
     }
 }
 
@@ -1002,7 +1005,14 @@ fn saveLocked(a: Allocator, dir: []const u8, target: []const u8, st: *const Stat
         return try std.fmt.allocPrint(a, "cannot open {s}: {s}", .{ lpath, try eb.formatOsError(a, err) });
     };
     defer zc.sys.close(fd);
-    while (flockCall(fd, LOCK_EX) == .INTR) {}
+    var flock_rc: linux.E = .SUCCESS;
+    while (true) {
+        flock_rc = flockCall(fd, LOCK_EX);
+        if (flock_rc != .INTR) break;
+    }
+    if (flock_rc != .SUCCESS) {
+        return try std.fmt.allocPrint(a, "cannot lock {s}: {s}", .{ lpath, @tagName(flock_rc) });
+    }
 
     const json = try serializeState(a, st);
     const spath = try statePath(a, dir, target);
@@ -1298,9 +1308,21 @@ pub fn depsOf(
 
 pub const Listings = std.StringArrayHashMapUnmanaged([][]u8);
 
-fn listingFor(a: Allocator, p: *const Planner, rel: []const u8) Allocator.Error![][]u8 {
+fn listingFor(a: Allocator, p: *const Planner, rel: []const u8) ![][]u8 {
     const dir = try std.fs.path.join(a, &.{ try p.scope.softwareRoot(a), rel, "easybuild" });
-    const names = eb.listDirNames(a, dir) catch return &.{};
+    const names = eb.listDirNames(a, dir) catch |err| {
+        const name = @errorName(err);
+        if (std.mem.eql(u8, name, "FileNotFound") or std.mem.eql(u8, name, "NotDir") or std.mem.eql(u8, name, "NOENT") or std.mem.eql(u8, name, "NOTDIR")) {
+            return &.{};
+        }
+        if (zc.sys.asError(err)) |se| {
+            const detail = try eb.formatOsError(a, se);
+            if (std.mem.indexOf(u8, detail, "No such file") != null or std.mem.indexOf(u8, detail, "Not a directory") != null or std.mem.indexOf(u8, detail, "ENOENT") != null or std.mem.indexOf(u8, detail, "ENOTDIR") != null) {
+                return &.{};
+            }
+        }
+        return err;
+    };
     std.mem.sort([]u8, names, {}, struct {
         fn lt(_: void, x: []u8, y: []u8) bool {
             return std.mem.order(u8, x, y) == .lt;
@@ -1317,7 +1339,7 @@ fn listingEql(x: []const []const u8, y: []const []const u8) bool {
     return true;
 }
 
-pub fn listings(a: Allocator, p: *const Planner, lines: []const list_mod.ListLine) Allocator.Error!Listings {
+pub fn listings(a: Allocator, p: *const Planner, lines: []const list_mod.ListLine) !Listings {
     var out: Listings = .{};
     for (lines) |l| {
         const rel = (eb.moduleRel(a, l.easyconfig) catch null) orelse continue;
@@ -1326,16 +1348,21 @@ pub fn listings(a: Allocator, p: *const Planner, lines: []const list_mod.ListLin
     return out;
 }
 
-pub fn record(
+const PreparedInstall = struct {
+    eessi_mods: eessi.ModuleMap,
+    local_mods: eessi.ModuleMap,
+    rows: []const Row,
+    u: Universe,
+    now: []const u8,
+};
+
+fn prepareInstallContext(
     a: Allocator,
     p: *const Planner,
     work: []const u8,
     pr: *const eessi.Probe,
-    revision: ?u64,
-    installs: []const ToRecord,
-    replace: bool,
     env_map: zc.env.Env,
-) !union(enum) { ok: [][]const u8, err: Fail } {
+) !union(enum) { ok: PreparedInstall, err: Fail } {
     const eessi_mods = try eessi.scan(a, pr.modules_dirs);
     const ldir = try localModulesDir(a, p);
     const local_mods = try eessi.scan(a, &.{ldir});
@@ -1353,40 +1380,209 @@ pub fn record(
         .err => |f| return .{ .err = f },
     };
     const now = try eb.nowUtcRfc3339(a);
-    const state_dir = (try p.scope.watchStateDir(a)).?;
-    var st = switch (try load(a, state_dir, p.scope.target.name)) {
+    return .{ .ok = .{
+        .eessi_mods = eessi_mods,
+        .local_mods = local_mods,
+        .rows = rows,
+        .u = u,
+        .now = now,
+    } };
+}
+
+fn lockWatchState(a: Allocator, dir: []const u8, target: []const u8) !union(enum) { ok: i32, err: Fail } {
+    native_exec.mkdirAllNative(a, dir) catch |err| {
+        const detail = if (zc.sys.asError(err)) |se| try eb.formatOsError(a, se) else @errorName(err);
+        return .{ .err = Fail.failed(try std.fmt.allocPrint(a, "cannot create {s}: {s}", .{ dir, detail })) };
+    };
+    const lock_path = try std.fs.path.join(a, &.{ dir, try std.fmt.allocPrint(a, "{s}.lock", .{target}) });
+    // O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW. CLOEXEC keeps the fd off eb-stack children.
+    const fd = zc.sys.openat(
+        zc.fsx.cwd,
+        lock_path,
+        .{ .ACCMODE = .RDWR, .CREAT = true, .CLOEXEC = true, .NOFOLLOW = true },
+        0o644,
+    ) catch |err| {
+        const detail = if (zc.sys.asError(err)) |se| try eb.formatOsError(a, se) else @errorName(err);
+        return .{ .err = Fail.failed(try std.fmt.allocPrint(a, "cannot lock {s}: {s}", .{ lock_path, detail })) };
+    };
+    var spins: u32 = 0;
+    while (true) {
+        switch (flockCall(fd, LOCK_EX)) {
+            .SUCCESS => return .{ .ok = fd },
+            .INTR => {
+                spins += 1;
+                if (spins > 1000) {
+                    zc.sys.close(fd);
+                    return .{ .err = .{
+                        .code = eb.Exit.tempfail,
+                        .msg = try std.fmt.allocPrint(a, "interrupted while locking {s}", .{lock_path}),
+                    } };
+                }
+            },
+            else => |e| {
+                zc.sys.close(fd);
+                return .{ .err = Fail.failed(try std.fmt.allocPrint(a, "cannot lock {s}: {s}", .{ lock_path, @tagName(e) })) };
+            },
+        }
+    }
+}
+
+fn unlockWatchState(fd: i32) void {
+    zc.sys.close(fd);
+}
+
+fn writeStateUnlocked(a: Allocator, dir: []const u8, target: []const u8, st: *State) !?[]const u8 {
+    const json = try serializeState(a, st);
+    const spath = try statePath(a, dir, target);
+    return eb.writeAtomic(a, spath, json);
+}
+
+fn applyInstalls(
+    a: Allocator,
+    p: *const Planner,
+    st: *State,
+    ctx: *const PreparedInstall,
+    pr: *const eessi.Probe,
+    revision: ?u64,
+    installs: []const ToRecord,
+    replace: bool,
+) !union(enum) { ok: [][]const u8, err: Fail } {
+    var names: std.ArrayList([]const u8) = .empty;
+    var missing: std.ArrayList([]const u8) = .empty;
+    var fresh: @TypeOf(st.installs) = .{};
+    const dest = if (replace) &fresh else &st.installs;
+    for (installs) |inst| {
+        if (ctx.local_mods.get(inst.module) == null) {
+            try missing.append(a, inst.module);
+            continue;
+        }
+        try dest.put(a, inst.module, .{
+            .easyconfig = inst.easyconfig,
+            .args = inst.args,
+            .how = inst.how,
+            .run = p.scope.log_stamp,
+            .recorded_at = ctx.now,
+            .eessi_version = pr.version,
+            .software_subdir = pr.software_subdir,
+            .modules_dirs = pr.modules_dirs,
+            .revision = revision,
+            .deps = try depsOf(a, ctx.rows, inst.module, &ctx.u.eessi_files, &ctx.eessi_mods),
+            .pending = &.{},
+        });
+        try names.append(a, inst.module);
+    }
+    if (replace and missing.items.len > 0) {
+        return .{ .err = .{
+            .code = eb.Exit.tempfail,
+            .msg = try std.fmt.allocPrint(a, "not adopting {s}: it is not in the local module scan, so recorded installs were left unchanged", .{missing.items[0]}),
+        } };
+    }
+    if (replace) st.installs = fresh;
+    return .{ .ok = try names.toOwnedSlice(a) };
+}
+
+fn refreshObservedDeps(a: Allocator, st: *State, dirs: []const []const u8, modules: []const []const u8) !void {
+    for (modules) |mod| {
+        const inst = st.installs.getPtr(mod) orelse continue;
+        var keys: std.ArrayList([]const u8) = .empty;
+        var dit = inst.deps.iterator();
+        while (dit.next()) |dent| try keys.append(a, dent.key_ptr.*);
+        var missing: std.ArrayList(Change) = .empty;
+        for (keys.items) |dname| {
+            if (try eessi.find(a, dirs, dname)) |m| {
+                if (inst.deps.getPtr(dname)) |d| d.identity = m.identity;
+            } else if (inst.deps.get(dname)) |dep| {
+                try missing.append(a, .{
+                    .module = dname,
+                    .change = "vanished",
+                    .class = dep.class,
+                    .edge_kind = dep.edge_kind,
+                });
+            }
+        }
+        inst.pending = if (missing.items.len == 0) &.{} else try missing.toOwnedSlice(a);
+    }
+}
+
+const RecordResult = union(enum) { ok: [][]const u8, err: Fail };
+
+fn commitRecorded(
+    a: Allocator,
+    p: *const Planner,
+    work: []const u8,
+    pr: *const eessi.Probe,
+    revision: ?u64,
+    installs: []const ToRecord,
+    replace: bool,
+    refresh: []const []const u8,
+    env_map: zc.env.Env,
+) !RecordResult {
+    const ctx = switch (try prepareInstallContext(a, p, work, pr, env_map)) {
         .ok => |v| v,
-        .err => |msg| return .{ .err = Fail.failed(msg) },
+        .err => |f| return .{ .err = f },
     };
     const cur_inputs = switch (try computeInputs(a, p)) {
         .ok => |v| v,
         .err => |f| return .{ .err = f },
     };
+    const state_dir = (try p.scope.watchStateDir(a)).?;
+    const target = p.scope.target.name;
+    const fd = switch (try lockWatchState(a, state_dir, target)) {
+        .ok => |fd| fd,
+        .err => |f| return .{ .err = f },
+    };
+    defer unlockWatchState(fd);
+    var st = switch (try load(a, state_dir, target)) {
+        .ok => |v| v,
+        .err => |msg| return .{ .err = Fail.failed(msg) },
+    };
     st.inputs = cur_inputs;
-    if (replace) st.installs = .{};
-
-    var names: std.ArrayList([]const u8) = .empty;
-    for (installs) |inst| {
-        if (local_mods.get(inst.module) == null) continue;
-        try st.installs.put(a, inst.module, .{
-            .easyconfig = inst.easyconfig,
-            .args = inst.args,
-            .how = inst.how,
-            .run = p.scope.log_stamp,
-            .recorded_at = now,
-            .eessi_version = pr.version,
-            .software_subdir = pr.software_subdir,
-            .modules_dirs = pr.modules_dirs,
-            .revision = revision,
-            .deps = try depsOf(a, rows, inst.module, &u.eessi_files, &eessi_mods),
-            .pending = &.{},
-        });
-        try names.append(a, inst.module);
-    }
-    if (try saveLocked(a, state_dir, p.scope.target.name, &st)) |err_msg| {
+    const names = switch (try applyInstalls(a, p, &st, &ctx, pr, revision, installs, replace)) {
+        .ok => |n| n,
+        .err => |f| return .{ .err = f },
+    };
+    if (refresh.len > 0) try refreshObservedDeps(a, &st, pr.modules_dirs, refresh);
+    if (try writeStateUnlocked(a, state_dir, target, &st)) |err_msg| {
         return .{ .err = Fail.failed(err_msg) };
     }
-    return .{ .ok = try names.toOwnedSlice(a) };
+    return .{ .ok = names };
+}
+
+fn commitRefresh(
+    a: Allocator,
+    p: *const Planner,
+    pr: *const eessi.Probe,
+    modules: []const []const u8,
+) !union(enum) { ok: void, err: Fail } {
+    const state_dir = (try p.scope.watchStateDir(a)).?;
+    const target = p.scope.target.name;
+    const fd = switch (try lockWatchState(a, state_dir, target)) {
+        .ok => |fd| fd,
+        .err => |f| return .{ .err = f },
+    };
+    defer unlockWatchState(fd);
+    var st = switch (try load(a, state_dir, target)) {
+        .ok => |v| v,
+        .err => |msg| return .{ .err = Fail.failed(msg) },
+    };
+    try refreshObservedDeps(a, &st, pr.modules_dirs, modules);
+    if (try writeStateUnlocked(a, state_dir, target, &st)) |err_msg| {
+        return .{ .err = Fail.failed(err_msg) };
+    }
+    return .{ .ok = {} };
+}
+
+pub fn record(
+    a: Allocator,
+    p: *const Planner,
+    work: []const u8,
+    pr: *const eessi.Probe,
+    revision: ?u64,
+    installs: []const ToRecord,
+    replace: bool,
+    env_map: zc.env.Env,
+) !RecordResult {
+    return commitRecorded(a, p, work, pr, revision, installs, replace, &.{}, env_map);
 }
 
 fn builtBy(
@@ -1395,17 +1591,21 @@ fn builtBy(
     lines: []const list_mod.ListLine,
     res: *const run_mod.RunResult,
     before: *const Listings,
-) !union(enum) { ok: struct { built: []const ToRecord, unchanged: usize }, err: Fail } {
+) !union(enum) { ok: struct { built: []const ToRecord, refreshed: []const []const u8, unchanged: usize }, err: Fail } {
     const sel = switch (try p.selectLines(a, lines)) {
         .ok => |v| v,
         .err => |f| return .{ .err = f },
     };
     var built: std.ArrayList(ToRecord) = .empty;
+    var refreshed: std.ArrayList([]const u8) = .empty;
     var unchanged: usize = 0;
     for (res.lines) |lr| {
         if (!std.mem.eql(u8, lr.status, "success")) continue;
         const rel = (eb.moduleRel(a, lr.easyconfig) catch null) orelse continue;
-        const after = try listingFor(a, p, rel);
+        const after = listingFor(a, p, rel) catch |err| {
+            const detail = if (zc.sys.asError(err)) |se| try eb.formatOsError(a, se) else @errorName(err);
+            return .{ .err = Fail.failed(try std.fmt.allocPrint(a, "cannot list {s}/easybuild: {s}", .{ rel, detail })) };
+        };
         if (before.get(rel)) |bef| {
             const bef_const: []const []const u8 = bef;
             const aft_const: []const []const u8 = after;
@@ -1432,7 +1632,7 @@ fn builtBy(
             .how = "built",
         });
     }
-    return .{ .ok = .{ .built = try built.toOwnedSlice(a), .unchanged = unchanged } };
+    return .{ .ok = .{ .built = try built.toOwnedSlice(a), .refreshed = try refreshed.toOwnedSlice(a), .unchanged = unchanged } };
 }
 
 pub fn recordRun(
@@ -1455,12 +1655,16 @@ pub fn recordRun(
     if (bb.unchanged > 0) {
         run_mod.logPhase("INFO", "watch", target, std.fmt.allocPrint(a, "{d} line(s) left their install as it was and are not recorded again", .{bb.unchanged}) catch "unchanged");
     }
-    if (bb.built.len == 0) return;
+    if (bb.built.len == 0 and bb.refreshed.len == 0) return;
 
     var what_buf: std.ArrayList(u8) = .empty;
     for (bb.built, 0..) |b, i| {
         if (i > 0) what_buf.appendSlice(a, ", ") catch {};
         what_buf.appendSlice(a, b.module) catch {};
+    }
+    for (bb.refreshed, 0..) |m, i| {
+        if (bb.built.len > 0 or i > 0) what_buf.appendSlice(a, ", ") catch {};
+        what_buf.appendSlice(a, m) catch {};
     }
     const what = what_buf.items;
 
@@ -1494,13 +1698,25 @@ pub fn recordRun(
             return;
         },
     };
-    const names = switch (record(a, p, work, &pr, rev, bb.built, false, env_map) catch return) {
-        .ok => |n| n,
-        .err => |f| {
-            run_mod.logPhase("WARN", "watch", target, std.fmt.allocPrint(a, "{s} not recorded: {s}; no EESSI change under them is seen until watch --adopt records them", .{ what, f.msg }) catch f.msg);
-            return;
-        },
-    };
+    var names: []const []const u8 = &.{};
+    if (bb.built.len > 0) {
+        names = switch (commitRecorded(a, p, work, &pr, rev, bb.built, false, bb.refreshed, env_map) catch return) {
+            .ok => |n| n,
+            .err => |f| {
+                run_mod.logPhase("WARN", "watch", target, std.fmt.allocPrint(a, "{s} not recorded: {s}; no EESSI change under them is seen until watch --adopt records them", .{ what, f.msg }) catch f.msg);
+                return;
+            },
+        };
+    } else {
+        switch (commitRefresh(a, p, &pr, bb.refreshed) catch return) {
+            .ok => {},
+            .err => |f| {
+                run_mod.logPhase("WARN", "watch", target, std.fmt.allocPrint(a, "{s} not recorded: {s}; no EESSI change under them is seen until watch --adopt records them", .{ what, f.msg }) catch f.msg);
+                return;
+            },
+        }
+        names = bb.refreshed;
+    }
     eb.removeTree(a, work);
 
     var joined: std.ArrayList(u8) = .empty;
@@ -1509,7 +1725,8 @@ pub fn recordRun(
         joined.appendSlice(a, n) catch {};
     }
     const rev_s = if (rev) |r| std.fmt.allocPrint(a, " at revision {d}", .{r}) catch "" else "";
-    run_mod.logPhase("INFO", "watch", target, std.fmt.allocPrint(a, "recorded {d} against EESSI {s} {s}{s}: {s}", .{ names.len, pr.version, pr.software_subdir, rev_s, joined.items }) catch "recorded");
+    const ref_note = if (bb.refreshed.len > 0) std.fmt.allocPrint(a, "; refreshed {d} unchanged install(s)", .{bb.refreshed.len}) catch "" else "";
+    run_mod.logPhase("INFO", "watch", target, std.fmt.allocPrint(a, "recorded {d} against EESSI {s} {s}{s}: {s}{s}", .{ names.len, pr.version, pr.software_subdir, rev_s, joined.items, ref_note }) catch "recorded");
 }
 
 // ---------------------------------------------------------------------------
@@ -1548,13 +1765,21 @@ pub fn otherEessi(a: Allocator, state: *const State, pr: *const eessi.Probe) All
     return builtAgainstOther(a, state, pr.version, pr.software_subdir);
 }
 
+fn realpathInside(parent_in: []const u8, child_in: []const u8) bool {
+    const parent = if (parent_in.len > 1 and parent_in[parent_in.len - 1] == '/') parent_in[0 .. parent_in.len - 1] else parent_in;
+    const child = if (child_in.len > 1 and child_in[child_in.len - 1] == '/') child_in[0 .. child_in.len - 1] else child_in;
+    if (parent.len == 1 and parent[0] == '/') return child.len > 0 and child[0] == '/';
+    if (child.len < parent.len or !std.mem.startsWith(u8, child, parent)) return false;
+    return child.len == parent.len or child[parent.len] == '/';
+}
+
 pub fn unchangedAt(a: Allocator, state: *const State, pr: *const eessi.Probe, rev: ?u64) bool {
     const r = rev orelse return false;
     const repo = pr.repository orelse return false;
     const crepo = eb.realpathAlloc(a, repo) catch return false;
     for (pr.modules_dirs) |d| {
         const cd = eb.realpathAlloc(a, d) catch return false;
-        if (!std.mem.startsWith(u8, cd, crepo)) return false;
+        if (!realpathInside(crepo, cd)) return false;
     }
     var it = state.installs.iterator();
     while (it.next()) |ent| {
@@ -1603,7 +1828,6 @@ pub fn assess(
             try out.append(a, v);
             continue;
         }
-        try v.changes.appendSlice(a, inst.pending);
 
         var dkeys: std.ArrayList([]const u8) = .empty;
         var dit = inst.deps.iterator();
@@ -1611,14 +1835,6 @@ pub fn assess(
         sortStrings(dkeys.items);
 
         for (dkeys.items) |dname| {
-            var already = false;
-            for (v.changes.items) |c| {
-                if (std.mem.eql(u8, c.module, dname)) {
-                    already = true;
-                    break;
-                }
-            }
-            if (already) continue;
             const dep = inst.deps.get(dname).?;
             const found: ?eessi.Module = blk: {
                 if (cache.get(dname)) |cached| break :blk cached;
@@ -1630,12 +1846,32 @@ pub fn assess(
                 if (!std.mem.eql(u8, f.identity, dep.identity)) "changed" else continue
             else
                 "vanished";
+            var class = dep.class;
+            var edge_kind = dep.edge_kind;
+            for (inst.pending) |p| {
+                if (std.mem.eql(u8, p.module, dname) and std.mem.eql(u8, p.change, change_kind) and rank(p.class) > rank(class)) {
+                    class = p.class;
+                    edge_kind = p.edge_kind;
+                }
+            }
             try v.changes.append(a, .{
                 .module = dname,
                 .change = change_kind,
-                .class = dep.class,
-                .edge_kind = dep.edge_kind,
+                .class = class,
+                .edge_kind = edge_kind,
             });
+        }
+
+        for (inst.pending) |p| {
+            if (inst.deps.contains(p.module) and !std.mem.eql(u8, p.change, "rebuilt")) continue;
+            var seen = false;
+            for (v.changes.items) |c| {
+                if (std.mem.eql(u8, c.module, p.module) and std.mem.eql(u8, c.change, p.change)) {
+                    seen = true;
+                    break;
+                }
+            }
+            if (!seen) try v.changes.append(a, p);
         }
 
         var do_rebuild = false;
@@ -1861,6 +2097,84 @@ pub fn applyAbiChanges(
     return null;
 }
 
+fn moduleFileIn(map: *const std.StringArrayHashMapUnmanaged([]const u8), module: []const u8) ?[]const u8 {
+    var it = map.iterator();
+    while (it.next()) |ent| {
+        if (std.mem.eql(u8, ent.value_ptr.*, module)) return ent.key_ptr.*;
+    }
+    return null;
+}
+
+fn easyconfigInTree(a: Allocator, dir: []const u8, base: []const u8, depth: u8) !bool {
+    if (depth > 32) return false;
+    const names = try eb.listDirNames(a, dir);
+    for (names) |name| {
+        if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) continue;
+        const child = try std.fs.path.join(a, &.{ dir, name });
+        const st = zc.fsx.statAt(zc.fsx.cwd, child, true) catch continue;
+        if (st.isDir()) {
+            if (try easyconfigInTree(a, child, base, depth + 1)) return true;
+            continue;
+        }
+        if (std.mem.eql(u8, name, base)) return true;
+    }
+    return false;
+}
+
+fn closureNamePart(part: []const u8) bool {
+    if (part.len == 0 or part.len > 200) return false;
+    if (part[0] == '.' or part[part.len - 1] == '.') return false;
+    if (std.mem.indexOf(u8, part, "..") != null) return false;
+    for (part) |b| {
+        if (!(std.ascii.isAlphanumeric(b) or b == '_' or b == '.' or b == '+' or b == '-')) return false;
+    }
+    return true;
+}
+
+/// `Name/version` from an eb-stack closure, with no extra slash and no path
+/// characters, becomes `Name-version.eb`. Anything else is not a module id.
+fn moduleClosureEasyconfig(a: Allocator, id: []const u8) Allocator.Error!?[]const u8 {
+    if (std.mem.indexOfScalar(u8, id, 0) != null) return null;
+    const slash = std.mem.indexOfScalar(u8, id, '/') orelse return null;
+    if (std.mem.indexOfScalarPos(u8, id, slash + 1, '/') != null) return null;
+    const name = id[0..slash];
+    const ver = id[slash + 1 ..];
+    if (!closureNamePart(name) or !closureNamePart(ver)) return null;
+    if (std.mem.endsWith(u8, ver, ".eb")) return null;
+    return try std.fmt.allocPrint(a, "{s}-{s}.eb", .{ name, ver });
+}
+
+fn closureEasyconfig(
+    a: Allocator,
+    id: []const u8,
+    u: *const Universe,
+    robot: []const []const u8,
+) !union(enum) { ok: []const u8, err: Fail } {
+    if (moduleFileIn(&u.local_files, id)) |f| return .{ .ok = f };
+    if (moduleFileIn(&u.eessi_files, id)) |f| return .{ .ok = f };
+    if (u.local_files.contains(id)) return .{ .ok = id };
+    if (u.eessi_files.contains(id)) return .{ .ok = id };
+    const base = fileName(id);
+    if (std.mem.endsWith(u8, base, ".eb")) {
+        if (u.local_files.contains(base) or u.eessi_files.contains(base)) return .{ .ok = base };
+        for (robot) |dir| {
+            if (std.mem.indexOf(u8, id, "..") == null and !std.fs.path.isAbsolute(id)) {
+                const joined = try std.fs.path.join(a, &.{ dir, id });
+                if (zc.fsx.statAt(zc.fsx.cwd, joined, true) catch null) |st| {
+                    if (!st.isDir() and std.mem.endsWith(u8, fileName(joined), ".eb")) return .{ .ok = fileName(joined) };
+                }
+            }
+            const found = easyconfigInTree(a, dir, base, 0) catch |err| {
+                const detail = if (zc.sys.asError(err)) |se| try eb.formatOsError(a, se) else @errorName(err);
+                return .{ .err = Fail.failed(try std.fmt.allocPrint(a, "cannot resolve closure entry {s} under {s}: {s}", .{ id, dir, detail })) };
+            };
+            if (found) return .{ .ok = base };
+        }
+    }
+    if (try moduleClosureEasyconfig(a, id)) |name| return .{ .ok = name };
+    return .{ .err = Fail.failed(try std.fmt.allocPrint(a, "closure entry {s} does not name a known easyconfig", .{id})) };
+}
+
 pub fn order(
     a: Allocator,
     p: *const Planner,
@@ -1964,12 +2278,13 @@ pub fn order(
             if (closure_of.get(file)) |cl| {
                 for (cl) |m| {
                     if (!listed.contains(m) and !added.contains(m)) {
+                        const resolved = switch (try closureEasyconfig(a, m, u, robot)) {
+                            .ok => |name| name,
+                            .err => |f| return .{ .err = f },
+                        };
+                        if (!added.contains(resolved)) try ordered.append(a, resolved);
                         try added.put(a, m, {});
-                        if (std.mem.indexOfScalar(u8, m, '/')) |sl| {
-                            try ordered.append(a, try std.fmt.allocPrint(a, "{s}-{s}.eb", .{ m[0..sl], m[sl + 1 ..] }));
-                        } else {
-                            try ordered.append(a, try std.fmt.allocPrint(a, "{s}.eb", .{m}));
-                        }
+                        try added.put(a, resolved, {});
                     }
                 }
             }
@@ -1995,36 +2310,53 @@ pub fn settle(
     abi: ?*const AbiBaseline,
     env_map: zc.env.Env,
 ) !union(enum) { ok: [][]const u8, err: Fail } {
-    const rebuilt: []const ToRecord = if (rebuild_ref) |rb|
-        switch (try builtBy(a, p, rb.lines, rb.res, rb.before)) {
-            .ok => |v| v.built,
+    var rebuilt: []const ToRecord = &.{};
+    var refreshed: []const []const u8 = &.{};
+    if (rebuild_ref) |rb| {
+        const bb = switch (try builtBy(a, p, rb.lines, rb.res, rb.before)) {
+            .ok => |v| v,
             .err => |f| return .{ .err = f },
-        }
-    else
-        &.{};
+        };
+        rebuilt = bb.built;
+        refreshed = bb.refreshed;
+    }
 
     const state_dir = (try p.scope.watchStateDir(a)).?;
     const target = p.scope.target.name;
-    var recorded: [][]const u8 = &.{};
+    var work_rm: ?[]const u8 = null;
+    defer if (work_rm) |w| eb.removeTree(a, w);
+    var prepared: ?PreparedInstall = null;
     if (rebuilt.len > 0) {
         const work = switch (try workDir(a, p, "record")) {
             .ok => |w| w,
             .err => |f| return .{ .err = f },
         };
-        recorded = switch (try record(a, p, work, pr, revision, rebuilt, false, env_map)) {
-            .ok => |n| n,
+        work_rm = work;
+        prepared = switch (try prepareInstallContext(a, p, work, pr, env_map)) {
+            .ok => |v| v,
             .err => |f| return .{ .err = f },
         };
-        eb.removeTree(a, work);
     }
+    const cur_inputs = switch (try computeInputs(a, p)) {
+        .ok => |v| v,
+        .err => |f| return .{ .err = f },
+    };
+
+    const fd = switch (try lockWatchState(a, state_dir, target)) {
+        .ok => |fd| fd,
+        .err => |f| return .{ .err = f },
+    };
+    defer unlockWatchState(fd);
 
     var st = switch (try load(a, state_dir, target)) {
         .ok => |v| v,
         .err => |msg| return .{ .err = Fail.failed(msg) },
     };
-    if (rebuilt.len == 0) {
-        st.inputs = switch (try computeInputs(a, p)) {
-            .ok => |v| v,
+    st.inputs = cur_inputs;
+    var recorded: [][]const u8 = &.{};
+    if (prepared) |*ctx| {
+        recorded = switch (try applyInstalls(a, p, &st, ctx, pr, revision, rebuilt, false)) {
+            .ok => |n| n,
             .err => |f| return .{ .err = f },
         };
     }
@@ -2047,6 +2379,7 @@ pub fn settle(
                 }
                 inst.revision = revision;
                 inst.modules_dirs = pr.modules_dirs;
+                inst.pending = &.{};
             }
         } else if (std.mem.eql(u8, v.action, "rebuild")) {
             var was_recorded = false;
@@ -2056,15 +2389,23 @@ pub fn settle(
                     break;
                 }
             }
-            if (!was_recorded) {
+            var was_refreshed = false;
+            for (refreshed) |r| {
+                if (std.mem.eql(u8, r, v.module)) {
+                    was_refreshed = true;
+                    break;
+                }
+            }
+            if (!was_recorded and !was_refreshed) {
                 if (st.installs.getPtr(v.module)) |inst| {
                     inst.pending = try a.dupe(Change, v.changes.items);
                 }
             }
         }
     }
+    if (refreshed.len > 0) try refreshObservedDeps(a, &st, pr.modules_dirs, refreshed);
 
-    if (try saveLocked(a, state_dir, target, &st)) |err_msg| {
+    if (try writeStateUnlocked(a, state_dir, target, &st)) |err_msg| {
         return .{ .err = Fail.failed(err_msg) };
     }
     return .{ .ok = recorded };

@@ -209,12 +209,30 @@ pub fn fromResult(a: Allocator, v: std.json.Value) !StatusResult {
 }
 
 fn appendEscapedLabel(out: *std.ArrayList(u8), a: Allocator, val: []const u8) Allocator.Error!void {
-    for (val) |c| {
-        switch (c) {
-            '\\' => try out.appendSlice(a, "\\\\"),
-            '\n' => try out.appendSlice(a, "\\n"),
-            '"' => try out.appendSlice(a, "\\\""),
-            else => try out.append(a, c),
+    var i: usize = 0;
+    while (i < val.len) {
+        const c = val[i];
+        if (c == '\\') {
+            try out.appendSlice(a, "\\\\");
+            i += 1;
+        } else if (c == '\n') {
+            try out.appendSlice(a, "\\n");
+            i += 1;
+        } else if (c == '"') {
+            try out.appendSlice(a, "\\\"");
+            i += 1;
+        } else if (c < 0x20 or c == 0x7f) {
+            try out.append(a, '_');
+            i += 1;
+        } else if (c == 0xC2 and i + 1 < val.len and val[i + 1] == 0x85) {
+            try out.append(a, '_');
+            i += 2;
+        } else if (c == 0xE2 and i + 2 < val.len and val[i + 1] == 0x80 and (val[i + 2] == 0xA8 or val[i + 2] == 0xA9)) {
+            try out.append(a, '_');
+            i += 3;
+        } else {
+            try out.append(a, c);
+            i += 1;
         }
     }
 }

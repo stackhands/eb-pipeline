@@ -1,0 +1,1 @@
+Install and package the section-1 manual page under `share/man/man1/eb-pipeline.1` (and `man/man1/eb-pipeline.1` in `eb-pipeline-cli-assets.tar.gz`) instead of directly under `man/`, so `MANPATH=<prefix>/share/man man -w eb-pipeline` resolves it directly.

@@ -6,11 +6,21 @@ const Allocator = std.mem.Allocator;
 
 const roots = [_][]const u8{ "/opt", "/srv", "/scratch" };
 const file_exts = [_][]const u8{
-    "eb", "json", "toml", "list", "lock", "sh", "log", "txt",
-    "py", "yaml", "yml",  "cfg",  "conf", "md", "gz",  "tar",
+    "eb",   "json", "toml", "list", "lock", "log", "txt",
+    "yaml", "yml",  "cfg",  "conf", "gz",   "tar",
 };
 
+fn pathComponentsOk(p: []const u8) bool {
+    if (std.mem.indexOfScalar(u8, p, 0) != null or std.mem.indexOfScalar(u8, p, '\\') != null) return false;
+    var it = std.mem.tokenizeScalar(u8, p, '/');
+    while (it.next()) |c| {
+        if (std.mem.eql(u8, c, ".") or std.mem.eql(u8, c, "..")) return false;
+    }
+    return true;
+}
+
 fn pathOk(p: []const u8) bool {
+    if (!pathComponentsOk(p) or p.len == 0 or p[0] != '/') return false;
     for (roots) |r| {
         if (std.mem.eql(u8, p, r)) return true;
         if (p.len > r.len and std.mem.startsWith(u8, p, r) and p[r.len] == '/') return true;
@@ -26,24 +36,47 @@ fn hostOk(h: []const u8) bool {
 }
 
 fn looksLikeHost(t: []const u8) bool {
-    if (std.mem.indexOfScalar(u8, t, '/') != null) return false;
-    const last_dot = std.mem.lastIndexOfScalar(u8, t, '.') orelse return false;
-    for (t) |c| {
-        if (!(std.ascii.isLower(c) or std.ascii.isDigit(c) or c == '.' or c == '-')) return false;
+    if (t.len == 0 or std.mem.indexOfScalar(u8, t, '/') != null) return false;
+    var last_dot: ?usize = null;
+    for (t, 0..) |c, i| {
+        if (c >= 0x80) return false;
+        const low = std.ascii.toLower(c);
+        if (!(std.ascii.isLower(low) or std.ascii.isDigit(c) or c == '.' or c == '-')) return false;
+        if (c == '.') last_dot = i;
     }
-    const last = t[last_dot + 1 ..];
+    const dot = last_dot orelse return false;
+    if (dot == 0 or dot + 1 >= t.len) return false;
+    const last = t[dot + 1 ..];
     if (last.len < 2) return false;
-    for (last) |c| if (!std.ascii.isLower(c)) return false;
+    for (last) |c| if (!std.ascii.isAlphabetic(c)) return false;
     for (file_exts) |ext| {
-        if (std.mem.eql(u8, last, ext)) return false;
+        if (std.ascii.eqlIgnoreCase(last, ext)) return false;
     }
-    return !std.mem.startsWith(u8, t, "-") and !std.mem.startsWith(u8, t, ".");
+    return t[0] != '-' and t[0] != '.';
 }
 
 fn checkToken(gpa: Allocator, key: []const u8, raw: []const u8, out: *std.ArrayList([]u8)) Allocator.Error!void {
     const trimmed = std.mem.trim(u8, raw, "'\"()[]");
-    if (trimmed.len == 0 or (trimmed[0] == '<' and trimmed[trimmed.len - 1] == '>')) return;
-    const t = if (std.mem.lastIndexOfScalar(u8, trimmed, '@')) |at| trimmed[at + 1 ..] else trimmed;
+    if (trimmed.len == 0) return;
+    var token = trimmed;
+    if (trimmed.len >= 2 and trimmed[0] == '<' and trimmed[trimmed.len - 1] == '>') {
+        const inner = trimmed[1 .. trimmed.len - 1];
+        var placeholder = inner.len > 0;
+        for (inner) |c| {
+            if (!(std.ascii.isUpper(c) or std.ascii.isDigit(c) or c == '_')) placeholder = false;
+        }
+        if (placeholder) return;
+        token = inner;
+    }
+    const t = if (std.mem.lastIndexOfScalar(u8, token, '@')) |at| token[at + 1 ..] else token;
+    if (!pathComponentsOk(t) and std.mem.indexOf(u8, t, "..") != null) {
+        try out.append(gpa, try std.fmt.allocPrint(
+            gpa,
+            "{s}: path `{s}` is not under /opt, /srv or /scratch and not a placeholder",
+            .{ key, t },
+        ));
+        return;
+    }
     if (std.mem.startsWith(u8, t, "/")) {
         if (!pathOk(t)) {
             try out.append(gpa, try std.fmt.allocPrint(

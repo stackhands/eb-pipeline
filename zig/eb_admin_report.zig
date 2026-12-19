@@ -96,8 +96,21 @@ pub fn main(init: std.process.Init.Minimal) u8 {
 }
 
 fn failMsg(msg: []const u8) u8 {
-    eb.logPrint("eb-admin-report: {s}", .{msg});
+    var buf: [1024]u8 = undefined;
+    const n = @min(msg.len, buf.len);
+    for (msg[0..n], 0..) |c, i| buf[i] = if (c < 0x20 or c == 0x7f) ' ' else c;
+    eb.logPrint("eb-admin-report: {s}", .{buf[0..n]});
     return eb.usage_exit;
+}
+
+fn writePlain(w: *std.Io.Writer, s: []const u8, table: bool) std.Io.Writer.Error!void {
+    for (s) |c| {
+        if (c < 0x20 or c == 0x7f or c == '`' or (table and c == '|')) {
+            try w.writeByte(' ');
+        } else {
+            try w.writeByte(c);
+        }
+    }
 }
 
 const ParseOutcome = union(enum) {
@@ -628,17 +641,26 @@ fn renderReport(
     defer gpa.free(shown_result);
 
     try w.writeAll("# eb-admin-report\n\n");
-    try w.print("- Result: `{s}`\n", .{shown_result});
-    try w.print("- Site: `{s}`\n", .{parsed.site});
-    try w.print("- Target: `{s}`\n", .{parsed.target});
-    try w.print("- Build type: `{s}`\n", .{parsed.build_type});
-    try w.print("- Run id: `{s}`\n", .{parsed.run_id});
-    try w.print("- Exit code: `{d}`\n", .{parsed.exit_code});
+    try w.writeAll("- Result: `");
+    try writePlain(w, shown_result, false);
+    try w.writeAll("`\n- Site: `");
+    try writePlain(w, parsed.site, false);
+    try w.writeAll("`\n- Target: `");
+    try writePlain(w, parsed.target, false);
+    try w.writeAll("`\n- Build type: `");
+    try writePlain(w, parsed.build_type, false);
+    try w.writeAll("`\n- Run id: `");
+    try writePlain(w, parsed.run_id, false);
+    try w.print("`\n- Exit code: `{d}`\n", .{parsed.exit_code});
     if (parsed.started_at) |started| {
-        try w.print("- Started: `{s}`\n", .{started});
+        try w.writeAll("- Started: `");
+        try writePlain(w, started, false);
+        try w.writeAll("`\n");
     }
     if (parsed.ended_at) |ended| {
-        try w.print("- Ended: `{s}`\n", .{ended});
+        try w.writeAll("- Ended: `");
+        try writePlain(w, ended, false);
+        try w.writeAll("`\n");
     }
     try w.writeByte('\n');
 
@@ -648,7 +670,9 @@ fn renderReport(
         try w.writeAll("| (none) | 0 |\n");
     } else {
         for (parsed.counts) |entry| {
-            try w.print("| {s} | {d} |\n", .{ entry.key, entry.count });
+            try w.writeAll("| ");
+            try writePlain(w, entry.key, true);
+            try w.print(" | {d} |\n", .{entry.count});
         }
     }
     try w.writeByte('\n');
@@ -668,7 +692,9 @@ fn renderReport(
     try w.print("- Systemic infrastructure failure: `{s}`\n", .{sys_label});
     switch (analysis.systemic) {
         .yes => |info| {
-            try w.print("- Infrastructure class: `{s}` on `{d}` line(s)\n", .{ info.kind, info.count });
+            try w.writeAll("- Infrastructure class: `");
+            try writePlain(w, info.kind, false);
+            try w.print("` on `{d}` line(s)\n", .{info.count});
             try w.writeAll("- Suggested action: resolve the shared infrastructure issue before producing a retry list.\n");
         },
         .unknown => {
@@ -690,7 +716,9 @@ fn renderReport(
     } else {
         try w.writeAll("| signature | lines |\n|---|---:|\n");
         for (analysis.signature_counts) |entry| {
-            try w.print("| {s} | {d} |\n", .{ entry.key, entry.count });
+            try w.writeAll("| ");
+            try writePlain(w, entry.key, true);
+            try w.print(" | {d} |\n", .{entry.count});
         }
         try w.writeByte('\n');
     }
@@ -699,7 +727,11 @@ fn renderReport(
         try w.writeAll("Classifier notes:\n");
         const shown_err_count = @min(analysis.classify_errors.len, 5);
         for (analysis.classify_errors[0..shown_err_count]) |note| {
-            try w.print("- {s}\n", .{note});
+            // The note already quotes the path in backticks. Strip controls so a
+            // path cannot break the line, and leave those backticks in place.
+            try w.writeAll("- ");
+            for (note) |c| try w.writeByte(if (c < 0x20 or c == 0x7f) ' ' else c);
+            try w.writeByte('\n');
         }
         if (analysis.classify_errors.len > 5) {
             try w.print("- and {d} more classification error(s)\n", .{analysis.classify_errors.len - 5});
@@ -716,28 +748,32 @@ fn renderReport(
     const shown_lines = @min(analysis.unfinished.len, max_lines);
     for (analysis.unfinished[0..shown_lines], 0..) |line_idx, i| {
         const line = parsed.lines[line_idx];
-        try w.print("{d}. `{s}` status=`{s}` phase=`{s}` unit=`{s}`", .{
-            i + 1,
-            line.easyconfig,
-            line.status,
-            line.phase,
-            line.unit,
-        });
+        try w.print("{d}. `", .{i + 1});
+        try writePlain(w, line.easyconfig, false);
+        try w.writeAll("` status=`");
+        try writePlain(w, line.status, false);
+        try w.writeAll("` phase=`");
+        try writePlain(w, line.phase, false);
+        try w.writeAll("` unit=`");
+        try writePlain(w, line.unit, false);
+        try w.writeByte('`');
         if (line.exit_code) |code| {
             try w.print(" exit=`{d}`", .{code});
         }
         try w.writeByte('\n');
         if (line.note) |note| {
-            try w.print("   - note: {s}\n", .{note});
+            try w.writeAll("   - note: `");
+            try writePlain(w, note, false);
+            try w.writeAll("`\n");
         }
         if (line.log) |log_path| {
-            try w.print("   - log: `{s}`\n", .{log_path});
+            try w.writeAll("   - log: `");
+            try writePlain(w, log_path, false);
+            try w.writeAll("`\n");
             if (try logTail(gpa, log_path, log_tail_lines)) |tail| {
                 defer gpa.free(tail);
                 try w.writeAll("   - log tail: `");
-                for (tail) |c| {
-                    try w.writeByte(if (c == '`') '\'' else c);
-                }
+                try writePlain(w, tail, false);
                 try w.writeAll("`\n");
             }
         }

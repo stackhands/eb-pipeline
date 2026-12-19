@@ -254,7 +254,7 @@ fn runTextNames(gpa: Allocator, args: *const Args) !RunResult {
     var missing: std.ArrayList([]const u8) = .empty;
 
     for (paths) |p| {
-        const stem = switch (try splitStem(gpa, p)) {
+        const stem = switch (try splitStem(gpa, p, &args.extra_toolchains)) {
             .ok => |s| s,
             .err => |e| return .{ .err = e },
         };
@@ -320,7 +320,7 @@ fn runEessiModules(gpa: Allocator, args: *const Args) !RunResult {
 
     var modules_set: std.StringHashMapUnmanaged(void) = .empty;
     for (paths, 0..) |line, idx| {
-        const stem = switch (try splitStem(gpa, line)) {
+        const stem = switch (try splitStem(gpa, line, &args.extra_toolchains)) {
             .ok => |s| s,
             .err => |e| return .{ .err = try std.fmt.allocPrint(gpa, "list line {d}: {s}", .{ idx + 1, e }) },
         };
@@ -571,7 +571,46 @@ const StemRes = union(enum) {
     err: []u8,
 };
 
-fn splitStem(gpa: Allocator, line: []const u8) Allocator.Error!StemRes {
+fn toolchainWidth(parts: []const []const u8, at: usize, name: []const u8) ?usize {
+    var rest = name;
+    var idx = at;
+    var width: usize = 0;
+    while (rest.len > 0) {
+        if (idx >= parts.len) return null;
+        const cut = std.mem.indexOfScalar(u8, rest, '-') orelse rest.len;
+        if (!std.mem.eql(u8, parts[idx], rest[0..cut])) return null;
+        idx += 1;
+        width += 1;
+        rest = if (cut == rest.len) "" else rest[cut + 1 ..];
+    }
+    return if (width == 0) null else width;
+}
+
+fn longestToolchain(parts: []const []const u8, extra: *const std.StringHashMapUnmanaged(void)) ?usize {
+    var at: usize = 1;
+    while (at < parts.len) : (at += 1) {
+        for (default_toolchains) |tc| if (toolchainWidth(parts, at, tc) != null) return at;
+        var it = extra.keyIterator();
+        while (it.next()) |k| if (toolchainWidth(parts, at, k.*) != null) return at;
+    }
+    return null;
+}
+
+fn looksLikeVersion(part: []const u8) bool {
+    if (part.len == 0) return false;
+    if (std.ascii.isDigit(part[0])) return true;
+    if ((part[0] == 'v' or part[0] == 'V') and part.len > 1 and std.ascii.isDigit(part[1])) return true;
+    return false;
+}
+
+fn appendJoined(gpa: Allocator, out: *std.ArrayList(u8), parts: []const []const u8) Allocator.Error!void {
+    for (parts, 0..) |p, i| {
+        if (i > 0) try out.append(gpa, '-');
+        try out.appendSlice(gpa, p);
+    }
+}
+
+fn splitStem(gpa: Allocator, line: []const u8, extra: *const std.StringHashMapUnmanaged(void)) Allocator.Error!StemRes {
     const trimmed = list_mod.trimUnicode(line);
     const file = rustFileName(trimmed) orelse {
         return .{ .err = try std.fmt.allocPrint(gpa, "`{s}` is not an easyconfig", .{line}) };
@@ -584,29 +623,37 @@ fn splitStem(gpa: Allocator, line: []const u8) Allocator.Error!StemRes {
         return .{ .err = try std.fmt.allocPrint(gpa, "`{s}` is not an easyconfig", .{file}) };
     }
 
-    var name: std.ArrayList(u8) = .empty;
-    var version: std.ArrayList(u8) = .empty;
-    var seen_version = false;
+    var parts: std.ArrayList([]const u8) = .empty;
+    defer parts.deinit(gpa);
     var it = std.mem.splitScalar(u8, stem, '-');
-    var i: usize = 0;
-    while (it.next()) |part| : (i += 1) {
+    while (it.next()) |part| {
         if (part.len == 0) {
             return .{ .err = try std.fmt.allocPrint(gpa, "`{s}` is not an easyconfig", .{file}) };
         }
-        if (!seen_version and std.ascii.isDigit(part[0])) {
-            if (i == 0) {
-                return .{ .err = try std.fmt.allocPrint(gpa, "`{s}` is not an easyconfig", .{file}) };
-            }
-            seen_version = true;
-        }
-        if (seen_version) {
-            if (version.items.len > 0) try version.append(gpa, '-');
-            try version.appendSlice(gpa, part);
-        } else {
-            if (i > 0) try name.append(gpa, '-');
-            try name.appendSlice(gpa, part);
-        }
+        try parts.append(gpa, part);
     }
+    if (parts.items.len == 0) {
+        return .{ .err = try std.fmt.allocPrint(gpa, "`{s}` is not an easyconfig", .{file}) };
+    }
+
+    const tc = longestToolchain(parts.items, extra);
+    const remainder_end = tc orelse parts.items.len;
+    var ver_at: usize = remainder_end;
+    if (remainder_end >= 2 and looksLikeVersion(parts.items[remainder_end - 1])) {
+        ver_at = remainder_end - 1;
+    } else if (tc != null) {
+        ver_at = remainder_end;
+    }
+    if (ver_at == 0) {
+        return .{ .err = try std.fmt.allocPrint(gpa, "`{s}` is not an easyconfig", .{file}) };
+    }
+
+    var name: std.ArrayList(u8) = .empty;
+    errdefer name.deinit(gpa);
+    var version: std.ArrayList(u8) = .empty;
+    errdefer version.deinit(gpa);
+    try appendJoined(gpa, &name, parts.items[0..ver_at]);
+    if (ver_at < parts.items.len) try appendJoined(gpa, &version, parts.items[ver_at..]);
     if (name.items.len == 0) {
         return .{ .err = try std.fmt.allocPrint(gpa, "`{s}` is not an easyconfig", .{file}) };
     }
@@ -671,19 +718,26 @@ test "splitStem and moduleCoordFromStem match easyconfig parsing rules" {
     defer arena.deinit();
     const gpa = arena.allocator();
 
-    const s1 = (try splitStem(gpa, "/lists/Python-3.11.5-GCCcore-12.3.0.eb")).ok;
+    var extra: std.StringHashMapUnmanaged(void) = .empty;
+    const s1 = (try splitStem(gpa, "/lists/Python-3.11.5-GCCcore-12.3.0.eb", &extra)).ok;
     try std.testing.expectEqualStrings("Python", s1.name);
     try std.testing.expectEqualStrings("3.11.5-GCCcore-12.3.0", s1.version);
     const c1 = (try moduleCoordFromStem(gpa, &s1)).ok;
     try std.testing.expectEqualStrings("Python/3.11.5-GCCcore-12.3.0", c1);
 
-    const s2 = (try splitStem(gpa, "Foo-bar.eb")).ok;
+    const s2 = (try splitStem(gpa, "Foo-bar.eb", &extra)).ok;
     switch (try moduleCoordFromStem(gpa, &s2)) {
         .ok => return error.TestUnexpectedResult,
         .err => |e| try std.testing.expect(std.mem.indexOf(u8, e, "no version") != null),
     }
 
-    const s3 = (try splitStem(gpa, "Foo-1,2.eb")).ok;
+    const s3 = (try splitStem(gpa, "Foo-1,2.eb", &extra)).ok;
+    const foam = (try splitStem(gpa, "OpenFOAM-" ++ "v2312-foss-2023a.eb", &extra)).ok;
+    try std.testing.expectEqualStrings("OpenFOAM", foam.name);
+    try std.testing.expectEqualStrings("v2312-foss-2023a", foam.version);
+    const ti = (try splitStem(gpa, "4ti2-1.6.10-foss-2023a.eb", &extra)).ok;
+    try std.testing.expectEqualStrings("4ti2", ti.name);
+    try std.testing.expectEqualStrings("1.6.10-foss-2023a", ti.version);
     switch (try moduleCoordFromStem(gpa, &s3)) {
         .ok => return error.TestUnexpectedResult,
         .err => |e| try std.testing.expect(std.mem.indexOf(u8, e, "comma or a space") != null),

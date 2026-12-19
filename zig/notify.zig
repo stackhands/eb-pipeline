@@ -19,8 +19,8 @@ pub fn checkUrl(url: []const u8) ?[]const u8 {
         return "must start with http:// or https://";
 
     for (url) |c| {
-        if (std.ascii.isWhitespace(c) or c < 0x20 or c == 0x7f or c == '"' or c == '\\') {
-            return "must not hold a space, a quote, a backslash or a control character";
+        if (std.ascii.isWhitespace(c) or c < 0x20 or c == 0x7f or c == '"' or c == '\\' or c == '{' or c == '}') {
+            return "must not hold a space, a quote, a backslash, a brace or a control character";
         }
     }
 
@@ -145,6 +145,12 @@ fn post(
     for (wrapper) |w| try argv.append(a, w);
     try argv.append(a, n.curl);
     try argv.appendSlice(a, &.{
+        "-q",
+        "--globoff",
+        "--proto",
+        "=http,https",
+        "--proto-redir",
+        "=http,https",
         "--silent",
         "--show-error",
         "--fail",
@@ -169,8 +175,20 @@ fn post(
         return try std.fmt.allocPrint(a, "cannot start {s}: No such file or directory (os error 2)", .{program});
     };
 
+    var env_b = try zc.env.Builder.fromEnv(a, zc.env.Env.fromEnvp(envp));
+    defer env_b.deinit();
+    const drop = [_][]const u8{
+        "CURL_HOME", "http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY",
+        "all_proxy", "ALL_PROXY",  "no_proxy",    "NO_PROXY",
+    };
+    for (drop) |name| env_b.unset(name);
+    const child_env = env_b.envp() catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return try std.fmt.allocPrint(a, "cannot start {s}: {s}", .{ program, @errorName(e) }),
+    };
+
     const stdin_cfg = try std.fmt.allocPrint(a, "url = \"{s}\"\n", .{url});
-    const out = zc.proc.run(a, resolved, argv.items, envp, .{
+    const out = zc.proc.run(a, resolved, argv.items, child_env, .{
         .stdin = stdin_cfg,
         .stdout_limit = 64 * 1024,
         .stderr_limit = 256 * 1024,

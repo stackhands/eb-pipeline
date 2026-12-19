@@ -5933,7 +5933,7 @@ def test_bundle_indexes_prefetched_and_runtime_assets_and_isolates_later_command
 
     wrapped = f.calls("wrapper.calls")
     assert "eb Foo-1.0.eb" in wrapped, wrapped
-    assert "curl --silent" in wrapped, wrapped
+    assert any("curl " in line and "--silent" in line for line in wrapped.splitlines()), wrapped
     assert "Foo-1.0.eb" in f.calls("eb.build.calls")
 
     again = f.run(["--offline-bundle", str(f.bundle), "--require-offline"])

@@ -114,7 +114,7 @@ eb-pipeline --version
 
 That install puts seven static musl executables in `~/.local/bin`, along with
 shell completions in `~/.local/share/completions` and the man page in
-`~/.local/share/man`:
+`~/.local/share/man/man1`:
 
 ```bash
 for cmd in eb-pipeline eb-retry-list eb-shard-weights eb-test-map eb-junit eb-cvmfs eb-admin-report; do
