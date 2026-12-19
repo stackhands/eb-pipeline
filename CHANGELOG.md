@@ -4,6 +4,14 @@ All notable changes to this project are documented here.
 
 <!-- towncrier release notes start -->
 
+## 0.12.2 (2026-12-19)
+
+### Fixes
+
+- Harden `eb-pipeline` execution, webhook, watch, audit, attestation, and CVMFS archive boundaries: pin `zig-common` to `v0.22.3`, enforce `-q --globoff --proto =http,https --proto-redir =http,https` and proxy-env stripping on `curl` notifications, keep `watch` pending rebuild state fail-closed without dropping failed local cascade rebuilds, and harden file-descriptor and path-confinement checks across `zig/*.zig`.
+- Install and package the section-1 manual page under `share/man/man1/eb-pipeline.1` (and `man/man1/eb-pipeline.1` in `eb-pipeline-cli-assets.tar.gz`) instead of directly under `man/`, so `MANPATH=<prefix>/share/man man -w eb-pipeline` resolves it directly.
+
+
 ## 0.12.1 (2026-12-18)
 
 ### Fixes
