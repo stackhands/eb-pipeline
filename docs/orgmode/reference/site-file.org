@@ -388,6 +388,27 @@ A unit's footprint is the =inode_footprint= of the shard plan, else =default_foo
 When an admitted unit's builds end, or the run ends first, =run= removes =RESERVATIONS/JOB.json= while it holds =lock=, taken as =lock_kind=.
 A record that another writer has replaced since, such as a =forecast= or =waiting= one, stays, with a =WARN= line.
 
+*** Is Slurm waiting, or is the build just quiet?
+
+The admission anchor holds the run's inode reservations. It does not build
+anything or report build progress. Leave it alone while the run is active.
+For a live Slurm run, the console reports phase launches and their combined
+stdout/stderr log paths. When the launcher reports a pending allocation, or
+the worker starts and reports its allocation and step ID, the console
+prints those events separately from the anchor. Grouped builds also show
+the directory of their per-build logs.
+
+- A queued allocation: inspect its reason with =squeue --jobs=<job-id>=
+  or =scontrol show job <job-id>=. Query the account and Slurm cluster
+  that Jenkins uses.
+- A started worker: follow its reported log with =tail -F=. For a step
+  in an existing allocation, use =squeue --steps --jobs=<job-id>=;
+  ordinary =squeue= does not list each step as a separate job.
+- No worker reported: check the last phase and any admission retry before
+  concluding that Slurm is out of nodes. A later command may not have
+  been submitted, and some launchers emit no queue message. Use =sacct=
+  for recently completed workers. A quiet log alone is not a stall.
+
 ** =[shards]=
 
 =eb-stack stack shard= splits the list into units that build one after the other: the CPU-only prerequisites, the prelude, which holds what two or more shards need, then each shard.
