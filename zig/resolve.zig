@@ -158,6 +158,8 @@ pub const Scope = struct {
     /// Defaults to `"eb-pipeline"` for deterministic plan output; `run` can
     /// pass the resolved `/proc/self/exe` path.
     self_bin: []const u8 = "eb-pipeline",
+    /// Only the live runner adds an in-allocation status handshake.
+    report_worker: bool = false,
 
     pub fn buildName(self: *const Scope) []const u8 {
         return self.build_type orelse "default";
@@ -368,6 +370,9 @@ pub const Scope = struct {
                     .err => |m| return .{ .err = m },
                     .ok => |parts| for (parts) |p| try out.append(arena, p),
                 }
+            }
+            if (self.report_worker) {
+                try out.appendSlice(arena, &.{ self.self_bin, "__worker-status", "--" });
             }
             const jw = try self.jobWrap(arena);
             try out.appendSlice(arena, jw);

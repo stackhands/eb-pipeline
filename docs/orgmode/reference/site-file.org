@@ -388,6 +388,32 @@ A unit's footprint is the =inode_footprint= of the shard plan, else =default_foo
 When an admitted unit's builds end, or the run ends first, =run= removes =RESERVATIONS/JOB.json= while it holds =lock=, taken as =lock_kind=.
 A record that another writer has replaced since, such as a =forecast= or =waiting= one, stays, with a =WARN= line.
 
+*** Is Slurm waiting, or is the build just quiet?
+
+The admission anchor holds the run's inode reservations.
+It is a reservation holder and not a build worker.
+Leave it alone while the run is active.
+A live Slurm run prints each phase launch.
+That line names the path of the combined stdout and stderr log.
+A queued allocation is printed when the launcher reports it.
+The console repeats that job every 15 minutes with the minutes it has waited.
+The repeat stops when a worker starts inside the first 64 KiB of the log.
+A worker that starts prints its job id and its step id.
+Those lines are separate from the anchor.
+A grouped build also prints the directory of its per-build logs.
+A local run prints none of these lines.
+
+- =squeue --jobs=<job-id> --format=%r= shows why a job is queued.
+  =scontrol show job <job-id>= shows the same job.
+- Follow a started worker with =tail -F= on the log named in the line.
+  A step is listed by =squeue --steps --jobs=<job-id>=.
+  Ordinary =squeue= lists the job.
+- When no worker line appears, check the last phase and any admission retry.
+  A later command may still be unsubmitted.
+  Some launchers emit no queue message.
+  =sacct= shows a worker that has already finished.
+  A quiet log alone does not show that Slurm is out of nodes.
+
 ** =[shards]=
 
 =eb-stack stack shard= splits the list into units that build one after the other: the CPU-only prerequisites, the prelude, which holds what two or more shards need, then each shard.

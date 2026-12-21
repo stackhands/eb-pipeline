@@ -82,6 +82,7 @@ fn scaledParallel(a: Allocator, concurrency: usize, env_map: zc.env.Env) Allocat
 fn isInternalHelper(sub: []const u8) bool {
     return std.mem.eql(u8, sub, "__job-dir") or
         std.mem.eql(u8, sub, "__module-exec") or
+        std.mem.eql(u8, sub, "__worker-status") or
         std.mem.eql(u8, sub, "__rebuild-dispatch") or
         std.mem.eql(u8, sub, "__env0") or
         std.mem.eql(u8, sub, "__inventory-emit") or

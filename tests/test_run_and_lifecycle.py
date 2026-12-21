@@ -24,6 +24,7 @@ import json
 import math
 import os
 import re
+import select
 import shutil
 import signal
 import stat
@@ -6798,3 +6799,84 @@ def test_an_exclusive_lock_keeps_a_shared_one_out_until_it_is_dropped(
     with LockHolder(path, shared=False):
         assert not _try_lock_shared(path)
     assert _try_lock_shared(path)
+
+
+def test_slurm_launch_reports_worker_separately_from_anchor(tmp_path: Path) -> None:
+    env = RunEnv.create(tmp_path, RUN_ADMISSION + 'anchor = ["-p", "short"]\n')
+    _anchor_stubs(env, "RUNNING")
+    launcher = write_exec(
+        env.stubs / "srun",
+        r"""#!/bin/sh
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --*=*) shift ;;
+    -*) shift; [ $# -gt 0 ] && shift ;;
+    *) break ;;
+  esac
+done
+echo "srun: job 104 queued and waiting for resources" >&2
+echo "private launcher diagnostic, only in phase log" >&2
+export SLURM_JOB_ID=104 SLURM_STEP_ID=0 SLURM_PROCID=0
+exec "$@"
+""",
+    )
+    env.site.write_text(
+        env.site.read_text(encoding="utf-8").replace(
+            'kind = "local"', f'kind = "slurm"\nlaunch = "{launcher}"'
+        ),
+        encoding="utf-8",
+    )
+    dry = env.go(RUN_LIST, extra=["--dry-run"])
+    assert dry.code == 0, dry.stderr
+    assert "__worker-status" not in dry.stdout.decode()
+    eb = env.stubs / "eb"
+    body = eb.read_text(encoding="utf-8")
+    write_exec(
+        eb,
+        body.replace(
+            "\n",
+            '\ncase "$1" in Foo-*) while [ ! -f "$STUB_DIR/release" ]; do sleep 0.05; done ;; esac\n',
+            1,
+        ),
+    )
+    proc = env.driver(RUN_LIST)
+    assert proc.stderr is not None
+    early = b""
+    try:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if select.select([proc.stderr], [], [], 0.1)[0]:
+                buf = os.read(proc.stderr.fileno(), 4096)
+                if not buf:
+                    break
+                early += buf
+            if b"build:Foo-1.0-foss-2025a: started in Slurm job 104, step 0" in early:
+                break
+        assert b"build:Foo-1.0-foss-2025a: started in Slurm job 104, step 0" in early, early
+        assert proc.poll() is None, early
+    finally:
+        (env.root / "release").touch()
+        out = env.finish(proc)
+    assert out.code == 0, out.stderr
+    console = early.decode("utf-8", errors="replace") + out.stderr
+    assert "anchor job 77 holds" in console
+    assert "reservation holder, not a build worker" in console
+    assert "launching; combined stdout/stderr:" in console
+    assert "Slurm job 104 queued for resources" in console
+    assert "started in Slurm job 104, step 0" in console
+    assert "started in Slurm job 77" not in console
+    assert "private launcher diagnostic" not in console
+    assert out.result is not None
+    for line in out.result["lines"]:
+        log = Path(line["log"])
+        assert f"launching; combined stdout/stderr: {log}" in console
+        assert "private launcher diagnostic" in log.read_text(encoding="utf-8")
+
+
+def test_local_run_prints_no_slurm_worker_status(tmp_path: Path) -> None:
+    env = RunEnv.create(tmp_path)
+    out = env.go(RUN_LIST)
+    assert out.code == 0, out.stderr
+    assert "launching; combined stdout/stderr" not in out.stderr
+    assert "[worker]" not in out.stderr
+    assert "not a build worker" not in out.stderr
