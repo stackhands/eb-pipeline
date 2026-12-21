@@ -9,6 +9,9 @@ const eb = @import("eb_common");
 const marker = "eb-pipeline: worker started job=";
 const waiting = "srun: job ";
 const reason = " queued and waiting for resources";
+/// A queued allocation is repeated on the console at this interval, from the
+/// monotonic clock alone: the controller is never asked.
+const remind_every: u128 = 15 * std.time.ns_per_min;
 
 fn jobId(s: []const u8) bool {
     if (s.len == 0 or s.len > 20 or s[0] == '0') return false;
@@ -62,12 +65,29 @@ pub const Watch = struct {
     bytes_seen: usize = 0,
     queued_seen: bool = false,
     started_seen: bool = false,
+    queued_job: [20]u8 = undefined,
+    queued_len: usize = 0,
+    queued_at: u128 = 0,
+    next_reminder: u128 = 0,
+
+    /// Whole minutes queued when a reminder falls due at `now`, else null.
+    fn reminderDue(self: *Watch, now: u128) ?u64 {
+        if (!self.queued_seen or self.started_seen or now < self.next_reminder) return null;
+        self.next_reminder = now +| remind_every;
+        return @intCast((now -| self.queued_at) / std.time.ns_per_min);
+    }
 
     pub fn poll(self: *Watch, force: bool) void {
         if (self.started_seen) return;
         const now = eb.monoNanos();
         if (!force and now < self.next_check) return;
         self.next_check = now +| std.time.ns_per_s;
+        if (self.reminderDue(now)) |minutes| {
+            const job = self.queued_job[0..self.queued_len];
+            eb.logPrint("INFO [worker] {s}: Slurm job {s} still queued after {d} min, no worker started; reason: squeue --jobs={s} --format=%r; log: {s}", .{
+                self.command, job, minutes, job, self.path,
+            });
+        }
         // Landmarks occur before worker output. Bound the read; never copy
         // general build output (which may contain credentials) to Jenkins.
         var buf: [64 * 1024]u8 = undefined;
@@ -81,6 +101,10 @@ pub const Watch = struct {
             if (parse(line)) |event| switch (event) {
                 .queued => |job| if (!self.queued_seen) {
                     self.queued_seen = true;
+                    @memcpy(self.queued_job[0..job.len], job);
+                    self.queued_len = job.len;
+                    self.queued_at = now;
+                    self.next_reminder = now +| remind_every;
                     eb.logPrint("INFO [worker] {s}: Slurm job {s} queued for resources; log: {s}", .{ self.command, job, self.path });
                 },
                 .started => |worker| {
@@ -105,4 +129,19 @@ test "recognize only explicit scheduler and validated worker identities" {
     try t.expect(parse(marker ++ "104 step=0 extra") == null);
     try t.expect(parse("srun: job 0104 queued and waiting for resources") == null);
     try t.expect(parse("anchor job 104 holds the inode reservations of this run") == null);
+}
+
+test "a queued allocation is repeated at the interval until a worker starts" {
+    const t = std.testing;
+    var w = Watch{ .fd = -1, .command = "build:x", .path = "x.log" };
+    try t.expect(w.reminderDue(remind_every * 4) == null);
+    w.queued_seen = true;
+    w.queued_at = 1;
+    w.next_reminder = 1 + remind_every;
+    try t.expect(w.reminderDue(remind_every) == null);
+    try t.expectEqual(@as(?u64, 15), w.reminderDue(1 + remind_every));
+    try t.expect(w.reminderDue(2 + remind_every) == null);
+    try t.expectEqual(@as(?u64, 30), w.reminderDue(1 + 2 * remind_every));
+    w.started_seen = true;
+    try t.expect(w.reminderDue(1 + 9 * remind_every) == null);
 }
