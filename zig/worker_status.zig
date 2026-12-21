@@ -24,6 +24,16 @@ fn stepId(s: []const u8) bool {
         std.mem.eql(u8, s, "extern") or std.mem.eql(u8, s, "interactive") or std.mem.eql(u8, s, "-");
 }
 
+/// True when `argv` is a command the live runner wrapped in the in-allocation
+/// status handshake, which it does only for a Slurm launch.
+pub fn wraps(argv: []const []const u8) bool {
+    if (argv.len < 2) return false;
+    for (argv[0 .. argv.len - 1], argv[1..]) |sub, delimiter| {
+        if (std.mem.eql(u8, sub, "__worker-status") and std.mem.eql(u8, delimiter, "--")) return true;
+    }
+    return false;
+}
+
 pub fn announce(a: std.mem.Allocator, env: zc.env.Env) void {
     if (env.get("SLURM_PROCID")) |rank| if (!std.mem.eql(u8, rank, "0")) return;
     const job = env.get("SLURM_JOB_ID") orelse return;
@@ -144,4 +154,12 @@ test "a queued allocation is repeated at the interval until a worker starts" {
     try t.expectEqual(@as(?u64, 30), w.reminderDue(1 + 2 * remind_every));
     w.started_seen = true;
     try t.expect(w.reminderDue(1 + 9 * remind_every) == null);
+}
+
+test "only a command carrying the handshake counts as a Slurm worker launch" {
+    const t = std.testing;
+    try t.expect(wraps(&.{ "srun", "eb-pipeline", "__worker-status", "--", "eb" }));
+    try t.expect(!wraps(&.{ "eb", "Foo-1.0.eb" }));
+    try t.expect(!wraps(&.{ "eb", "__worker-status" }));
+    try t.expect(!wraps(&.{}));
 }
