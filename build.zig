@@ -46,6 +46,16 @@ fn addListingLean(b: *std.Build, step: *std.Build.Step, install: *std.Build.Step
     step.dependOn(&run.step);
 }
 
+fn addDecideLean(b: *std.Build, step: *std.Build.Step, install: *std.Build.Step, file: []const u8) void {
+    const run = b.addSystemCommand(&.{ "lean", file });
+    run.setCwd(b.path("formal"));
+    run.has_side_effects = true;
+    run.step.dependOn(install);
+    run.expectExitCode(1);
+    run.expectStdOutMatch("Tactic `decide` proved");
+    step.dependOn(&run.step);
+}
+
 /// Build the seven executables of `eb-pipeline` on top of `zig-common`
 /// (static musl by default, or dynamic glibc when targeting `*-gnu*` for
 /// NSS user/group lookup), install shell completions and the section 1 man
@@ -354,6 +364,7 @@ pub fn build(b: *std.Build) void {
         lean_pull.expectStdOutMatch("Tactic `decide` proved");
         formal.dependOn(&lean_pull.step);
     }
+    addListingLean(b, formal, &lean_install.step, "ResumePreview.lean", false);
     const lean_order_signal = b.addSystemCommand(&.{ "lean", "CheckOrder-broken-signal.lean" });
     lean_order_signal.setCwd(b.path("formal"));
     lean_order_signal.has_side_effects = true;
@@ -515,7 +526,41 @@ pub fn build(b: *std.Build) void {
         "broken/LeanInstallRunning.lean",
         "broken/LeanInstallFailed.lean",
         "broken/LeanInstallOk.lean",
+        "ResumePreview-broken-mode.lean",
+        "ResumePreview-broken-fresh.lean",
+        "ResumePreview-broken-prior.lean",
+        "ResumePreview-broken-build.lean",
+        "ResumePreview-broken-skip.lean",
+        "ResumePreview-broken-rebuild.lean",
+        "ResumePreview-broken-stamp.lean",
+        "ResumePreview-broken-live-stamp.lean",
+        "ResumePreview-broken-scope-preview.lean",
+        "ResumePreview-broken-scope-live.lean",
+        "ResumePreview-broken-shard-preview.lean",
+        "ResumePreview-broken-shard-live.lean",
+        "ResumePreview-broken-oom.lean",
+        "ResumePreview-broken-job.lean",
     }) |file| addListingLean(b, formal, &lean_install.step, file, true);
+    for ([_][]const u8{
+        "ResumePreview-broken-exit-codes.lean",
+        "ResumePreview-broken-no-fetch.lean",
+        "ResumePreview-broken-no-build.lean",
+        "ResumePreview-broken-no-write.lean",
+        "ResumePreview-broken-enabled.lean",
+        "ResumePreview-broken-digest.lean",
+        "ResumePreview-broken-word-skip.lean",
+        "ResumePreview-broken-word-rebuild.lean",
+        "ResumePreview-broken-versions.lean",
+        "ResumePreview-broken-attest.lean",
+        "ResumePreview-broken-fresh-run.lean",
+        "ResumePreview-broken-live-digest.lean",
+        "ResumePreview-broken-live-build.lean",
+        "ResumePreview-broken-run-summary.lean",
+        "ResumePreview-broken-live-summary.lean",
+        "ResumePreview-broken-plain-summary.lean",
+        "ResumePreview-broken-suffixed-run.lean",
+        "ResumePreview-broken-count.lean",
+    }) |file| addDecideLean(b, formal, &lean_install.step, file);
     const tla_jar = b.option([]const u8, "tla2tools", "Path to tla2tools.jar") orelse "tla2tools.jar";
     const tla_run = b.addSystemCommand(&.{
         "java",                   "-cp",     tla_jar,                  "tlc2.TLC",
@@ -582,6 +627,27 @@ pub fn build(b: *std.Build) void {
     addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-broken-path.cfg", ".zig-cache/tlc-lock-open-path-taken", 12, "Invariant PathOpenIsNotALock is violated");
     addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-broken-nocreat.cfg", ".zig-cache/tlc-lock-open-nocreat-taken", 12, "Invariant AbsentWithoutCreate is violated");
     addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-broken-join.cfg", ".zig-cache/tlc-lock-open-join", 12, "Invariant FifoPeerStays is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreview.tla", "formal/ResumePreview.cfg", ".zig-cache/tlc-resume-preview", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreview.tla", "formal/ResumePreview-broken-build.cfg", ".zig-cache/tlc-resume-preview-build", 12, "Invariant PreviewStartsNoBuild is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreview.tla", "formal/ResumePreview-broken-identity.cfg", ".zig-cache/tlc-resume-preview-identity", 12, "Invariant PreviewRunsIdentity is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreview.tla", "formal/ResumePreview-broken-log.cfg", ".zig-cache/tlc-resume-preview-log", 12, "Invariant PreviewLogIsSeparate is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreview.tla", "formal/ResumePreview-broken-live-log.cfg", ".zig-cache/tlc-resume-preview-live-log", 12, "Invariant LiveLogStays is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreview.tla", "formal/ResumePreview-broken-fresh.cfg", ".zig-cache/tlc-resume-preview-fresh", 12, "Invariant FreshDryStartsNothing is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreview.tla", "formal/ResumePreview-broken-fetch.cfg", ".zig-cache/tlc-resume-preview-fetch", 12, "Invariant PreviewStartsNoFetch is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreview.tla", "formal/ResumePreview-broken-write.cfg", ".zig-cache/tlc-resume-preview-write", 12, "Invariant PreviewWritesNothing is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreview.tla", "formal/ResumePreview-broken-shard.cfg", ".zig-cache/tlc-resume-preview-shard", 12, "Invariant PreviewShardIsSeparate is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreview.tla", "formal/ResumePreview-broken-live-shard.cfg", ".zig-cache/tlc-resume-preview-live-shard", 12, "Invariant LiveShardStays is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreview.tla", "formal/ResumePreview-broken-mismatch.cfg", ".zig-cache/tlc-resume-preview-mismatch", 12, "Invariant MismatchStops is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreview.tla", "formal/ResumePreview-broken-words.cfg", ".zig-cache/tlc-resume-preview-words", 12, "Invariant PreviewMatchPrints is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreview.tla", "formal/ResumePreview-broken-planner.cfg", ".zig-cache/tlc-resume-preview-planner", 12, "Invariant PreviewMatchRunsPlanner is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreview.tla", "formal/ResumePreview-broken-blocked.cfg", ".zig-cache/tlc-resume-preview-blocked", 12, "Invariant ResumeDisabledStops is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreview.tla", "formal/ResumePreview-broken-prior.cfg", ".zig-cache/tlc-resume-preview-prior", 12, "Invariant ResumeReadsPrior is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreview.tla", "formal/ResumePreview-broken-oom.cfg", ".zig-cache/tlc-resume-preview-oom", 12, "Invariant PreviewStartsNoOom is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreview.tla", "formal/ResumePreview-broken-job.cfg", ".zig-cache/tlc-resume-preview-job", 12, "Invariant PreviewSkipsJobGate is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreview.tla", "formal/ResumePreview-broken-collide.cfg", ".zig-cache/tlc-resume-preview-collide", 12, "Invariant PreviewShardAvoidsSuffixedRun is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreviewCount.tla", "formal/ResumePreviewCount.cfg", ".zig-cache/tlc-resume-preview-count", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreviewCount.tla", "formal/ResumePreviewCount-broken-sum.cfg", ".zig-cache/tlc-resume-preview-count-sum", 12, "Invariant LinesMatchUnits is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreviewCount.tla", "formal/ResumePreviewCount-broken-agree.cfg", ".zig-cache/tlc-resume-preview-count-agree", 12, "Invariant FinishedAgrees is violated");
 
     const test_step = b.step("test", "Run Zig unit tests for eb-pipeline modules");
     for ([_]*std.Build.Module{

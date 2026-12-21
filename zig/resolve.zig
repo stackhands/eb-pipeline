@@ -153,6 +153,7 @@ pub const Scope = struct {
     build_type: ?[]const u8 = null,
     run_id: []const u8,
     log_stamp: []const u8,
+    resume_preview: bool = false,
     /// Executable name/path used for `eb-pipeline exec ...` wrappers.
     /// Defaults to `"eb-pipeline"` for deterministic plan output; `run` can
     /// pass the resolved `/proc/self/exe` path.
@@ -164,6 +165,9 @@ pub const Scope = struct {
 
     pub fn logDir(self: *const Scope, arena: Allocator) Allocator.Error![]u8 {
         const root = std.mem.trimEnd(u8, self.site.filesystems.log_root, "/");
+        if (self.resume_preview) {
+            return std.fmt.allocPrint(arena, "{s}/{s}-resume-preview/{s}", .{ root, self.log_stamp, self.target.name });
+        }
         return std.fmt.allocPrint(arena, "{s}/{s}/{s}", .{ root, self.log_stamp, self.target.name });
     }
 
@@ -879,6 +883,38 @@ pub fn explainToml(
     var out: std.ArrayList(u8) = .empty;
     try writeTomlTable(&out, arena, &.{}, parsed.object);
     return .{ .ok = try out.toOwnedSlice(arena) };
+}
+
+test "Scope.logDir keeps a resume preview beside the run log directory" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const target = schema.Target{ .name = "cpu" };
+    const targets = [_]schema.Target{target};
+    const s = schema.Site{
+        .schema_version = 1,
+        .kind = "site",
+        .site = .{ .name = "t" },
+        .scheduler = .{ .kind = "local" },
+        .targets = &targets,
+        .filesystems = .{
+            .scratch = "/scratch",
+            .tmp = "/tmp",
+            .build_path = "/build",
+            .install_root = "/opt/sw",
+            .log_root = "/opt/logs/",
+        },
+        .modules = .{ .init = &.{} },
+    };
+    var scope = Scope{
+        .site = &s,
+        .target = &s.targets[0],
+        .run_id = "r1",
+        .log_stamp = "20260101_000000",
+    };
+    try std.testing.expectEqualStrings("/opt/logs/20260101_000000/cpu", try scope.logDir(arena));
+    scope.resume_preview = true;
+    try std.testing.expectEqualStrings("/opt/logs/20260101_000000-resume-preview/cpu", try scope.logDir(arena));
 }
 
 test "Scope.moduleWrap and jobWrap emit native Zig subcommands with zero bash -c" {

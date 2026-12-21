@@ -8,7 +8,9 @@ page=$(dirname -- "$0")/../orgmode/howto/resume-a-run.org
 for line in \
     '[shard] $WORK/bin/eb-stack stack order --out $WORK/logs/20261117_090000/cpu/input-order.txt --hashes-out $WORK/logs/20261117_090000/cpu/input-hashes.txt --easyconfigs $WORK/easyconfigs --root Foo==1.0' \
     'INFO [build] cpu: Foo-1.0-foss-2025a: resumed; outputs still present' \
-    'exit 78'
+    'exit 78' \
+    '[resume] all: skip' \
+    'INFO [run] cpu: dry run: resume preview'
 do
     grep -F -- "$line" "$page" >/dev/null || {
         echo "resume-a-run.org is missing: $line" >&2
@@ -119,3 +121,10 @@ run 'eb-pipeline run --site site.toml --list lists/build.list --target cpu --bui
 expect_status 0
 expect_line 'ERROR [shard] cpu: input digest mismatch: prior result has eb79de43485649f152122db34e595fabf467f7ad689bd8743548d71f8163f65d, this plan has 17f012a2d6778fb28a20769cb1ef8998d7341f564a5f77e4767b24e0587ca150'
 expect_line 'exit 78'
+
+unset STUB_ORDER_DIFFERENT
+run 'eb-pipeline run --site site.toml --list lists/build.list --target cpu --build-type production --run-id nightly-2 --log-stamp 20261117_100000 --dry-run --resume-result result.json'
+expect_status 0
+expect_line '[resume] all: skip'
+expect_line 'INFO [run] cpu: dry run: resume preview'
+expect_line 'INFO [shard] cpu: recorded the input identity'

@@ -1732,7 +1732,7 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
     while (i < args.len) : (i += 1) {
         const arg = args[i];
         if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
-            _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline run [OPTIONS] --site <SITE> --target <TARGET> --build-type <BUILD_TYPE>\n\nOptions:\n      --site <SITE>              Site file [env: EB_PIPELINE_SITE=]\n      --list <LIST>              Build list or easystack [env: EB_PIPELINE_LIST=]\n      --package-plan <DIR>       Package plan directory\n      --verify-package-plan      Verify package plan checksums\n      --target <TARGET>          Target name [env: EB_PIPELINE_TARGET=]\n      --build-type <BUILD_TYPE>  Build type [env: EB_PIPELINE_BUILD_TYPE=]\n      --run-id <RUN_ID>          Run identifier [env: EB_PIPELINE_RUN_ID=]\n      --log-stamp <LOG_STAMP>    Log directory stamp [env: EB_PIPELINE_LOG_STAMP=]\n      --result <FILE>            Write run result JSON to FILE\n      --plan-out <FILE>          Write plan JSON to FILE before running\n      --metrics-file <FILE>      Write Prometheus metrics textfile to FILE\n      --shard-plan <DIR>         Precomputed shard plan directory\n      --pull                     Build the --shard-plan through a node agent that pulls tasks\n      --dry-run                  Print planned commands without executing\n      --oom-preflight            Check for known OOM recipes before building\n      --node <SPEC>              Node memory spec for --oom-preflight\n      --summary <FILE>           Append one row per line of the result to FILE\n      --resume-result <FILE>     Resume from a previous run result JSON\n      --verify-install           Verify installed binaries before starting\n      --check-licences           Run check --licences before starting\n      --check-built-sources      Run check --built-sources before starting\n      --offline-bundle <DIR>     Offline bundle directory\n      --require-offline          Refuse to run without an offline bundle\n      --force <EASYCONFIG>       Add -f to lines starting with this easyconfig name\n  -h, --help                     Print help\n");
+            _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline run [OPTIONS] --site <SITE> --target <TARGET> --build-type <BUILD_TYPE>\n\nOptions:\n      --site <SITE>              Site file [env: EB_PIPELINE_SITE=]\n      --list <LIST>              Build list or easystack [env: EB_PIPELINE_LIST=]\n      --package-plan <DIR>       Package plan directory\n      --verify-package-plan      Verify package plan checksums\n      --target <TARGET>          Target name [env: EB_PIPELINE_TARGET=]\n      --build-type <BUILD_TYPE>  Build type [env: EB_PIPELINE_BUILD_TYPE=]\n      --run-id <RUN_ID>          Run identifier [env: EB_PIPELINE_RUN_ID=]\n      --log-stamp <LOG_STAMP>    Log directory stamp [env: EB_PIPELINE_LOG_STAMP=]\n      --result <FILE>            Write run result JSON to FILE\n      --plan-out <FILE>          Write plan JSON to FILE before running\n      --metrics-file <FILE>      Write Prometheus metrics textfile to FILE\n      --shard-plan <DIR>         Precomputed shard plan directory\n      --pull                     Build the --shard-plan through a node agent that pulls tasks\n      --dry-run                  Print planned commands without executing; with --resume-result, print a resume preview\n      --oom-preflight            Check for known OOM recipes before building\n      --node <SPEC>              Node memory spec for --oom-preflight\n      --summary <FILE>           Append one row per line of the result to FILE\n      --resume-result <FILE>     Resume from a previous run result JSON; with --dry-run, print a resume preview\n      --verify-install           Verify installed binaries before starting\n      --check-licences           Run check --licences before starting\n      --check-built-sources      Run check --built-sources before starting\n      --offline-bundle <DIR>     Offline bundle directory\n      --require-offline          Refuse to run without an offline bundle\n      --force <EASYCONFIG>       Add -f to lines starting with this easyconfig name\n  -h, --help                     Print help\n");
             return eb.Exit.ok;
         } else if (matchFlagName(arg, "--site")) {
             site_path = takeFlagVal(args, &i, "--site") orelse return failUsage("--site requires a value");
@@ -1790,7 +1790,6 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
         }
     }
 
-    if (dry_run and resume_result != null) return failUsage("the argument '--dry-run' cannot be used with '--resume-result <FILE>'");
     if (oom_preflight and oom_node == null) return failUsage("--oom-preflight requires --node");
     if (oom_node != null and !oom_preflight) return failUsage("--node requires --oom-preflight");
     if (summary_path != null and result_path == null) return failUsage("--summary requires --result");
@@ -2090,8 +2089,10 @@ fn cmdRunInner(
         .package_plan_input = pkg_input,
         .verify_package_plan = verify_pkg_plan,
     };
+    const resume_preview = dry_run and resume_result != null;
+    planner.scope.resume_preview = resume_preview;
 
-    if (!dry_run) {
+    if (!dry_run or resume_preview) {
         if (try tools.checkVersions(a, &s, false, env_map, envp)) |prob| {
             return failUsage(prob);
         }
@@ -2102,7 +2103,7 @@ fn cmdRunInner(
         }
     }
 
-    if (resume_result != null and !dry_run and s.resumeOn() == null) {
+    if (resume_result != null and s.resumeOn() == null) {
         return failUsage("--resume-result needs [resume] enabled = true");
     }
     if (pull and shard_plan == null) return failUsage("--pull needs --shard-plan");
@@ -2159,17 +2160,15 @@ fn cmdRunInner(
     var prior_val: ?resume_mod.Prior = null;
     var resume_refused: ?[]const u8 = null;
     if (resume_result) |rp| {
-        if (!dry_run) {
-            switch (try resume_mod.load(a, rp)) {
-                .ok => |p| prior_val = p,
-                .err => |e| {
-                    if (e.code == eb.Exit.refused) {
-                        resume_refused = e.msg;
-                    } else {
-                        return failWith(e.code, e.msg);
-                    }
-                },
-            }
+        switch (try resume_mod.load(a, rp)) {
+            .ok => |p| prior_val = p,
+            .err => |e| {
+                if (e.code == eb.Exit.refused) {
+                    resume_refused = e.msg;
+                } else {
+                    return failWith(e.code, e.msg);
+                }
+            },
         }
     }
 

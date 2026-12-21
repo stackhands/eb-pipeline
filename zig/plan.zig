@@ -329,6 +329,9 @@ pub const Planner = struct {
             sd
         else
             try std.fmt.allocPrint(a, "{s}/shards", .{self.site().filesystems.scratch});
+        if (self.scope.resume_preview) {
+            return try std.fmt.allocPrint(a, "{s}/.resume-preview/{s}-resume-preview", .{ std.mem.trimEnd(u8, base, "/"), self.scope.run_id });
+        }
         return try std.fmt.allocPrint(a, "{s}/{s}", .{ std.mem.trimEnd(u8, base, "/"), self.scope.run_id });
     }
 
@@ -2481,6 +2484,72 @@ fn execArgsMatch(listed: []const []const u8, exec: []const []const u8) bool {
     }
     if (j == exec.len) return true;
     return j + 1 == exec.len and std.mem.startsWith(u8, exec[j], "--robot-paths=");
+}
+
+test "Planner.shardDir keeps a resume preview beside the run shard directory" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const target = schema.Target{ .name = "cpu" };
+    const targets = [_]schema.Target{target};
+    const explicit = schema.Site{
+        .schema_version = 1,
+        .kind = "site",
+        .site = .{ .name = "t" },
+        .scheduler = .{ .kind = "local" },
+        .targets = &targets,
+        .filesystems = .{
+            .scratch = "/scratch",
+            .tmp = "/tmp",
+            .build_path = "/build",
+            .install_root = "/opt/sw",
+            .log_root = "/opt/logs",
+            .shard_dir = "/scratch/shards/",
+        },
+        .modules = .{ .init = &.{} },
+    };
+    var scope = resolve.Scope{
+        .site = &explicit,
+        .target = &explicit.targets[0],
+        .run_id = "r1",
+        .log_stamp = "20260101_000000",
+    };
+    var planner = Planner.init(scope, "lists/build.list");
+    try std.testing.expectEqualStrings("/scratch/shards/r1", try planner.shardDir(arena));
+    planner.scope.resume_preview = true;
+    try std.testing.expectEqualStrings("/scratch/shards/.resume-preview/r1-resume-preview", try planner.shardDir(arena));
+
+    const fallback = schema.Site{
+        .schema_version = 1,
+        .kind = "site",
+        .site = .{ .name = "t" },
+        .scheduler = .{ .kind = "local" },
+        .targets = &targets,
+        .filesystems = .{
+            .scratch = "/scratch",
+            .tmp = "/tmp",
+            .build_path = "/build",
+            .install_root = "/opt/sw",
+            .log_root = "/opt/logs",
+        },
+        .modules = .{ .init = &.{} },
+    };
+    scope = .{
+        .site = &fallback,
+        .target = &fallback.targets[0],
+        .run_id = "r1",
+        .log_stamp = "20260101_000000",
+    };
+    planner = Planner.init(scope, "lists/build.list");
+    try std.testing.expectEqualStrings("/scratch/shards/r1", try planner.shardDir(arena));
+    planner.scope.resume_preview = true;
+    const preview_dir = try planner.shardDir(arena);
+    try std.testing.expectEqualStrings("/scratch/shards/.resume-preview/r1-resume-preview", preview_dir);
+    planner.scope.resume_preview = false;
+    planner.scope.run_id = "r1-resume-preview";
+    const live_suffixed = try planner.shardDir(arena);
+    try std.testing.expectEqualStrings("/scratch/shards/r1-resume-preview", live_suffixed);
+    try std.testing.expect(!std.mem.eql(u8, preview_dir, live_suffixed));
 }
 
 test "a local line carries the options of its list line and one robot path" {

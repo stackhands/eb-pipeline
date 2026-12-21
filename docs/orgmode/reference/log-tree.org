@@ -11,6 +11,7 @@ The rebuild of =eb-pipeline watch= is a run like any other, with two files more.
 ** The log directory
 
 =LOG_DIR= is =LOG_ROOT/LOG_STAMP/TARGET=, and every command of a run gets it as =EB_PIPELINE_LOG_DIR=.
+A resume preview uses =LOG_ROOT/LOG_STAMP-resume-preview/TARGET= and writes no summary there.
 =LOG_STAMP= is =--log-stamp= or =EB_PIPELINE_LOG_STAMP=, else the time =run= starts in Coordinated Universal Time (UTC), as =YYYYMMDD_HHMMSS=.
 =plan= without a stamp, and =explain=, show =<log-stamp>= in its place.
 Two runs with the same stamp and target write into the same directory; the runs of one pipeline can share a stamp when each takes a different target.

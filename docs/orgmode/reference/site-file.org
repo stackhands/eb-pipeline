@@ -292,7 +292,7 @@ With =exclude_option=, a line is planned for a target when =option= names it (or
 | =install_root=               | string          | required           | The install prefix of a target that sets no =site_prefix=; not empty.                                                                                                                        |
 | =export_install_vars=        | string          | =single=           | =single= exports =EASYBUILD_INSTALLPATH=; =split= exports =EASYBUILD_INSTALLPATH_SOFTWARE= and =EASYBUILD_INSTALLPATH_MODULES= from the target's =software_root= and =modules_root= instead. |
 | =log_root=                   | string          | required           | The root of the log tree, which holds a directory =LOG_STAMP/TARGET= for each run, and the locks of its rotation; not empty.                                                                 |
-| =shard_dir=                  | string          | =<scratch>/shards= | Where =stack shard= writes, in a directory per run id.                                                                                                                                       |
+| =shard_dir=                  | string          | =<scratch>/shards= | Where =stack shard= writes, in a directory per run id. A resume preview writes into =.resume-preview/RUN_ID-resume-preview= under it.                                                                                                                                       |
 | =read_only_installdir=       | boolean         | =false=            | =true= exports =EASYBUILD_READ_ONLY_INSTALLDIR=.                                                                                                                                             |
 | =read_only_installdir_value= | string          | =1=                | The value of =EASYBUILD_READ_ONLY_INSTALLDIR=.                                                                                                                                               |
 | =configs_repo=               | string          | none               | Exported as =EB_PIPELINE_CONFIGS_REPO=; EasyBuild refuses an =EASYBUILD_= variable that is not one of its options.                                                                                                                                                                |
@@ -424,7 +424,9 @@ A shard list holds lines of the input list only, so a line whose dependencies ar
 
 Set =enabled= to record the input identity of a run and to allow =run --resume-result FILE=.
 The identity is the file =eb-stack stack order --hashes-out= writes.
+With =--dry-run= and =--resume-result=, =run= prints a resume preview and records the identity under a directory whose name ends in =-resume-preview=.
 =run= refuses to resume when that digest differs from the one in =FILE=, or when =stack order= reports =incomplete= other than 0.
+A resume preview exits 78 for that same mismatch and writes no result file.
 A unit is skipped only when every line of it succeeded in =FILE= and every module file that line declared is still present.
 =cpu-prerequisites=, =prelude= and =all= are prefixes: a prefix that cannot be skipped blocks every later unit.
 Without the table, or with =enabled= false, a run records no identity and =--resume-result= is refused.

@@ -1535,7 +1535,8 @@ pub fn run(
     };
 
     // 3. Dry run
-    if (opts.dry_run) {
+    const resume_preview = opts.dry_run and opts.resume_prior != null;
+    if (opts.dry_run and !resume_preview) {
         if (opts.plan_out) |po| {
             if (try writePlanFile(a, po, &plan)) |f| {
                 st.res.message = f.msg;
@@ -1561,7 +1562,7 @@ pub fn run(
     }
 
     // 4. Input attestation (RFC 9162) before --plan-out and before any command
-    if (site.attestOn()) |conf| {
+    if (if (resume_preview) null else site.attestOn()) |conf| {
         if (p.package_plan_input != null) {
             st.res.message = "attest needs --list";
             return finishState(a, &st, eb.Exit.usage);
@@ -1617,7 +1618,7 @@ pub fn run(
 
     // 7. Admission job_id_env preflight
     if (site.admissionOn()) |adm_conf| {
-        if (adm_conf.observesQuota() and adm_conf.reservations != null) {
+        if (!resume_preview and adm_conf.observesQuota() and adm_conf.reservations != null) {
             const v = env_map.get(adm_conf.job_id_env);
             if (v != null and plan_mod.validJobId(v.?)) {
                 p.job_id = v.?;
@@ -1658,7 +1659,7 @@ pub fn run(
     }
 
     // 9. OOM preflight
-    if (opts.oom_node) |node| {
+    if (if (resume_preview) null else opts.oom_node) |node| {
         const oom_units: []const Unit = if (opts.shard_units) |su| su else blk: {
             const sel = switch (try p.selectLines(a, lines)) {
                 .ok => |v| v,
@@ -1727,7 +1728,7 @@ pub fn run(
     // 10. Shared rotation lock for the whole run
     var rotate_lock_fd: ?zc.sys.fd_t = null;
     defer if (rotate_lock_fd) |fd| zc.sys.close(fd);
-    if (try p.rotateLock(a)) |rl_path| {
+    if (if (resume_preview) null else try p.rotateLock(a)) |rl_path| {
         switch (try holdRotateLock(a, &st, rl_path)) {
             .ok => |mfd| rotate_lock_fd = mfd,
             .interrupted => |c| return finishState(a, &st, c),
@@ -1962,6 +1963,19 @@ pub fn run(
         var slices: std.ArrayList(resume_mod.UnitSlice) = .empty;
         for (units) |u| try slices.append(a, .{ .name = u.name, .lines = u.lines });
         skip = try resume_mod.unitsToSkip(a, slices.items, prior);
+    }
+
+    if (resume_preview) {
+        var out: std.ArrayList(u8) = .empty;
+        for (units) |u| {
+            try out.print(a, "[resume] {s}: {s}\n", .{ u.name, resume_mod.previewWord(skip.contains(u.name)) });
+        }
+        if (try eb.writeStdoutChecked(a, out.items)) |e| {
+            st.res.message = e;
+            return finishState(a, &st, eb.Exit.failed);
+        }
+        logPhase("INFO", "run", target, "dry run: resume preview");
+        return finishState(a, &st, null);
     }
 
     // 15. Route receipt digest for CPU-role units

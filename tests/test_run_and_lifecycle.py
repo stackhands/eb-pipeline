@@ -4088,13 +4088,124 @@ def _resume_line(val: dict[str, Any], easyconfig: str) -> dict[str, Any]:
     raise AssertionError(f"no line {easyconfig!r} in {val}")
 
 
-def test_dry_run_and_resume_result_are_refused_together(tmp_path: Path) -> None:
+def test_dry_run_previews_a_resume(tmp_path: Path) -> None:
     w = ResumeWorld.create(tmp_path, _resume_cfg(1))
     prior = w.root / "prior.json"
-    prior.write_text("{}\n", encoding="utf-8")
-    out = w.invoke(
+    first = w.invoke(
         "run",
         SINGLE_LIST,
+        extra=["--run-id", "r1", "--log-stamp", "20260101_000001", "--result", str(prior)],
+    )
+    assert first.code == 0, first.stderr
+    assert first.result is not None
+    module = Path(_resume_line(first.result, "Foo-1.0-foss-2025a.eb")["outputs"][0])
+    assert module.is_file(), module
+    prior_bytes = prior.read_bytes()
+    result = w.root / "preview.json"
+    metrics = w.root / "metrics.txt"
+    summary = w.root / "summary.txt"
+    live_hashes = w.root / "logs" / "20260101_000001" / "cpu" / "input-hashes.txt"
+    live_hash_bytes = live_hashes.read_bytes()
+    w.clear_calls()
+    preview = w.invoke(
+        "run",
+        SINGLE_LIST,
+        extra=[
+            "--dry-run",
+            "--resume-result",
+            str(prior),
+            "--result",
+            str(result),
+            "--metrics-file",
+            str(metrics),
+            "--summary",
+            str(summary),
+            "--run-id",
+            "r1",
+            "--log-stamp",
+            "20260101_000001",
+        ],
+    )
+    assert preview.code == 0, preview.stderr
+    assert preview.stdout == "[resume] all: skip\n", preview.stdout
+    assert "dry run: resume preview" in preview.stderr
+    assert w.calls("eb.calls") == ""
+    order = w.calls("eb-stack.calls")
+    assert "order " in order
+    assert "20260101_000001-resume-preview/cpu/input-hashes.txt" in order
+    assert prior.read_bytes() == prior_bytes
+    assert live_hashes.read_bytes() == live_hash_bytes
+    assert not result.exists()
+    assert not metrics.exists()
+    assert not summary.exists()
+    assert (w.root / "logs" / "20260101_000001-resume-preview" / "cpu" / "input-hashes.txt").is_file()
+
+    module.unlink()
+    w.clear_calls()
+    again = w.invoke(
+        "run",
+        SINGLE_LIST,
+        extra=["--dry-run", "--resume-result", str(prior), "--run-id", "r1", "--log-stamp", "20260101_000001"],
+    )
+    assert again.code == 0, again.stderr
+    assert again.stdout == "[resume] all: rebuild\n", again.stdout
+    assert w.calls("eb.calls") == ""
+
+
+def test_dry_run_resume_preview_refuses_a_changed_identity(tmp_path: Path) -> None:
+    w = ResumeWorld.create(tmp_path, _resume_cfg(1))
+    prior = w.root / "prior.json"
+    first = w.invoke(
+        "run",
+        SINGLE_LIST,
+        extra=["--run-id", "r1", "--log-stamp", "20260101_000001", "--result", str(prior)],
+    )
+    assert first.code == 0, first.stderr
+    recorded = json.loads(prior.read_text(encoding="utf-8"))
+    recorded["input_digest"] = "0" * 64
+    prior.write_text(json.dumps(recorded), encoding="utf-8")
+    refused = w.root / "refused.json"
+    w.clear_calls()
+    preview = w.invoke(
+        "run",
+        SINGLE_LIST,
+        extra=[
+            "--dry-run",
+            "--resume-result",
+            str(prior),
+            "--result",
+            str(refused),
+            "--run-id",
+            "r1",
+            "--log-stamp",
+            "20260101_000001",
+        ],
+    )
+    assert preview.code == 78, preview.stderr
+    assert "input digest mismatch" in preview.stderr
+    assert "[resume]" not in preview.stdout
+    assert w.calls("eb.calls") == ""
+    assert not refused.exists()
+
+
+def test_dry_run_resume_preview_runs_a_configured_shard_planner(tmp_path: Path) -> None:
+    w = ResumeWorld.create(tmp_path, _resume_cfg(2))
+    prior = w.root / "prior.json"
+    first = w.invoke(
+        "run",
+        RUN_LIST,
+        vars_map={"STUB_SHARD": "fromlist"},
+        extra=["--run-id", "r1", "--log-stamp", "20260101_000021", "--result", str(prior)],
+    )
+    assert first.code == 0, first.stderr
+    live_plan = w.root / "scratch" / "shards" / "r1" / "plan.json"
+    assert live_plan.is_file(), live_plan
+    live_plan_bytes = live_plan.read_bytes()
+    w.clear_calls()
+    preview = w.invoke(
+        "run",
+        RUN_LIST,
+        vars_map={"STUB_SHARD": "fromlist"},
         extra=[
             "--dry-run",
             "--resume-result",
@@ -4102,17 +4213,152 @@ def test_dry_run_and_resume_result_are_refused_together(tmp_path: Path) -> None:
             "--run-id",
             "r1",
             "--log-stamp",
-            STAMP,
+            "20260101_000021",
         ],
     )
-    assert out.code == 2
-    assert out.stdout == ""
-    assert (
-        "the argument '--dry-run' cannot be used with '--resume-result <FILE>'"
-        in out.stderr
-    ), out.stderr
+    assert preview.code == 0, preview.stderr
+    assert preview.stdout == "[resume] shard-01: skip\n[resume] shard-02: skip\n", preview.stdout
     assert w.calls("eb.calls") == ""
-    assert w.calls("eb-stack.calls") == ""
+    calls = w.calls("eb-stack.calls")
+    preview_shard = w.root / "scratch" / "shards" / ".resume-preview" / "r1-resume-preview"
+    assert "order " in calls
+    assert "shard " in calls
+    assert str(preview_shard) in calls
+    assert (preview_shard / "plan.json").is_file()
+    assert live_plan.read_bytes() == live_plan_bytes
+
+
+def test_dry_run_resume_preview_needs_resume_enabled(tmp_path: Path) -> None:
+    w = ResumeWorld.create(tmp_path)
+    prior = w.root / "prior.json"
+    prior.write_text("{}\n", encoding="utf-8")
+    out = w.invoke(
+        "run",
+        SINGLE_LIST,
+        extra=["--dry-run", "--resume-result", str(prior), "--run-id", "r1", "--log-stamp", STAMP],
+    )
+    assert out.code == 2, out.stderr
+    assert "--resume-result needs [resume] enabled = true" in out.stderr
+    assert w.calls("eb.calls") == ""
+
+
+def test_dry_run_resume_preview_names_each_shard(tmp_path: Path) -> None:
+    w = ResumeWorld.create(tmp_path, _resume_cfg(2))
+    prior = w.root / "prior.json"
+    listed = "Foo-1.0-foss-2025a.eb\nBar-2.0-foss-2025a.eb\n"
+    first = w.invoke(
+        "run",
+        listed,
+        vars_map={"STUB_SHARD": "fromlist"},
+        extra=["--run-id", "r1", "--log-stamp", "20260101_000001", "--result", str(prior)],
+    )
+    assert first.code == 0, first.stderr
+    assert first.result is not None
+    foo = Path(_resume_line(first.result, "Foo-1.0-foss-2025a.eb")["outputs"][0])
+    bar = Path(_resume_line(first.result, "Bar-2.0-foss-2025a.eb")["outputs"][0])
+    assert foo.is_file() and bar.is_file()
+    live_shard = w.root / "scratch" / "shards" / "r1"
+    live_plan = live_shard / "plan.json"
+    assert live_plan.is_file()
+    live_bytes = live_plan.read_bytes()
+    marker = live_shard / "live-keep"
+    marker.write_text("keep\n", encoding="utf-8")
+    live_hashes = (w.root / "logs" / "20260101_000001" / "cpu" / "input-hashes.txt").read_bytes()
+    bar.unlink()
+    w.clear_calls()
+    result = w.root / "preview.json"
+    metrics = w.root / "metrics.txt"
+    summary = w.root / "summary.txt"
+    preview = w.invoke(
+        "run",
+        listed,
+        vars_map={"STUB_SHARD": "fromlist"},
+        extra=[
+            "--dry-run",
+            "--resume-result",
+            str(prior),
+            "--result",
+            str(result),
+            "--metrics-file",
+            str(metrics),
+            "--summary",
+            str(summary),
+            "--run-id",
+            "r1",
+            "--log-stamp",
+            "20260101_000001",
+        ],
+    )
+    assert preview.code == 0, preview.stderr
+    assert preview.stdout == "[resume] shard-01: skip\n[resume] shard-02: rebuild\n", preview.stdout
+    assert w.calls("eb.calls") == ""
+    stack = w.calls("eb-stack.calls")
+    assert "order " in stack, stack
+    assert "shard " in stack, stack
+    assert f"{w.root}/scratch/shards/.resume-preview/r1-resume-preview" in stack, stack
+    assert f"{w.root}/scratch/shards/r1 " not in stack, stack
+    assert (w.root / "scratch" / "shards" / ".resume-preview" / "r1-resume-preview" / "plan.json").is_file()
+    assert live_plan.read_bytes() == live_bytes
+    assert marker.read_text(encoding="utf-8") == "keep\n"
+    assert (w.root / "logs" / "20260101_000001" / "cpu" / "input-hashes.txt").read_bytes() == live_hashes
+    assert (w.root / "logs" / "20260101_000001-resume-preview" / "cpu" / "input-hashes.txt").is_file()
+    assert not result.exists()
+    assert not metrics.exists()
+    assert not summary.exists()
+
+
+def test_dry_run_resume_preview_skips_admission_oom_and_source_fetch(tmp_path: Path) -> None:
+    w = ResumeWorld.create(tmp_path, _resume_cfg(1))
+    prior = w.root / "prior.json"
+    first = w.invoke(
+        "run",
+        SINGLE_LIST,
+        extra=["--run-id", "r1", "--log-stamp", "20260101_000001", "--result", str(prior)],
+    )
+    assert first.code == 0, first.stderr
+    assert first.result is not None
+    module = Path(_resume_line(first.result, "Foo-1.0-foss-2025a.eb")["outputs"][0])
+    assert module.is_file(), module
+    module.unlink()
+    root = w.root
+    text = w.site.read_text(encoding="utf-8").replace(
+        f'log_root = "{root}/logs"',
+        f'log_root = "{root}/logs"\nsource_paths = ["{root}/src/cpu"]',
+    )
+    w.site.write_text(
+        text
+        + '\n[admission]\nquota_json = "/opt/q.json"\nreservations = "/scratch/res"\n'
+        + "default_footprint = 500\n[sources]\n",
+        encoding="utf-8",
+    )
+    w.clear_calls()
+    preview = w.invoke(
+        "run",
+        SINGLE_LIST,
+        vars_map={"SLURM_JOB_ID": None},
+        extra=[
+            "--dry-run",
+            "--resume-result",
+            str(prior),
+            "--oom-preflight",
+            "--node",
+            "8:65536",
+            "--run-id",
+            "r1",
+            "--log-stamp",
+            "20260101_000001",
+        ],
+    )
+    assert preview.code == 0, preview.stderr
+    assert preview.stdout == "[resume] all: rebuild\n", preview.stdout
+    assert "admission:" not in preview.stderr
+    assert w.calls("eb.calls") == ""
+    stack = w.calls("eb-stack.calls")
+    assert "order " in stack, stack
+    assert "oom " not in stack, stack
+    preview_log = root / "logs" / "20260101_000001-resume-preview" / "cpu"
+    assert not (preview_log / "oom-preflight.yml").exists()
+    assert not (preview_log / "oom-preflight.log").exists()
 
 
 def test_dry_run_without_resume_keeps_its_output(tmp_path: Path) -> None:

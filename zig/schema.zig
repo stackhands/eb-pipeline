@@ -434,7 +434,7 @@ pub const Filesystems = struct {
         .{ .key = "install_root", .ty = "string", .default = "", .required = true, .doc = "EASYBUILD_INSTALLPATH unless a target sets `site_prefix`." },
         .{ .key = "export_install_vars", .ty = "string", .default = "single", .required = false, .doc = "`single` exports EASYBUILD_INSTALLPATH; `split` exports EASYBUILD_INSTALLPATH_SOFTWARE and EASYBUILD_INSTALLPATH_MODULES from the target's software and modules roots instead." },
         .{ .key = "log_root", .ty = "string", .default = "", .required = true, .doc = "Root of per-run log directories, `<log_root>/<log-stamp>/<target>/`." },
-        .{ .key = "shard_dir", .ty = "string", .default = "<scratch>/shards", .required = false, .doc = "Output directory of `stack shard`; one subdirectory per run id." },
+        .{ .key = "shard_dir", .ty = "string", .default = "<scratch>/shards", .required = false, .doc = "Output directory of `stack shard`; one subdirectory per run id. A resume preview writes into `.resume-preview/RUN_ID-resume-preview` under it." },
         .{ .key = "read_only_installdir", .ty = "boolean", .default = "false", .required = false, .doc = "EASYBUILD_READ_ONLY_INSTALLDIR." },
         .{ .key = "read_only_installdir_value", .ty = "string", .default = "1", .required = false, .doc = "Value exported as EASYBUILD_READ_ONLY_INSTALLDIR when `read_only_installdir` is set." },
         .{ .key = "configs_repo", .ty = "string", .default = "none", .required = false, .doc = "Exported as EB_PIPELINE_CONFIGS_REPO; EasyBuild refuses an EASYBUILD_ variable that is not one of its options." },
@@ -1013,7 +1013,7 @@ pub const Resume = struct {
     shards: u32 = 1,
 
     pub const fields = [_]FieldDoc{
-        .{ .key = "enabled", .ty = "boolean", .default = "false", .required = false, .doc = "Set true to record the input identity and each successful line's module files, and to allow `run --resume-result`. False or absent, a run records neither and `--resume-result` is refused." },
+        .{ .key = "enabled", .ty = "boolean", .default = "false", .required = false, .doc = "Set true to record the input identity and each successful line's module files, and to allow `run --resume-result`. With `--dry-run` and `--resume-result`, `run` prints a resume preview. False or absent, a run records neither and `--resume-result` is refused." },
         .{ .key = "easyconfigs", .ty = "array of string", .default = "[]", .required = false, .doc = "Easyconfig trees for `eb-stack stack order --easyconfigs` and, when `shards` is at least 2 and `[shards]` is not already planning, for `eb-stack stack shard --easyconfigs`. At least one is required when enabled, unless `[shards] easyconfigs` names one. `resume.easyconfigs` wins when it is not empty." },
         .{ .key = "shards", .ty = "integer", .default = "1", .required = false, .doc = "When `[shards]` is not planning, the `--shards` of `eb-stack stack shard` that makes the prelude and shard restart boundaries. Below 2, the list stays one unit." },
     };
@@ -1132,7 +1132,7 @@ pub const Site = struct {
         .{ .key = "list", .ty = "table", .default = "none", .required = false, .doc = "What a build list line may carry; absent, a line is passed to `eb` as written." },
         .{ .key = "admission", .ty = "table", .default = "none", .required = false, .doc = "Inode admission." },
         .{ .key = "shards", .ty = "table", .default = "none", .required = false, .doc = "Shard planning." },
-        .{ .key = "resume", .ty = "table", .default = "none", .required = false, .doc = "When enabled, `run` records the `eb-stack stack order --hashes-out` identity and can resume from it with `--resume-result`. Absent, a run does not record an identity." },
+        .{ .key = "resume", .ty = "table", .default = "none", .required = false, .doc = "When enabled, `run` records the `eb-stack stack order --hashes-out` identity and can resume from it with `--resume-result`. With `--dry-run` and `--resume-result`, `run` prints a resume preview and writes the identity under a directory whose name ends in `-resume-preview`. Absent, a run does not record an identity." },
         .{ .key = "attest", .ty = "table", .default = "none", .required = false, .doc = "When enabled, `plan` and `run` append a hash of the exact inputs to an RFC 9162 sidecar log. Absent, they record nothing." },
         .{ .key = "sources", .ty = "table", .default = "none", .required = false, .doc = "Source prefetch." },
         .{ .key = "modules", .ty = "table", .default = "{}", .required = false, .doc = "Environment modules; absent, no module is loaded and no wrapper starts." },

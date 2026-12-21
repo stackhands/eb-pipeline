@@ -371,4 +371,162 @@ Each `formal/RunPull-broken-*.cfg` sets one broken constant true, and the model 
 `formal/RunPull-broken-worker.cfg` sets `AcceptRewrittenId`, so `--pull` starts an agent for `pr-1234.rome+gpu` and for a 65-character id.
 `formal/RunPull-broken-footprint.cfg` sets `MaxFootprint`, so footprints 111 and 222 admit 222, and two missing footprints admit one default.
 `formal/RunPull-broken-mask.cfg` sets `OverflowMask`, so a count of 1024 becomes 0 and a count of 1023 stays 1023.
+`formal/ResumePreview.lean` covers `previewWord` in `zig/resume.zig`, `Scope.logDir` in `zig/resolve.zig`, `Planner.shardDir` in `zig/plan.zig`, the resume preview branch of `run` in `zig/run.zig`, and the resume gate of `cmdRunInner` in `zig/eb_pipeline.zig`.
+`dry_with_resume_is_preview` says `--dry-run` with `--resume-result` is a resume preview.
+`dry_without_resume_is_fresh` says `--dry-run` alone stays a fresh dry run.
+`preview_evaluates_prior` says a resume preview reads the prior result.
+`preview_starts_no_build` says a resume preview starts no build.
+`skipped_unit_is_skip` and `rebuilt_unit_is_rebuild` say the preview names a skipped unit `skip` and a rebuilt unit `rebuild`.
+`preview_log_stamp_is_separate` says the preview log stamp ends in `-resume-preview`.
+`live_log_stamp_stays` says a live run keeps its log stamp.
+`formal/ResumePreview-broken-mode.lean` makes the pair of flags a fresh dry run, and Lean rejects `dry_with_resume_is_preview` because `rfl` fails.
+`formal/ResumePreview-broken-fresh.lean` makes a dry run without a resume file a preview, and Lean rejects `dry_without_resume_is_fresh`.
+`formal/ResumePreview-broken-prior.lean` skips the prior result, and Lean rejects `preview_evaluates_prior`.
+`formal/ResumePreview-broken-build.lean` starts a build from a preview, and Lean rejects `preview_starts_no_build`.
+`formal/ResumePreview-broken-skip.lean` names a skipped unit `rebuild`, and Lean rejects `skipped_unit_is_skip`.
+`formal/ResumePreview-broken-rebuild.lean` names a rebuilt unit `skip`, and Lean rejects `rebuilt_unit_is_rebuild`.
+`formal/ResumePreview-broken-stamp.lean` keeps the plain log stamp for a preview, and Lean rejects `preview_log_stamp_is_separate`.
+`formal/ResumePreview-broken-live-stamp.lean` adds `-resume-preview` to a live stamp, and Lean rejects `live_log_stamp_stays`.
+`Scope.logDir` trims trailing slashes, then joins `<root>/<stamp>/<target>` or `<root>/<stamp>-resume-preview/<target>`.
+`scope_log_dir_preview` and `scope_log_dir_live` use the trimmed root from the Zig test, `/opt/logs`, the stamp `20260101_000000`, and the target `cpu`.
+`Planner.shardDir` trims trailing slashes, then joins `<base>/<run-id>` for a live run and `<base>/.resume-preview/<run-id>-resume-preview` for a resume preview.
+`preview_shard_dir_avoids_suffixed_run_id` says the preview path string of `r1` differs from the live path string of `r1-resume-preview`.
+The Lean 4 check and the Temporal Logic of Actions check compare those path strings.
+A symbolic link at `.resume-preview` is outside those checks.
+`formal/ResumePreview-broken-suffixed-run.lean` puts the preview beside the live run directories, and Lean rejects that theorem because `decide` proves it false.
+`preview_starts_no_oom` says a requested out-of-memory preflight stays off during a resume preview.
+`preview_requires_no_job_id` says a resume preview leaves the admission job id unread.
+`formal/ResumePreview-broken-oom.lean` starts the out-of-memory preflight from a preview, and Lean rejects `preview_starts_no_oom`.
+`formal/ResumePreview-broken-job.lean` requires the admission job id from a preview, and Lean rejects `preview_requires_no_job_id`.
+`two_units_partition` says one skipped unit and one rebuilt unit are 1 and 1, and those two counts add to 2.
+`formal/ResumePreview-broken-count.lean` says the two counts add to 3, and Lean rejects `two_units_partition`.
+`shard_dir_preview` and `shard_dir_live` use the trimmed base `/scratch/shards` and the run id `r1`.
+`formal/ResumePreview-broken-scope-preview.lean` drops the preview suffix, and Lean rejects `scope_log_dir_preview` because `rfl` fails.
+`formal/ResumePreview-broken-scope-live.lean` adds that suffix to a live directory, and Lean rejects `scope_log_dir_live`.
+`formal/ResumePreview-broken-shard-preview.lean` drops the shard suffix, and Lean rejects `shard_dir_preview`.
+`formal/ResumePreview-broken-shard-live.lean` adds that suffix to a live shard directory, and Lean rejects `shard_dir_live`.
+`outcome` is the resume gate in `cmdRunInner` followed by the preview branch of `run`.
+`codeNat` maps an accepted finish to 0, a usage failure to 2, and an identity refusal to 78.
+`exit_codes` states those three numbers.
+`formal/ResumePreview-broken-exit-codes.lean` maps the refusal to 1, and Lean rejects `exit_codes` because `decide` proves it false.
+A preview fetches no sources and starts no build, for every enabled flag, identity, skip bit, shard planner, output option, attestation setting, and rotate-lock setting.
+`preview_never_fetches` and `preview_never_builds` state those two facts.
+`formal/ResumePreview-broken-no-fetch.lean` fetches sources from a matching preview, and Lean rejects `preview_never_fetches`.
+`formal/ResumePreview-broken-no-build.lean` starts a build from that preview, and Lean rejects `preview_never_builds`.
+A preview writes no result file, no metrics file, and no `--summary` file, including when those options are set.
+`preview_writes_no_result_metrics_or_summary` states that.
+`formal/ResumePreview-broken-no-write.lean` writes the result from a matching preview, and Lean rejects that theorem.
+`writesRunSummary` is `summary.json` from `writeSummary` in `zig/eb_pipeline.zig`.
+That write runs only when the run is not a dry run, so a preview leaves it false.
+`preview_writes_no_run_summary` states that.
+`formal/ResumePreview-broken-run-summary.lean` records that file from a matching preview, and Lean rejects `preview_writes_no_run_summary`.
+A preview with `[resume] enabled` false exits 2 before it reads the prior result, runs the identity command, or prints a resume line.
+The version check still runs, because `cmdRunInner` calls it before that gate.
+`preview_disabled_exits_2` states that exit.
+`formal/ResumePreview-broken-enabled.lean` accepts the disabled preview, and Lean rejects `preview_disabled_exits_2`.
+A preview whose input digest differs exits 78 after the identity command.
+It prints no resume line, runs no shard planner, fetches nothing, builds nothing, and writes none of the three files.
+Its log and shard directories still use the preview suffix, and it takes neither the attestation step nor the rotation lock.
+`preview_mismatch_exits_78` states that refusal.
+`formal/ResumePreview-broken-digest.lean` accepts the mismatched preview, and Lean rejects `preview_mismatch_exits_78`.
+A matching preview prints `skip` or `rebuild`, runs the identity command, and runs a shard planner only when one is configured.
+`preview_match_prints_skip` and `preview_match_prints_rebuild` state the two words.
+`formal/ResumePreview-broken-word-skip.lean` prints `rebuild` for a skipped unit, and Lean rejects `preview_match_prints_skip`.
+`formal/ResumePreview-broken-word-rebuild.lean` prints `skip` for a rebuilt unit, and Lean rejects `preview_match_prints_rebuild`.
+`preview_checks_versions` says every preview request runs the version check.
+`formal/ResumePreview-broken-versions.lean` skips that check on a matching preview, and Lean rejects `preview_checks_versions`.
+`preview_skips_attest_and_rotate` says a preview takes neither step.
+`formal/ResumePreview-broken-attest.lean` attests a matching preview, and Lean rejects `preview_skips_attest_and_rotate`.
+A fresh dry run reads no prior result, runs no identity command, runs no shard planner, fetches nothing, builds nothing, writes nothing, and skips the version check.
+`fresh_dry_starts_nothing` states that.
+`formal/ResumePreview-broken-fresh-run.lean` runs the identity command from a fresh dry run, and Lean rejects `fresh_dry_starts_nothing`.
+A live resume whose digest differs exits 78 with no fetch and no build.
+The result file and the metrics file still follow those options, and `--summary` appends only when that option names a file.
+`live_mismatch_exits_78` states that refusal.
+`formal/ResumePreview-broken-live-digest.lean` accepts the mismatched live resume, and Lean rejects `live_mismatch_exits_78`.
+A matching live resume fetches sources and builds.
+It writes the result file, the metrics file, and the `--summary` file only when those options name a path.
+`live_match_fetches_and_builds` states that.
+`formal/ResumePreview-broken-live-build.lean` finishes a matching live resume without a build, and Lean rejects `live_match_fetches_and_builds`.
+`live_records_run_summary` says an enabled live resume records `summary.json` in the run directory, including after a changed digest.
+`formal/ResumePreview-broken-live-summary.lean` skips that file on a matching live resume, and Lean rejects `live_records_run_summary`.
+`plain_live_records_run_summary` says a run that is not a dry run and not a resume records the same file.
+`formal/ResumePreview-broken-plain-summary.lean` skips that file, and Lean rejects `plain_live_records_run_summary`.
+`formal/ResumePreview.tla` models the same gate and the same branch of `run`.
+`freshDry` is `--dry-run` without `--resume-result`.
+`preview` is `--dry-run` with `--resume-result` while `[resume] enabled` is true.
+`live` is `--resume-result` without `--dry-run` while `[resume] enabled` is true.
+`blocked` is `--resume-result` while `[resume] enabled` is false.
+`writeBlock` is the write of the result, metrics and summary in `cmdRunInner`.
+`writeSummary` records `summary.json` in the run directory inside that write.
+The result file, the metrics file, and the `--summary` file follow their options.
+A preview keeps `writeBlock` false.
+A live resume sets it, including after an identity mismatch.
+`PreviewStartsNoBuild` says a resume preview starts no build.
+`PreviewRunsIdentity` says a resume preview that has left the open step has run the identity command.
+`PreviewLogIsSeparate` says a resume preview uses the preview log directory.
+`LiveLogStays` says a fresh dry run and a live resume keep the run log directory.
+`FreshDryStartsNothing` says a fresh dry run reads no prior result, runs no identity command, fetches nothing, builds nothing, prints no resume line, and leaves `writeBlock` false.
+`PreviewStartsNoFetch` says a resume preview fetches no sources.
+`PreviewWritesNothing` says a resume preview leaves `writeBlock` false.
+`PreviewShardIsSeparate` says a resume preview uses the preview shard directory.
+`LiveShardStays` says a fresh dry run and a live resume keep the run shard directory.
+`MismatchStops` says a changed identity finishes at exit 78, with no shard planner, no fetch, no build, and no resume line.
+A live resume in that state has `writeBlock` true, and a preview has it false.
+`PreviewMatchPrints` says a matching preview prints the resume lines.
+`PreviewMatchRunsPlanner` says a matching preview runs a configured shard planner before those lines.
+`ResumeDisabledStops` says a disabled resume stays at the usage exit, reads no prior result, and leaves the identity command, the build, and `writeBlock` alone.
+`ResumeReadsPrior` says a preview and a live resume have read the prior result once they leave the start step.
+`formal/ResumePreview.cfg` sets every mutant constant to false.
+The model checker finds 10 initial states, 53 generated states, and 43 distinct states.
+The depth of that search is 6.
+`formal/ResumePreview-broken-build.cfg` lets a preview build.
+The model checker reports that `PreviewStartsNoBuild` is violated, and the finished state has `mode = "preview"` and `built = TRUE`.
+`formal/ResumePreview-broken-identity.cfg` skips the identity command.
+The model checker reports that `PreviewRunsIdentity` is violated, and the finished state has `phase = "identified"` and `identity = FALSE`.
+`formal/ResumePreview-broken-log.cfg` puts a preview in the run log directory.
+The model checker reports that `PreviewLogIsSeparate` is violated, and the finished state has `logDir = "run"`.
+`formal/ResumePreview-broken-live-log.cfg` puts a fresh dry run in the preview log directory.
+The model checker reports that `LiveLogStays` is violated, and the finished state has `mode = "freshDry"` and `logDir = "preview"`.
+`formal/ResumePreview-broken-fresh.cfg` sends a fresh dry run into sources.
+The model checker reports that `FreshDryStartsNothing` is violated, and the finished state has `phase = "sources"` and `fetched = TRUE`.
+`formal/ResumePreview-broken-fetch.cfg` records a source fetch on a preview.
+The model checker reports that `PreviewStartsNoFetch` is violated, and the finished state has `fetched = TRUE` and `built = FALSE`.
+`formal/ResumePreview-broken-write.cfg` enters the write from a preview.
+The model checker reports that `PreviewWritesNothing` is violated, and the finished state has `writeBlock = TRUE` and `built = FALSE`.
+`formal/ResumePreview-broken-shard.cfg` puts a preview in the run shard directory.
+The model checker reports that `PreviewShardIsSeparate` is violated, and the finished state has `shardDir = "r1"`.
+`formal/ResumePreview-broken-live-shard.cfg` puts a fresh dry run in the preview shard directory.
+The model checker reports that `LiveShardStays` is violated, and the finished state has `mode = "freshDry"` and `shardDir = ".resume-preview/r1-resume-preview"`.
+`PreviewShardAvoidsSuffixedRun` says a resume preview path string differs from the live path string of the run id that ends in `-resume-preview`.
+`PreviewStartsNoOom` says a resume preview leaves the out-of-memory preflight off.
+`PreviewSkipsJobGate` says a resume preview leaves the admission job id unread.
+`formal/ResumePreview-broken-collide.cfg` puts a preview shard plan beside the live run directories.
+The model checker reports that `PreviewShardAvoidsSuffixedRun` is violated.
+`formal/ResumePreview-broken-oom.cfg` starts the out-of-memory preflight from a preview.
+The model checker reports that `PreviewStartsNoOom` is violated.
+`formal/ResumePreview-broken-job.cfg` requires the admission job id from a preview.
+The model checker reports that `PreviewSkipsJobGate` is violated.
+`formal/ResumePreviewCount.tla` models the resume preview line loop in `run` in `zig/run.zig` and `previewWord` in `zig/resume.zig`.
+`LinesMatchUnits` says the skip count plus the rebuild count equals the number of print actions.
+A newline inside a unit name is outside that model.
+`FinishedAgrees` says a finished preview's counts equal the number of units of each word.
+`formal/ResumePreviewCount.cfg` sets `DoubleSkip` and `LieAboutSkip` to false.
+The model checker finds 4 initial states, 16 generated states and 12 distinct states.
+The depth of that search is 3.
+`formal/ResumePreviewCount-broken-sum.cfg` sets `DoubleSkip` to true.
+The model checker reports that `LinesMatchUnits` is violated.
+`formal/ResumePreviewCount-broken-agree.cfg` sets `LieAboutSkip` to true.
+The model checker reports that `FinishedAgrees` is violated.
+`formal/ResumePreview-broken-mismatch.cfg` keeps planning after a changed identity.
+The model checker reports that `MismatchStops` is violated, and the finished state has `phase = "planned"` and `identityMatch = FALSE`.
+`formal/ResumePreview-broken-words.cfg` finishes a matching preview without the resume lines.
+The model checker reports that `PreviewMatchPrints` is violated, and the finished state has `phase = "done"` and `words = FALSE`.
+`formal/ResumePreview-broken-planner.cfg` skips a configured shard planner.
+The model checker reports that `PreviewMatchRunsPlanner` is violated, and the finished state has `planner = TRUE` and `shard = FALSE`.
+`formal/ResumePreview-broken-blocked.cfg` continues a disabled resume.
+The model checker reports that `ResumeDisabledStops` is violated, and the finished state has `mode = "blocked"`, `phase = "done"`, and `exit = "ok"`.
+`formal/ResumePreview-broken-prior.cfg` opens a preview without the prior result.
+The model checker reports that `ResumeReadsPrior` is violated, and the finished state has `phase = "opened"` and `prior = FALSE`.
+Each model-checker invocation passes `-noGenerateSpecTE`.
 `zig build formal -Dtla2tools=/path/to/tla2tools.jar --summary all` runs these checks.

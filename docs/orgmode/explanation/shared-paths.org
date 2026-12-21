@@ -18,6 +18,7 @@ When two targets build at once with the same paths:
   A target that looks for a source that another target is still downloading finds the part that is written, and fails its checksum.
 - eb-staged-rebuild holds the lock of its state root for the whole of a staged build and publish, so the staged lines of targets that share a state root take turns.
 - =stack shard= writes its plan into =SHARD_DIR/RUN_ID=, which has no target in it, and eb-staged-rebuild refuses a run id it already holds, so two targets that run with one run id write their shard plans into one directory, and pass eb-staged-rebuild the same run id, made from =RUN_ID-STEM=.
+  A resume preview writes that plan into =SHARD_DIR/.resume-preview/RUN_ID-resume-preview=, so it does not share the directory of a live run, including a live run whose id ends in =-resume-preview=.
 
 ** How eb-pipeline handles it
 

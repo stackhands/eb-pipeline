@@ -51,8 +51,8 @@ A stand-in for =eb-stack= writes the hash file, and a stand-in for =eb= writes t
    eb-pipeline does not hash the easyconfigs itself.
    The file covers the easyconfig bytes and their dependency hashes, so a change to those bytes changes the digest.
    Options on the build list, such as =--rebuild=, are not in that file.
-   A dry run previews a fresh run and cannot be combined with =--resume-result=.
-   Test the resume behavior with a real run and a distinct result path, as in step 3.
+   A dry run without =--resume-result= prints the commands of a fresh plan.
+   A dry run with =--resume-result= prints a resume preview, as the section below shows.
 
 2. Run the list and keep the result:
 
@@ -122,6 +122,40 @@ A stand-in for =eb-stack= writes the hash file, and a stand-in for =eb= writes t
    Here the stand-in wrote a different hash file, which is what =stack order= reports when an easyconfig changed.
    =incomplete= other than 0, or an empty hash file, is also exit 78.
    The result file is written and no line is built.
+
+** Preview a resume
+
+=--dry-run= with =--resume-result= prints a resume preview.
+Each unit is one line, =[resume] UNIT: skip= or =[resume] UNIT: rebuild=.
+
+#+begin_src bash
+eb-pipeline run --site site.toml --list lists/build.list --target cpu --build-type production --run-id nightly-2 --log-stamp 20261117_100000 --dry-run --resume-result result.json
+#+end_src
+
+#+begin_example
+INFO [licences] cpu: not configured
+INFO [sources] cpu: not configured
+INFO [admission] cpu: not configured
+INFO [checks] cpu: not configured
+INFO [caches] cpu: not configured
+INFO [logs] cpu: not configured
+INFO [shard] cpu: recorded the input identity
+[resume] all: skip
+INFO [run] cpu: dry run: resume preview
+#+end_example
+
+The preview reads the prior result.
+It runs =eb-stack stack order --hashes-out= and any configured shard planner.
+It starts no source fetch and no build.
+It writes no result file, metrics file or summary.
+The identity file goes under a directory whose name ends in =-resume-preview=.
+A shard plan of a resume preview goes under =SHARD_DIR/.resume-preview/RUN_ID-resume-preview=.
+A run id cannot start with a dot, so a live run whose id ends in =-resume-preview= does not share that directory.
+The preview leaves =eb-stack stack oom= off, even with =--oom-preflight=.
+The preview leaves the admission job id unread.
+=[resume] enabled= must be true, or the command exits 2.
+A changed identity exits 78, and the preview writes no result file.
+Delete a module file named in the prior result and the same command prints =[resume] all: rebuild=.
 
 ** A requeued job
 

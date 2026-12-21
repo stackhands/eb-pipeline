@@ -107,7 +107,7 @@ cat plan.json
 | =kind=           | string  | =plan=.                                                                                                                  |
 | =lines=          | integer | The number of lines of the list, without blank lines and comments.                                                       |
 | =list=           | string  | The build list as =--list= names it, or the absolute package-plan bundle directory.                                     |
-| =log_dir=        | string  | =LOG_ROOT/LOG_STAMP/TARGET=, where the run writes its logs.                                                              |
+| =log_dir=        | string  | =LOG_ROOT/LOG_STAMP/TARGET=, where the run writes its logs. A resume preview uses =LOG_ROOT/LOG_STAMP-resume-preview/TARGET=. |
 | =package_plan_digest= | string | The SHA-256 of =package.plan.json=, only with =--package-plan=.                                                      |
 | =phases=         | array   | Every phase, in the order a run goes through them.                                                                       |
 | =run_id=         | string  | The run id, =<run-id>= without =--run-id=.                                                                               |
