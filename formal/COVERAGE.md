@@ -16,7 +16,8 @@ zig build formal -Dtla2tools=/path/to/tla2tools.jar --summary all
 An exit code is accepted only inside a 32-bit signed integer.
 A duration is accepted only when it is finite, non-negative, and below the counted limit of `2^64`.
 Lean also shows that a finite duration from zero to below `2^64` is accepted.
-Each of the first four broken Lean files changes one bound of that model and keeps the refusal theorem.
+Each of the first four broken Lean files changes one bound of that model.
+Each of those files keeps the refusal theorem.
 `formal/SummaryRange-broken-exit.lean` uses an unsigned 32-bit bound.
 Lean rejects that unsigned bound.
 `formal/SummaryRange-broken-wide.lean` accepts `9223372036854775808`.
@@ -66,3 +67,41 @@ The Lean runs stay parallel after the install run exits 0.
 `formal/broken/LeanInstallRunning.lean` lets a Lean run start while the install run is running.
 `formal/broken/LeanInstallFailed.lean` lets a Lean run start after the install run fails.
 `formal/broken/LeanInstallOk.lean` blocks a Lean run after the install run exits 0.
+`formal/CheckOrder.lean` checks `combinedCode` in `zig/stack_checks.zig`.
+The order is 130, then 143, then 2, then 1, then 78.
+A status outside that list is kept when it is the first such status.
+It outranks 75.
+An empty list reports 1.
+The Lean theorems cover 130, 143, 2, 1 and 78 for any list.
+The examples cover the first other status, 75, and the empty list.
+Each of those lists has length at most 9.
+`formal/CheckOrder.tla` models the same function.
+`Which` selects one sequence, and each sequence has length at most 9.
+Status values in that model are integers from 0 through 255.
+`formal/CheckOrder.cfg` expects 130 for `<<130, 2, 1, 143, 78, 75, 0, 4, 5>>`.
+`formal/CheckOrder-usage.cfg` expects 2 for `<<0, 75, 4, 5, 78, 1, 2>>`.
+`formal/CheckOrder-ranks.cfg` sets `Sweep` and checks every named sequence in one run.
+The named sequences are the signal list, the usage list, `<<1, 143, 2>>`, `<<78, 1, 75>>`, `<<75, 78>>`, `<<0, 75, 0>>`, `<<75, 4, 9>>`, `<<9, 4, 75>>`, `<<>>`, `<<0, 0>>`, `<<255, 75, 0>>`, `<<3, 130, 4>>`, `<<76, 77, 75>>`, `<<78, 2, 143, 130, 1, 75>>`, `<<143>>`, and `<<75>>`.
+Those sequences expect 130, 2, 143, 1, 78, 75, 4, 9, 1, 1, 255, 130, 76, 130, 143, and 75.
+A single-sequence config leaves `Sweep` false and keeps its own `Expected`.
+The sweep config's `Expected` is unused, because each named sequence carries its own status.
+`formal/CheckOrder-broken-signal.lean` lets 143 outrank 130.
+Lean rejects `sigint_wins` on that file because `decide` proves it false.
+`formal/CheckOrder-broken-usage.lean` lets 1 outrank 2.
+Lean rejects `usage_before_failure` on that file because `decide` proves it false.
+`formal/CheckOrder-broken-term.lean` lets 2 outrank 143.
+Lean rejects `term_when_no_interrupt` on that file.
+`formal/CheckOrder-broken-failure.lean` lets 78 outrank 1.
+Lean rejects `failure_before_refusal` on that file.
+`formal/CheckOrder-broken-refusal.lean` lets 4 outrank 78.
+Lean rejects `refusal_before_other` on that file.
+`formal/CheckOrder-broken-examples.lean` lets 75 outrank 4.
+Lean rejects `examples` on that file.
+`formal/CheckOrder-broken-signal.cfg` sets `LastSignal`, so a later 143 replaces 130.
+The model checker reports that `ResultIsExpected` is violated, and the finished state has `best = 143`.
+`formal/CheckOrder-broken-usage.cfg` sets `FailureBeforeUsage`, so 1 stays ahead of a later 2.
+The model checker reports that `ResultIsExpected` is violated, and the finished state has `best = 1`.
+`zig build formal` runs `formal/CheckOrder.lean` and the six broken Lean files.
+That step runs the model checker on `formal/CheckOrder.cfg`, `formal/CheckOrder-ranks.cfg`, `formal/CheckOrder-usage.cfg`, and the two broken configs.
+Each model-checker invocation passes `-noGenerateSpecTE`.
+The listing-type checks stay in that same step.

@@ -323,6 +323,49 @@ pub fn build(b: *std.Build) void {
     formal.dependOn(&lean_run.step);
     addListingLean(b, formal, &lean_install.step, "StampType.lean", false);
     addListingLean(b, formal, &lean_install.step, "LeanInstall.lean", false);
+    addListingLean(b, formal, &lean_install.step, "CheckOrder.lean", false);
+    const lean_order_signal = b.addSystemCommand(&.{ "lean", "CheckOrder-broken-signal.lean" });
+    lean_order_signal.setCwd(b.path("formal"));
+    lean_order_signal.has_side_effects = true;
+    lean_order_signal.step.dependOn(&lean_install.step);
+    lean_order_signal.expectExitCode(1);
+    lean_order_signal.expectStdOutMatch("Tactic `decide` proved");
+    formal.dependOn(&lean_order_signal.step);
+    const lean_order_usage = b.addSystemCommand(&.{ "lean", "CheckOrder-broken-usage.lean" });
+    lean_order_usage.setCwd(b.path("formal"));
+    lean_order_usage.has_side_effects = true;
+    lean_order_usage.step.dependOn(&lean_install.step);
+    lean_order_usage.expectExitCode(1);
+    lean_order_usage.expectStdOutMatch("Tactic `decide` proved");
+    formal.dependOn(&lean_order_usage.step);
+    const lean_order_term = b.addSystemCommand(&.{ "lean", "CheckOrder-broken-term.lean" });
+    lean_order_term.setCwd(b.path("formal"));
+    lean_order_term.has_side_effects = true;
+    lean_order_term.step.dependOn(&lean_install.step);
+    lean_order_term.expectExitCode(1);
+    lean_order_term.expectStdOutMatch("Tactic `decide` proved");
+    formal.dependOn(&lean_order_term.step);
+    const lean_order_failure = b.addSystemCommand(&.{ "lean", "CheckOrder-broken-failure.lean" });
+    lean_order_failure.setCwd(b.path("formal"));
+    lean_order_failure.has_side_effects = true;
+    lean_order_failure.step.dependOn(&lean_install.step);
+    lean_order_failure.expectExitCode(1);
+    lean_order_failure.expectStdOutMatch("Tactic `decide` proved");
+    formal.dependOn(&lean_order_failure.step);
+    const lean_order_refusal = b.addSystemCommand(&.{ "lean", "CheckOrder-broken-refusal.lean" });
+    lean_order_refusal.setCwd(b.path("formal"));
+    lean_order_refusal.has_side_effects = true;
+    lean_order_refusal.step.dependOn(&lean_install.step);
+    lean_order_refusal.expectExitCode(1);
+    lean_order_refusal.expectStdOutMatch("Tactic `decide` proved");
+    formal.dependOn(&lean_order_refusal.step);
+    const lean_order_examples = b.addSystemCommand(&.{ "lean", "CheckOrder-broken-examples.lean" });
+    lean_order_examples.setCwd(b.path("formal"));
+    lean_order_examples.has_side_effects = true;
+    lean_order_examples.step.dependOn(&lean_install.step);
+    lean_order_examples.expectExitCode(1);
+    lean_order_examples.expectStdOutMatch("Tactic `decide` proved");
+    formal.dependOn(&lean_order_examples.step);
     for ([_][]const u8{
         "broken/DirStays.lean",
         "broken/FileLeaves.lean",
@@ -336,9 +379,9 @@ pub fn build(b: *std.Build) void {
     }) |file| addListingLean(b, formal, &lean_install.step, file, true);
     const tla_jar = b.option([]const u8, "tla2tools", "Path to tla2tools.jar") orelse "tla2tools.jar";
     const tla_run = b.addSystemCommand(&.{
-        "java",     "-cp",                    tla_jar,                  "tlc2.TLC",
-        "-workers", "1",                      "-metadir",               ".zig-cache/tlc-summary",
-        "-config",  "formal/SummaryLink.cfg", "formal/SummaryLink.tla",
+        "java",                   "-cp",     tla_jar,                  "tlc2.TLC",
+        "-workers",               "1",       "-noGenerateSpecTE",      "-metadir",
+        ".zig-cache/tlc-summary", "-config", "formal/SummaryLink.cfg", "formal/SummaryLink.tla",
     });
     tla_run.setCwd(b.path("."));
     tla_run.has_side_effects = true;
@@ -352,6 +395,11 @@ pub fn build(b: *std.Build) void {
     addListingTlc(b, formal, tla_jar, "formal/LeanInstall.tla", "formal/LeanInstall.cfg", ".zig-cache/tlc-lean-install", 0, "");
     addListingTlc(b, formal, tla_jar, "formal/LeanInstall.tla", "formal/LeanInstall-broken-parallel.cfg", ".zig-cache/tlc-lean-install-parallel", 12, "Invariant ProofsWaitForInstall is violated");
     addListingTlc(b, formal, tla_jar, "formal/LeanInstall.tla", "formal/LeanInstall-broken-failed.cfg", ".zig-cache/tlc-lean-install-failed", 12, "Invariant FailedInstallHoldsProofs is violated");
+    addListingTlc(b, formal, tla_jar, "formal/CheckOrder.tla", "formal/CheckOrder.cfg", ".zig-cache/tlc-check-order", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/CheckOrder.tla", "formal/CheckOrder-ranks.cfg", ".zig-cache/tlc-check-order-ranks", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/CheckOrder.tla", "formal/CheckOrder-usage.cfg", ".zig-cache/tlc-check-order-usage", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/CheckOrder.tla", "formal/CheckOrder-broken-signal.cfg", ".zig-cache/tlc-check-order-broken-signal", 12, "Invariant ResultIsExpected is violated");
+    addListingTlc(b, formal, tla_jar, "formal/CheckOrder.tla", "formal/CheckOrder-broken-usage.cfg", ".zig-cache/tlc-check-order-broken-usage", 12, "Invariant ResultIsExpected is violated");
 
     const test_step = b.step("test", "Run Zig unit tests for eb-pipeline modules");
     for ([_]*std.Build.Module{
