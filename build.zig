@@ -326,6 +326,34 @@ pub fn build(b: *std.Build) void {
     addListingLean(b, formal, &lean_install.step, "CheckOrder.lean", false);
     addListingLean(b, formal, &lean_install.step, "ResultDuration.lean", false);
     addListingLean(b, formal, &lean_install.step, "LockOpen.lean", false);
+    addListingLean(b, formal, &lean_install.step, "RunPull.lean", false);
+    for ([_][]const u8{
+        "RunPull-broken-needs-plan.lean",
+        "RunPull-broken-cpu.lean",
+        "RunPull-broken-agent.lean",
+        "RunPull-broken-plain.lean",
+        "RunPull-broken-reported.lean",
+        "RunPull-broken-elsewhere.lean",
+        "RunPull-broken-failed.lean",
+        "RunPull-broken-cores.lean",
+        "RunPull-broken-slurm-cores.lean",
+        "RunPull-broken-slurm-mem.lean",
+        "RunPull-broken-mem.lean",
+        "RunPull-broken-floor.lean",
+        "RunPull-broken-limit.lean",
+        "RunPull-broken-zero-mem.lean",
+        "RunPull-broken-worker.lean",
+        "RunPull-broken-footprint.lean",
+        "RunPull-broken-mask.lean",
+    }) |file| {
+        const lean_pull = b.addSystemCommand(&.{ "lean", file });
+        lean_pull.setCwd(b.path("formal"));
+        lean_pull.has_side_effects = true;
+        lean_pull.step.dependOn(&lean_install.step);
+        lean_pull.expectExitCode(1);
+        lean_pull.expectStdOutMatch("Tactic `decide` proved");
+        formal.dependOn(&lean_pull.step);
+    }
     const lean_order_signal = b.addSystemCommand(&.{ "lean", "CheckOrder-broken-signal.lean" });
     lean_order_signal.setCwd(b.path("formal"));
     lean_order_signal.has_side_effects = true;
@@ -497,6 +525,24 @@ pub fn build(b: *std.Build) void {
     tla_run.setCwd(b.path("."));
     tla_run.has_side_effects = true;
     formal.dependOn(&tla_run.step);
+    addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull.cfg", ".zig-cache/tlc-run-pull", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-needs-plan.cfg", ".zig-cache/tlc-run-pull-needs-plan", 12, "Invariant PullNeedsShardPlan is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-cpu.cfg", ".zig-cache/tlc-run-pull-cpu", 12, "Invariant CpuPrerequisitesRefused is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-agent.cfg", ".zig-cache/tlc-run-pull-agent", 12, "Invariant OneKindOfNodeIsPulled is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-plain.cfg", ".zig-cache/tlc-run-pull-plain", 12, "Invariant WithoutPullUnitsStay is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-reported.cfg", ".zig-cache/tlc-run-pull-reported", 12, "Invariant ReportedLineIsFinalized is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-elsewhere.cfg", ".zig-cache/tlc-run-pull-elsewhere", 12, "Invariant UnreportedCleanAgentIsElsewhere is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-failed.cfg", ".zig-cache/tlc-run-pull-failed", 12, "Invariant UnreportedFailedAgentNamesAgent is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-cores.cfg", ".zig-cache/tlc-run-pull-cores", 12, "Invariant GivenCoresAreKept is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-slurm-cores.cfg", ".zig-cache/tlc-run-pull-slurm-cores", 12, "Invariant SlurmCoresFillAbsentCores is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-slurm-mem.cfg", ".zig-cache/tlc-run-pull-slurm-mem", 12, "Invariant SlurmMemoryFillsAbsentMemory is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-mem.cfg", ".zig-cache/tlc-run-pull-mem", 12, "Invariant GivenMemoryIsKept is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-floor.cfg", ".zig-cache/tlc-run-pull-floor", 12, "Invariant AbsentCoresAtLeastOne is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-limit.cfg", ".zig-cache/tlc-run-pull-limit", 12, "Invariant AbsentCoresFitLimit is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-zero-mem.cfg", ".zig-cache/tlc-run-pull-zero-mem", 12, "Invariant ExplicitZeroMemoryIsKept is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-worker.cfg", ".zig-cache/tlc-run-pull-worker", 12, "Invariant RewrittenRunIdIsRefused is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-footprint.cfg", ".zig-cache/tlc-run-pull-footprint", 12, "Invariant PulledFootprintIsTheSum is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-mask.cfg", ".zig-cache/tlc-run-pull-mask", 12, "Invariant FullAffinityMaskIsCounted is violated");
     addListingTlc(b, formal, tla_jar, "formal/StampType.tla", "formal/StampType.cfg", ".zig-cache/tlc-listing", 0, "");
     addListingTlc(b, formal, tla_jar, "formal/StampType.tla", "formal/StampType-broken-dir.cfg", ".zig-cache/tlc-listing-dir", 12, "Invariant ListedDirectoryStays is violated");
     addListingTlc(b, formal, tla_jar, "formal/StampType.tla", "formal/StampType-broken-other.cfg", ".zig-cache/tlc-listing-other", 12, "Invariant ListedOtherLeaves is violated");

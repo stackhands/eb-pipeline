@@ -280,3 +280,95 @@ The model checker reports that `FifoPeerStays` is violated.
 `admissionLock` and `holdRotateLock` in `zig/run.zig`, `lock` in `zig/install.zig`, `apply` in `zig/easyblocks_pins.zig`, `MetricsGuard.init` in `zig/eb_cvmfs.zig` and `commitPinsStepInner` in `zig/exec.zig` use `openLock`.
 `collect` in `zig/staging.zig` opens a reaped staging lock with `openLock`.
 `Staging.open` creates its lock through `openLock` and keeps `O_EXCL`, so an existing name returns errno 17 without being opened.
+
+## Run pull
+
+`formal/RunPull.lean` covers `pullUnit` in `zig/eb_pipeline.zig`, `unreportedPull` in `zig/run.zig`, `admittedFootprint` in `zig/plan.zig`, and `workerName`, `maskCores`, `affinityCores`, `allocationCores` and `allocationMem` in `zig/fill.zig`.
+`formal/RunPull.tla` is the Temporal Logic of Actions model of those functions.
+`pull_without_shard_plan_is_refused` states that `--pull` without `--shard-plan` is refused for either value of the role flag.
+`cpu_prerequisites_are_refused` states that a shard plan whose units do not share one role is refused.
+`one_kind_of_node_is_pulled` states that a shard plan of one kind of node is pulled.
+`without_pull_units_stay` states that a run without `--pull` keeps its units for every plan and every role flag.
+`reported_line_is_finalized` states that a reported line is finalized for either agent exit.
+`unreported_line_of_a_clean_agent_is_elsewhere` states that an unreported line of an agent that exits 0 is elsewhere.
+`unreported_line_of_a_failed_agent_names_the_agent` states that an unreported line of a failed agent names the agent.
+`given_cores_are_kept` states that given cores win over `SLURM_CPUS_ON_NODE`.
+`slurm_cores_fill_absent_cores` states that a positive `SLURM_CPUS_ON_NODE` fills absent cores, and that a zero count does not.
+`slurm_memory_fills_absent_memory` states that a positive `SLURM_MEM_PER_NODE` fills absent memory, and that a zero count does not.
+`given_memory_is_kept` states that given memory wins over `SLURM_MEM_PER_NODE`.
+`absent_cores_are_at_least_one` states that a missing core count, including a `SLURM_CPUS_ON_NODE` of 0, is at least 1.
+`absent_cores_fit_u32` states that the same count is at most 4294967295.
+That bound is `2^32 - 1`, the largest core count `allocationCores` in `zig/fill.zig` passes on.
+`given_zero_memory_is_kept` states that an explicit memory of 0 stays 0.
+`rewritten_run_id_is_refused` states that `workerName` rewrites `+`, `:` and `@` to `_`, cuts a 65-character id to 64, and that `--pull` refuses those ids.
+`workerName("pr-1234.rome+gpu")`, `workerName("pr-1234.rome:gpu")` and `workerName("pr-1234.rome@gpu")` are `pr-1234.rome_gpu`.
+`workerName` of 65 `a` characters is 64 `a` characters, and `--pull` refuses that 65-character id.
+`workerName("run/7-cpu")` is `run_7-cpu`, and `workerName("/x")` is `n_x`.
+`pulled_footprint_is_the_sum` states that a pulled unit admits the saturating sum of the footprints that are present, plus `default_footprint` for each missing one.
+Footprints 111 and 222 admit 333 when `default_footprint` is 10.
+A footprint of 111 and a missing footprint admit 121.
+Two missing footprints admit 20.
+A unit with no footprint and a missing count of 0 admits one `default_footprint`.
+The sum of `2^64 - 1` and 1 stays `2^64 - 1`.
+`full_affinity_mask_is_counted` states that `maskCores` sums the set bits of sixteen 64-bit words.
+Sixteen words of 64 set bits count as 1024, and clearing one bit counts as 1023.
+A failed affinity read counts as 1.
+A two-bit word counts as 2.
+Each of those theorems has a broken Lean file `formal/RunPull-broken-*.lean`.
+Lean rejects each broken file because `decide` proves the theorem false.
+`formal/RunPull-broken-floor.lean` drops the floor of 1.
+`formal/RunPull-broken-limit.lean` drops the bound of 4294967295.
+`formal/RunPull-broken-zero-mem.lean` replaces an explicit 0 with a positive `SLURM_MEM_PER_NODE`.
+On Lean 4.34.1, `decide` alone rejects a theorem that names a free variable.
+Those theorems use `decide +revert`, which is still the kernel decision procedure.
+`formal/RunPull.tla` extends `Integers`, `Sequences` and `FiniteSets`.
+`Integers` defines the comparisons on the core and memory counts.
+`Sequences` defines the worker-name characters.
+`FiniteSets` defines the count of affinity bits.
+A run id in that model is a sequence of characters, because the model checker does not apply a string as a function.
+`PullNeedsShardPlan` requires `--pull` without `--shard-plan` to be refused.
+`CpuPrerequisitesRefused` requires a plan with CPU prerequisites to be refused.
+`OneKindOfNodeIsPulled` requires a plan of one kind of node to be pulled.
+`WithoutPullUnitsStay` requires a run without `--pull` to keep its units.
+`ReportedLineIsFinalized` requires a reported line to be finalized.
+`UnreportedCleanAgentIsElsewhere` requires an unreported line of a clean agent to be elsewhere.
+`UnreportedFailedAgentNamesAgent` requires an unreported line of a failed agent to name the agent.
+`GivenCoresAreKept` requires given cores to be kept.
+`SlurmCoresFillAbsentCores` requires a positive Slurm core count to fill absent cores.
+`SlurmMemoryFillsAbsentMemory` requires a positive Slurm memory to fill absent memory.
+`GivenMemoryIsKept` requires given memory to be kept.
+`AbsentCoresAtLeastOne` requires a finished allocation with no given cores and no positive Slurm cores to state at least 1 core.
+`AbsentCoresFitLimit` requires that same allocation to state at most `CoreLimit`.
+`CoreLimit` is 8, a stand-in for 4294967295, because the model checker stores integers only through `2^31 - 1`.
+`seenCores` is 0, 4 or 9, so the model has a seen count below and above that limit.
+`ExplicitZeroMemoryIsKept` requires an explicit memory of 0 to stay 0.
+`RewrittenRunIdIsRefused` requires `workerName` to rewrite `pr-1234.rome+gpu`, `pr-1234.rome:gpu` and `pr-1234.rome@gpu` to `pr-1234.rome_gpu`, to cut 65 `a` characters to 64, and to refuse those ids under `--pull`.
+It also requires `run/7-cpu` to become `run_7-cpu` and `/x` to become `n_x`.
+`PulledFootprintIsTheSum` requires the admissions 333, 121 and 20, and the sums of the pairs drawn from 1, 2 and 3.
+A unit with no footprint and a missing count of 0 admits the default of 10.
+`FullAffinityMaskIsCounted` requires the set of bit indices `0..1023` to count as 1024 and that set without `0` to count as 1023.
+A failed affinity read counts as 1, and a set of two bits counts as 2.
+The model checker cannot store a 64-bit word, because its integers stop at `2^31 - 1`.
+Lean sums the popcounts of the sixteen words.
+`hasGivenMem` separates an explicit memory from an absent one, and an absent memory is -1.
+The good config sets every broken constant false.
+`formal/RunPull.cfg` generated 3072 initial states, 9216 states in all, and 6144 distinct states, at depth 2.
+Each `formal/RunPull-broken-*.cfg` sets one broken constant true, and the model checker reports a violation of the matching invariant.
+`formal/RunPull-broken-needs-plan.cfg` sets `PullWithoutPlan`, so `--pull` without `--shard-plan` becomes the agent.
+`formal/RunPull-broken-plain.cfg` sets `DropUnits`, so a run without `--pull` becomes the agent.
+`formal/RunPull-broken-cpu.cfg` sets `PullMixed`, so a plan with CPU prerequisites becomes the agent.
+`formal/RunPull-broken-agent.cfg` sets `KeepUnits`, so a plan of one kind of node stays as separate units.
+`formal/RunPull-broken-reported.cfg` sets `SkipReported`, so a reported line is elsewhere.
+`formal/RunPull-broken-elsewhere.cfg` sets `FinalizeUnreported`, so an unreported line of a clean agent is finalized.
+`formal/RunPull-broken-failed.cfg` sets `ElsewhereOnFailure`, so an unreported line of a failed agent is elsewhere.
+`formal/RunPull-broken-cores.cfg` sets `SlurmOverridesCores`, so a Slurm core count replaces given cores.
+`formal/RunPull-broken-slurm-cores.cfg` sets `IgnoreSlurmCores`, so absent cores ignore a positive Slurm count.
+`formal/RunPull-broken-slurm-mem.cfg` sets `IgnoreSlurmMem`, so absent memory ignores a positive Slurm count.
+`formal/RunPull-broken-mem.cfg` sets `SlurmOverridesMem`, so a Slurm memory replaces given memory.
+`formal/RunPull-broken-floor.cfg` sets `ZeroAbsentCores`, so absent cores with no positive Slurm count become 0.
+`formal/RunPull-broken-limit.cfg` sets `UnboundSeen`, so a seen count of 9 stays 9.
+`formal/RunPull-broken-zero-mem.cfg` sets `SlurmOverridesZeroMem`, so a positive Slurm memory replaces an explicit memory of 0.
+`formal/RunPull-broken-worker.cfg` sets `AcceptRewrittenId`, so `--pull` starts an agent for `pr-1234.rome+gpu` and for a 65-character id.
+`formal/RunPull-broken-footprint.cfg` sets `MaxFootprint`, so footprints 111 and 222 admit 222, and two missing footprints admit one default.
+`formal/RunPull-broken-mask.cfg` sets `OverflowMask`, so a count of 1024 becomes 0 and a count of 1023 stays 1023.
+`zig build formal -Dtla2tools=/path/to/tla2tools.jar --summary all` runs these checks.

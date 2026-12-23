@@ -120,11 +120,19 @@ pub const Unit = struct {
     role: resolve.Role,
     lines: []const list_mod.ListLine,
     footprint: ?u64 = null,
+    missing_footprints: u32 = 0,
     /// The lines `eb` runs, one for each of `lines`, when `stack shard
     /// --materialize` wrote the unit's `.local.list`. `lines` stays the
     /// line's identity, for logs, selection and resume.
     exec_lines: ?[]const list_mod.ListLine = null,
     waves: []const []const usize = &.{},
+
+    /// An uncollapsed unit leaves `missing_footprints` at 0, so a null footprint is one default.
+    pub fn admittedFootprint(self: *const Unit, default_footprint: ?u64) u64 {
+        const d = default_footprint orelse 0;
+        if (self.footprint == null and self.missing_footprints == 0) return d;
+        return (self.footprint orelse 0) +| (d *| @as(u64, self.missing_footprints));
+    }
 
     /// The line `eb` runs for `lines[i]`.
     pub fn execLine(self: *const Unit, i: usize) list_mod.ListLine {
@@ -1244,6 +1252,51 @@ pub const Planner = struct {
         } };
     }
 
+    /// The allocation of a run that pulls its tasks: the node agent, which
+    /// asks `eb-stack stack fill` what to build and reads the items of the
+    /// batch's spec file.
+    pub fn buildFillCmd(
+        self: *const Planner,
+        a: Allocator,
+        unit: *const Unit,
+        batch: *const BuildBatch,
+        runner_bin: []const u8,
+        plan_dir: []const u8,
+        worker: []const u8,
+    ) !Result(Cmd) {
+        const role = unit.role;
+        const dir = try self.batchDir(a, unit.name, batch.index);
+        const inner = [_][]const u8{
+            runner_bin,
+            "run-fill",
+            "--spec",
+            try std.fs.path.join(a, &.{ dir, "spec.json" }),
+            "--report",
+            try std.fs.path.join(a, &.{ dir, "report.json" }),
+            "--plan-dir",
+            plan_dir,
+            "--worker",
+            worker,
+            "--eb-stack",
+            tools.Tool.eb_stack.bin(self.site()),
+        };
+        var env = try self.scope.hardwareEnv(a, role);
+        const re = try self.routeEnv(a, role, "build");
+        try env.extend(a, &re);
+        const w = switch (try self.wrapped(a, role, "build", &inner, true)) {
+            .ok => |v| v,
+            .err => |f| return .{ .err = f },
+        };
+        var total_lines: usize = 0;
+        for (batch.waves) |wave| total_lines += wave.len;
+        return .{ .ok = .{
+            .name = try std.fmt.allocPrint(a, "build-fill:{s}", .{unit.name}),
+            .argv = w,
+            .env = env,
+            .note = try std.fmt.allocPrint(a, "node agent {s} pulls up to {d} line(s) from {s}", .{ worker, total_lines, plan_dir }),
+        } };
+    }
+
     pub fn keepFailedCmd(self: *const Planner, a: Allocator, st: []const u8, status: []const u8) !Result(Cmd) {
         const inner = [_][]const u8{
             tools.Tool.eb_keep_logs.bin(self.site()),
@@ -2224,7 +2277,7 @@ pub fn buildPlan(
         } else {
             var cmds: std.ArrayList(Cmd) = .empty;
             for (units) |u| {
-                const fp = u.footprint orelse adm.default_footprint orelse 0;
+                const fp = u.admittedFootprint(adm.default_footprint);
                 switch (try p.admissionCmd(a, u.name, fp)) {
                     .ok => |c| try cmds.append(a, c),
                     .err => |f| return .{ .err = f },

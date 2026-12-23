@@ -32,7 +32,11 @@ pub const Options = struct {
     report_path: []const u8,
     plan_dir: []const u8,
     worker: []const u8,
-    cores: u32,
+    /// Cores of the allocation. Null takes `SLURM_CPUS_ON_NODE`, and
+    /// without it the cores this process may run on.
+    cores: ?u32 = null,
+    /// Memory of the allocation in MiB. Null takes `SLURM_MEM_PER_NODE`
+    /// when it is set.
     mem_mb: ?u64 = null,
     /// Seconds the allocation runs in all, counted from the start of the agent.
     walltime_s: ?u64 = null,
@@ -165,6 +169,142 @@ fn specFromSchedule(a: Allocator, text: []const u8, path: []const u8, log_dir: [
         });
     }
     return .{ .ok = try slots.toOwnedSlice(a) };
+}
+
+/// A task of a spec file: the task id and the item that builds it.
+pub const SpecTask = struct {
+    task: []const u8,
+    item: batch.BatchItem,
+};
+
+/// The spec file `run-fill --spec` reads for `tasks`.
+pub fn serializeSpec(a: Allocator, tasks: []const SpecTask) Allocator.Error![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(a, "{\n  \"tasks\": [");
+    for (tasks, 0..) |entry, ti| {
+        if (ti > 0) try out.append(a, ',');
+        try out.appendSlice(a, "\n    {\n      \"task\": ");
+        try eb.writeJsonString(&out, a, entry.task);
+        try out.appendSlice(a, ",\n      \"stem\": ");
+        try eb.writeJsonString(&out, a, entry.item.stem);
+        try out.appendSlice(a, ",\n      \"argv\": [");
+        for (entry.item.argv, 0..) |arg, ai| {
+            if (ai > 0) try out.appendSlice(a, ", ");
+            try eb.writeJsonString(&out, a, arg);
+        }
+        try out.appendSlice(a, "],\n      \"env\": {");
+        var keys: std.ArrayList([]const u8) = .empty;
+        var it = entry.item.env.iterator();
+        while (it.next()) |ent| try keys.append(a, ent.key_ptr.*);
+        std.mem.sort([]const u8, keys.items, {}, struct {
+            fn lt(_: void, x: []const u8, y: []const u8) bool {
+                return std.mem.order(u8, x, y) == .lt;
+            }
+        }.lt);
+        for (keys.items, 0..) |k, ki| {
+            if (ki > 0) try out.appendSlice(a, ", ");
+            try eb.writeJsonString(&out, a, k);
+            try out.appendSlice(a, ": ");
+            try eb.writeJsonString(&out, a, entry.item.env.get(k).?);
+        }
+        try out.appendSlice(a, "},\n      \"log_path\": ");
+        try eb.writeJsonString(&out, a, entry.item.log_path);
+        try out.appendSlice(a, "\n    }");
+    }
+    try out.appendSlice(a, "\n  ]\n}\n");
+    return out.toOwnedSlice(a);
+}
+
+/// A task of a plan's `schedule.json`: its id and its build-list line.
+pub const ScheduleTask = struct {
+    id: []const u8,
+    text: []const u8,
+};
+
+pub const ScheduleTasks = union(enum) { ok: []ScheduleTask, err: []u8 };
+
+/// Read the ids and lines of `plan_dir/schedule.json`.
+pub fn scheduleTasks(a: Allocator, plan_dir: []const u8) Allocator.Error!ScheduleTasks {
+    const path = try std.fs.path.join(a, &.{ plan_dir, "schedule.json" });
+    const raw = eb.readTextFile(a, path, 64 * 1024 * 1024) catch {
+        return .{ .err = try std.fmt.allocPrint(a, "cannot read {s}; `eb-stack stack shard` of 0.20.0 or later writes it", .{path}) };
+    };
+    const val = std.json.parseFromSliceLeaky(std.json.Value, a, raw, .{}) catch |e| {
+        return .{ .err = try std.fmt.allocPrint(a, "invalid schedule {s}: {s}", .{ path, @errorName(e) }) };
+    };
+    const list = if (val == .object) val.object.get("tasks") else null;
+    if (list == null or list.? != .array) {
+        return .{ .err = try std.fmt.allocPrint(a, "invalid schedule {s}: tasks must be array", .{path}) };
+    }
+    var out: std.ArrayList(ScheduleTask) = .empty;
+    for (list.?.array.items) |task_val| {
+        const id = if (task_val == .object) task_val.object.get("id") else null;
+        const text = if (task_val == .object) task_val.object.get("text") else null;
+        if (id == null or text == null or id.? != .string or text.? != .string) {
+            return .{ .err = try std.fmt.allocPrint(a, "invalid schedule {s}: id and text must be strings", .{path}) };
+        }
+        try out.append(a, .{ .id = id.?.string, .text = text.?.string });
+    }
+    return .{ .ok = try out.toOwnedSlice(a) };
+}
+
+/// The id of the first task of `tasks` whose line is `line`.
+pub fn taskOfLine(tasks: []const ScheduleTask, line: []const u8) ?[]const u8 {
+    for (tasks) |t| {
+        if (std.mem.eql(u8, std.mem.trim(u8, t.text, " \t\r\n"), line)) return t.id;
+    }
+    return null;
+}
+
+/// A worker name `stack fill` accepts, made from `raw`: at most 64 of
+/// letters, digits, `.`, `_` and `-`, starting with a letter or digit.
+pub fn workerName(a: Allocator, raw: []const u8) Allocator.Error![]u8 {
+    const cleaned = try stemOf(a, raw);
+    const starts_plain = cleaned.len > 0 and std.ascii.isAlphanumeric(cleaned[0]);
+    const named = if (starts_plain) cleaned else try std.fmt.allocPrint(a, "n{s}", .{cleaned});
+    return named[0..@min(named.len, 64)];
+}
+
+fn envNumber(comptime T: type, env_map: zc.env.Env, name: []const u8) ?T {
+    const text = env_map.get(name) orelse return null;
+    return std.fmt.parseInt(T, std.mem.trim(u8, text, " \t\r\n"), 10) catch null;
+}
+
+pub fn maskCores(set: linux.cpu_set_t) usize {
+    var n: usize = 0;
+    for (set) |word| n += @popCount(word);
+    return n;
+}
+
+/// Zig 0.17.1 `CPU_COUNT` returns a 10-bit integer and panics when all 1024 affinity bits are set.
+fn affinityCores() usize {
+    if (@import("builtin").os.tag != .linux) return std.Thread.getCpuCount() catch 1;
+    const set = std.posix.sched_getaffinity(0) catch return 1;
+    return maskCores(set);
+}
+
+/// The cores the agent states.
+/// `--cores` is kept.
+/// Otherwise a positive `SLURM_CPUS_ON_NODE` is kept.
+/// Otherwise the cores this process may run on, at least 1 and at most
+/// the largest `u32`, which is the width of `--cores` on `stack fill`.
+pub fn allocationCores(given: ?u32, slurm: ?u32, seen: usize) u32 {
+    if (given) |n| return n;
+    if (slurm) |n| {
+        if (n > 0) return n;
+    }
+    return @intCast(@min(@max(seen, 1), std.math.maxInt(u32)));
+}
+
+/// The memory the agent states.
+/// `--mem-mb` is kept, including 0.
+/// Otherwise a positive `SLURM_MEM_PER_NODE` is stated, and 0 is omitted.
+pub fn allocationMem(given: ?u64, slurm: ?u64) ?u64 {
+    if (given) |m| return m;
+    if (slurm) |m| {
+        if (m > 0) return m;
+    }
+    return null;
 }
 
 /// One task of a `stack fill` answer.
@@ -309,6 +449,10 @@ pub fn execute(a: Allocator, opts: Options, env_map: zc.env.Env) !batch.ExecResu
     };
     for (slots) |*slot| slot.env_map = env_map;
 
+    const seen = affinityCores();
+    const cores: u32 = allocationCores(opts.cores, envNumber(u32, env_map, "SLURM_CPUS_ON_NODE"), seen);
+    const mem_mb: ?u64 = allocationMem(opts.mem_mb, envNumber(u64, env_map, "SLURM_MEM_PER_NODE"));
+
     batch.installSignalHandlers();
 
     const out_path = try std.fmt.allocPrint(a, "{s}.fill.out", .{opts.report_path});
@@ -325,9 +469,9 @@ pub fn execute(a: Allocator, opts: Options, env_map: zc.env.Env) !batch.ExecResu
     while (batch.interruptedSig() == null) {
         var argv: std.ArrayList([]const u8) = .empty;
         try argv.appendSlice(a, &.{ opts.eb_stack, "stack", "fill", "--json", "--plan-dir", opts.plan_dir, "--worker", opts.worker });
-        try argv.appendSlice(a, &.{ "--cores", try std.fmt.allocPrint(a, "{d}", .{opts.cores}) });
+        try argv.appendSlice(a, &.{ "--cores", try std.fmt.allocPrint(a, "{d}", .{cores}) });
         try argv.appendSlice(a, &.{ "--lease", try std.fmt.allocPrint(a, "{d}", .{opts.lease_s}) });
-        if (opts.mem_mb) |m| try argv.appendSlice(a, &.{ "--mem-mb", try std.fmt.allocPrint(a, "{d}", .{m}) });
+        if (mem_mb) |m| try argv.appendSlice(a, &.{ "--mem-mb", try std.fmt.allocPrint(a, "{d}", .{m}) });
         if (opts.profiles) |p| try argv.appendSlice(a, &.{ "--profiles", p });
         if (opts.walltime_s) |total| {
             const used: u64 = @intCast((eb.monoNanos() -| started_ns) / 1_000_000_000);
@@ -499,4 +643,74 @@ test "a schedule gives each task an eb call and a log named for its id" {
         \\{"tasks":[{"id":"M:a/1","text":"a.eb"},{"id":"M_a_1","text":"b.eb"}]}
     , "schedule.json", "logs", "eb");
     try std.testing.expect(clash == .err);
+}
+
+test "a full affinity mask counts every bit" {
+    if (@import("builtin").os.tag != .linux) return;
+    const t = std.testing;
+    const full: linux.cpu_set_t = @splat(std.math.maxInt(usize));
+    try t.expectEqual(@as(usize, 1024), linux.CPU_SETSIZE * 8);
+    try t.expectEqual(@as(usize, 1024), maskCores(full));
+    var almost = full;
+    almost[0] = std.math.maxInt(usize) - 1;
+    try t.expectEqual(@as(usize, 1023), maskCores(almost));
+}
+
+test "a worker name is made plain and short" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqualStrings("run_7-cpu", try workerName(a, "run/7-cpu"));
+    try std.testing.expectEqualStrings("n_x", try workerName(a, "/x"));
+    try std.testing.expectEqualStrings("pr-1234.rome_gpu", try workerName(a, "pr-1234.rome+gpu"));
+    try std.testing.expectEqualStrings("pr-1234.rome_gpu", try workerName(a, "pr-1234.rome:gpu"));
+    try std.testing.expectEqualStrings("pr-1234.rome_gpu", try workerName(a, "pr-1234.rome@gpu"));
+    try std.testing.expectEqualStrings("pr-1234.rome_gpu", try workerName(a, "pr-1234.rome_gpu"));
+    const cut_src: [65]u8 = @splat('b');
+    try std.testing.expectEqualStrings(cut_src[0..64], try workerName(a, &cut_src));
+    const long: [80]u8 = @splat('a');
+    try std.testing.expectEqual(@as(usize, 64), (try workerName(a, &long)).len);
+}
+
+test "a written spec reads back with its task ids" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const argv = [_][]const u8{ "eb", "a-1.0.eb" };
+    const tasks = [_]SpecTask{.{
+        .task = "M:a/1.0",
+        .item = .{ .stem = "a-1.0", .argv = &argv, .env = .{}, .log_path = "logs/a.log" },
+    }};
+    const text = try serializeSpec(a, &tasks);
+    const back = try parseSpec(a, text, "spec.json");
+    try std.testing.expect(back == .ok);
+    try std.testing.expectEqualStrings("M:a/1.0", back.ok[0].task);
+    try std.testing.expectEqualStrings("a-1.0.eb", back.ok[0].item.argv[1]);
+}
+
+test "the agent takes its cores and memory from the allocation when they are absent" {
+    try std.testing.expectEqual(@as(u32, 6), allocationCores(6, 12, 4));
+    try std.testing.expectEqual(@as(u32, 12), allocationCores(null, 12, 4));
+    try std.testing.expectEqual(@as(u32, 4), allocationCores(null, 0, 4));
+    try std.testing.expectEqual(@as(u32, 4), allocationCores(null, null, 4));
+    try std.testing.expectEqual(@as(u32, 1), allocationCores(null, null, 0));
+    try std.testing.expectEqual(@as(u32, 1), allocationCores(null, 0, 0));
+    try std.testing.expectEqual(std.math.maxInt(u32), allocationCores(null, null, @as(usize, std.math.maxInt(u32)) + 1));
+    try std.testing.expectEqual(std.math.maxInt(u32), allocationCores(null, 0, @as(usize, std.math.maxInt(u32)) + 8));
+    try std.testing.expectEqual(@as(u32, 0), allocationCores(0, 12, 4));
+    try std.testing.expectEqual(@as(?u64, 900), allocationMem(900, 2048));
+    try std.testing.expectEqual(@as(?u64, 2048), allocationMem(null, 2048));
+    try std.testing.expectEqual(@as(?u64, null), allocationMem(null, 0));
+    try std.testing.expectEqual(@as(?u64, null), allocationMem(null, null));
+    try std.testing.expectEqual(@as(?u64, 0), allocationMem(0, 2048));
+}
+
+test "a schedule line names its task" {
+    const tasks = [_]ScheduleTask{
+        .{ .id = "L1", .text = "A-1.0.eb" },
+        .{ .id = "M:zlib/1.3.1", .text = "zlib-1.3.1.eb\n" },
+    };
+    try std.testing.expectEqualStrings("L1", taskOfLine(&tasks, "A-1.0.eb").?);
+    try std.testing.expectEqualStrings("M:zlib/1.3.1", taskOfLine(&tasks, "zlib-1.3.1.eb").?);
+    try std.testing.expect(taskOfLine(&tasks, "B-2.0.eb") == null);
 }

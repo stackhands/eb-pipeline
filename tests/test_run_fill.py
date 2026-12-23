@@ -4,6 +4,7 @@ what `eb-stack stack fill` hands a node."""
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -211,3 +212,398 @@ def test_run_fill_without_a_spec_needs_a_log_directory(tmp_path: Path) -> None:
     )
     assert res.returncode == 2
     assert "--spec or --log-dir is required" in res.stderr
+
+
+# `eb-stack` for a whole `eb-pipeline run`: it answers `stack fill` from
+# $STUB_DIR/fill-plan.json and records every call beside the other stubs.
+PULL_EB_STACK = f"""#!{sys.executable}
+import json, os, sys
+d = os.environ["STUB_DIR"]
+argv = sys.argv[1:]
+if argv[:1] == ["--version"]:
+    print("eb-stack 0.20.0")
+    sys.exit(0)
+with open(os.path.join(d, "eb-stack.calls"), "a") as log:
+    log.write(" ".join(argv[1:]) + "\\n")
+if argv[:2] != ["stack", "fill"]:
+    sys.exit(0)
+plan = json.load(open(os.path.join(d, "fill-plan.json")))
+state_path = os.path.join(d, "fill-state.json")
+try:
+    state = json.load(open(state_path))
+except FileNotFoundError:
+    state = {{"handed": False, "ended": 0}}
+state["ended"] += sum(1 for a in argv if a in ("--done", "--failed"))
+answer = {{"done": 0, "failed": 0, "running": 0, "tasks": len(plan)}}
+code = 0
+if not state["handed"]:
+    state["handed"] = True
+    answer["status"] = "start"
+    answer["start"] = [
+        {{"id": t["id"], "cores": t["cores"], "mem_mb": 1, "seconds": 1, "text": "x.eb"}}
+        for t in plan
+    ]
+elif state["ended"] >= len(plan):
+    answer["status"] = "complete"
+    code = 76
+else:
+    answer["status"] = "wait"
+    code = 75
+json.dump(state, open(state_path, "w"))
+print(json.dumps(answer))
+sys.exit(code)
+"""
+
+
+def _pull_plan(root: Path, tasks: list[dict]) -> Path:
+    plan = root / "saved-shards"
+    plan.mkdir()
+    (plan / "plan.json").write_text(
+        '{"prelude":{"file":null},"shards":['
+        '{"name":"saved-01","file":"saved-01.list","inode_footprint":111},'
+        '{"name":"saved-02","file":"saved-02.list","inode_footprint":222}]}',
+        encoding="utf-8",
+    )
+    (plan / "saved-01.list").write_text("Foo-1.0-foss-2025a.eb\n", encoding="utf-8")
+    (plan / "saved-02.list").write_text("Bar-2.0-foss-2025a.eb\n", encoding="utf-8")
+    (plan / "schedule.json").write_text(
+        json.dumps({"schema_version": 1, "tasks": tasks}), encoding="utf-8"
+    )
+    return plan
+
+
+def test_run_pulls_a_saved_shard_plan_through_the_node_agent(tmp_path: Path) -> None:
+    from test_run_and_lifecycle import RUN_LIST, RunEnv
+
+    env = RunEnv.create(tmp_path, '[shards]\ncount = 2\neasyconfigs = ["/opt/ec"]\n')
+    plan = _pull_plan(
+        env.root,
+        [
+            {"id": "L1", "text": "Foo-1.0-foss-2025a.eb"},
+            {"id": "L2", "text": "Bar-2.0-foss-2025a.eb"},
+        ],
+    )
+    write_exec(env.stubs / "eb-stack", PULL_EB_STACK)
+    (env.root / "fill-plan.json").write_text(
+        json.dumps([{"id": "L1", "cores": 3}, {"id": "L2", "cores": 5}]), encoding="utf-8"
+    )
+
+    out = env.go(RUN_LIST, extra=["--shard-plan", str(plan), "--pull"])
+    assert out.code == 0, out.stderr
+    built = sorted(line.split(" ")[0] for line in env.calls("eb.calls"))
+    assert built == ["Bar-2.0-foss-2025a.eb", "Foo-1.0-foss-2025a.eb"], built
+    fills = [line for line in env.calls("eb-stack.calls") if line.startswith("fill ")]
+    assert len(fills) >= 2, fills
+    assert f"--plan-dir {plan}" in fills[0] and "--worker " in fills[0], fills[0]
+    assert sum(line.count("--done ") for line in fills) == 2, fills
+    assert out.result is not None
+    assert out.result["sharded"] is True
+    assert out.result["counts"]["success"] == 2
+
+
+def test_run_reports_a_line_another_node_built_as_skipped(tmp_path: Path) -> None:
+    from test_run_and_lifecycle import RUN_LIST, RunEnv
+
+    env = RunEnv.create(tmp_path, '[shards]\ncount = 2\neasyconfigs = ["/opt/ec"]\n')
+    plan = _pull_plan(
+        env.root,
+        [
+            {"id": "L1", "text": "Foo-1.0-foss-2025a.eb"},
+            {"id": "L2", "text": "Bar-2.0-foss-2025a.eb"},
+        ],
+    )
+    write_exec(env.stubs / "eb-stack", PULL_EB_STACK)
+    (env.root / "fill-plan.json").write_text(
+        json.dumps([{"id": "L2", "cores": 4}]), encoding="utf-8"
+    )
+
+    out = env.go(RUN_LIST, extra=["--shard-plan", str(plan), "--pull"])
+    assert out.code == 0, out.stderr
+    assert [line.split(" ")[0] for line in env.calls("eb.calls")] == ["Bar-2.0-foss-2025a.eb"]
+    assert out.result is not None
+    by_file = {line["easyconfig"]: line for line in out.result["lines"] if line["phase"] == "build"}
+    assert by_file["Bar-2.0-foss-2025a.eb"]["status"] == "success"
+    assert by_file["Foo-1.0-foss-2025a.eb"]["status"] == "skipped"
+    assert "another node" in by_file["Foo-1.0-foss-2025a.eb"]["note"]
+
+
+def test_run_refuses_pull_without_a_shard_plan(tmp_path: Path) -> None:
+    from test_run_and_lifecycle import RUN_LIST, RunEnv
+
+    env = RunEnv.create(tmp_path)
+    out = env.go(RUN_LIST, extra=["--pull"])
+    assert out.code == 2
+    assert "--pull needs --shard-plan" in out.stderr
+
+
+def test_run_refuses_pull_on_a_plan_with_cpu_prerequisites(tmp_path: Path) -> None:
+    from test_run_and_lifecycle import RUN_LIST, RunEnv
+
+    env = RunEnv.create(tmp_path, '[shards]\ncount = 2\neasyconfigs = ["/opt/ec"]\n')
+    plan = env.root / "saved-shards"
+    plan.mkdir()
+    (plan / "cpu.list").write_text("Pre-1.0-foss-2025a.eb\n", encoding="utf-8")
+    (plan / "saved-01.list").write_text("Foo-1.0-foss-2025a.eb\n", encoding="utf-8")
+    (plan / "plan.json").write_text(
+        '{"cpu_prerequisites":{"file":"cpu.list","inode_footprint":5},"prelude":{"file":null},"shards":['
+        '{"name":"saved-01","file":"saved-01.list","inode_footprint":111}]}',
+        encoding="utf-8",
+    )
+    (plan / "schedule.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "tasks": [
+                    {"id": "M:Pre/1.0", "text": "Pre-1.0-foss-2025a.eb"},
+                    {"id": "L1", "text": "Foo-1.0-foss-2025a.eb"},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    write_exec(env.stubs / "eb-stack", PULL_EB_STACK)
+    (env.root / "fill-plan.json").write_text(json.dumps([{"id": "L1", "cores": 3}]), encoding="utf-8")
+
+    out = env.go(RUN_LIST, extra=["--shard-plan", str(plan), "--pull"])
+    assert out.code == 2, out.stderr
+    assert "this plan has CPU prerequisites" in out.stderr
+    assert env.calls("eb.calls") == []
+
+
+def test_run_refuses_pull_when_a_line_has_no_schedule_task(tmp_path: Path) -> None:
+    from test_run_and_lifecycle import RUN_LIST, RunEnv
+
+    env = RunEnv.create(tmp_path, '[shards]\ncount = 2\neasyconfigs = ["/opt/ec"]\n')
+    plan = _pull_plan(env.root, [{"id": "L1", "text": "Foo-1.0-foss-2025a.eb"}])
+    write_exec(env.stubs / "eb-stack", PULL_EB_STACK)
+    (env.root / "fill-plan.json").write_text(json.dumps([{"id": "L1", "cores": 3}]), encoding="utf-8")
+
+    out = env.go(RUN_LIST, extra=["--shard-plan", str(plan), "--pull"])
+    assert out.code != 0, out.stderr
+    assert "names the line Bar-2.0-foss-2025a.eb" in out.stderr
+    assert env.calls("eb.calls") == []
+
+
+def test_run_fill_takes_cores_and_memory_from_the_allocation(tmp_path: Path) -> None:
+    plan = [{"id": "L1", "stem": "Alpha-1.0", "cores": 2}]
+    args, env, report, state, _ = _setup(tmp_path, plan, {})
+    kept: list[str] = []
+    skip = False
+    for arg in args:
+        if skip:
+            skip = False
+            continue
+        if arg in ("--cores", "--mem-mb"):
+            skip = True
+            continue
+        kept.append(arg)
+    env = dict(env, SLURM_CPUS_ON_NODE="7", SLURM_MEM_PER_NODE="4096")
+    res = run_bin("eb-pipeline", kept, env=env, timeout=60.0)
+    assert res.returncode == 0, res.stderr
+    first = json.loads(state.read_text(encoding="utf-8"))["calls"][0]
+    assert first[first.index("--cores") + 1] == "7", first
+    assert first[first.index("--mem-mb") + 1] == "4096", first
+    items = json.loads(report.read_text(encoding="utf-8"))["items"]
+    assert items[0]["stem"] == "Alpha-1.0"
+
+
+def _drop_flags(args: list[str], names: set[str]) -> list[str]:
+    kept: list[str] = []
+    skip = False
+    for arg in args:
+        if skip:
+            skip = False
+            continue
+        if arg in names:
+            skip = True
+            continue
+        kept.append(arg)
+    return kept
+
+
+def _set_flag(args: list[str], name: str, value: str) -> list[str]:
+    out: list[str] = []
+    skip = False
+    for arg in args:
+        if skip:
+            out.append(value)
+            skip = False
+            continue
+        out.append(arg)
+        if arg == name:
+            skip = True
+    return out
+
+
+def _fill_call(args: list[str], env: dict[str, str | None]) -> list[str]:
+    state = Path(str(env["FAKE_STATE"]))
+    res = run_bin("eb-pipeline", args, env=env, timeout=60.0)
+    assert res.returncode == 0, res.stderr
+    return json.loads(state.read_text(encoding="utf-8"))["calls"][0]
+
+
+def test_run_fill_keeps_explicit_counts_and_replaces_a_zero_allocation(tmp_path: Path) -> None:
+    plan = [{"id": "L1", "stem": "Alpha-1.0", "cores": 2}]
+    seen = max(len(os.sched_getaffinity(0)), 1)
+
+    def once(name: str, args_of, extra: dict[str, str | None]) -> list[str]:
+        args, env, _, _, _ = _setup(tmp_path / name, plan, {})
+        return _fill_call(args_of(args), dict(env, **extra))
+
+    explicit = once(
+        "explicit",
+        lambda args: _set_flag(_set_flag(args, "--cores", "3"), "--mem-mb", "512"),
+        {"SLURM_CPUS_ON_NODE": "7", "SLURM_MEM_PER_NODE": "4096"},
+    )
+    assert explicit[explicit.index("--cores") + 1] == "3", explicit
+    assert explicit[explicit.index("--mem-mb") + 1] == "512", explicit
+
+    zero_mem = once(
+        "zero-mem",
+        lambda args: _set_flag(args, "--mem-mb", "0"),
+        {"SLURM_CPUS_ON_NODE": "7", "SLURM_MEM_PER_NODE": "4096"},
+    )
+    assert zero_mem[zero_mem.index("--cores") + 1] == "8", zero_mem
+    assert zero_mem[zero_mem.index("--mem-mb") + 1] == "0", zero_mem
+
+    absent = once(
+        "absent",
+        lambda args: _drop_flags(args, {"--cores", "--mem-mb"}),
+        {"SLURM_CPUS_ON_NODE": "0", "SLURM_MEM_PER_NODE": "0"},
+    )
+    assert absent[absent.index("--cores") + 1] == str(seen), absent
+    assert "--mem-mb" not in absent, absent
+
+    unread = once(
+        "unread",
+        lambda args: _drop_flags(args, {"--cores", "--mem-mb"}),
+        {"SLURM_CPUS_ON_NODE": "nope", "SLURM_MEM_PER_NODE": "nope"},
+    )
+    assert unread[unread.index("--cores") + 1] == str(seen), unread
+    assert "--mem-mb" not in unread, unread
+
+
+def test_run_refuses_a_pull_run_id_that_is_not_its_worker_name(tmp_path: Path) -> None:
+    from test_run_and_lifecycle import RUN_LIST, RunEnv
+
+    env = RunEnv.create(tmp_path, '[shards]\ncount = 2\neasyconfigs = ["/opt/ec"]\n')
+    plan = _pull_plan(
+        env.root,
+        [
+            {"id": "L1", "text": "Foo-1.0-foss-2025a.eb"},
+            {"id": "L2", "text": "Bar-2.0-foss-2025a.eb"},
+        ],
+    )
+    out = env.go(
+        RUN_LIST,
+        extra=[
+            "--shard-plan",
+            str(plan),
+            "--pull",
+            "--dry-run",
+            "--run-id",
+            "pr-1234.rome+gpu",
+        ],
+    )
+    assert out.code == 2, out.stderr
+    assert "--pull needs a --run-id of at most 64 letters, digits, '.', '_' and '-'" in out.stderr
+
+    longer = RunEnv.create(tmp_path / "long", '[shards]\ncount = 2\neasyconfigs = ["/opt/ec"]\n')
+    long_plan = _pull_plan(
+        longer.root,
+        [
+            {"id": "L1", "text": "Foo-1.0-foss-2025a.eb"},
+            {"id": "L2", "text": "Bar-2.0-foss-2025a.eb"},
+        ],
+    )
+    refused = longer.go(
+        RUN_LIST,
+        extra=[
+            "--shard-plan",
+            str(long_plan),
+            "--pull",
+            "--dry-run",
+            "--run-id",
+            "a" + ("b" * 63) + "c",
+        ],
+    )
+    assert refused.code == 2, refused.stderr
+    assert "--pull needs a --run-id of at most 64 letters, digits, '.', '_' and '-'" in refused.stderr
+
+    kept = RunEnv.create(tmp_path / "kept", '[shards]\ncount = 2\neasyconfigs = ["/opt/ec"]\n')
+    kept_plan = _pull_plan(
+        kept.root,
+        [
+            {"id": "L1", "text": "Foo-1.0-foss-2025a.eb"},
+            {"id": "L2", "text": "Bar-2.0-foss-2025a.eb"},
+        ],
+    )
+    accepted = kept.go(
+        RUN_LIST,
+        extra=["--shard-plan", str(kept_plan), "--pull", "--dry-run", "--run-id", "a" * 64],
+    )
+    assert accepted.code == 0, accepted.stderr
+
+
+def test_run_pull_admits_the_sum_of_the_shard_footprints(tmp_path: Path) -> None:
+    from test_run_and_lifecycle import RUN_ADMISSION, RUN_LIST, RunEnv
+
+    env = RunEnv.create(
+        tmp_path, f'[shards]\ncount = 2\neasyconfigs = ["/opt/ec"]\n{RUN_ADMISSION}'
+    )
+    plan = _pull_plan(
+        env.root,
+        [
+            {"id": "L1", "text": "Foo-1.0-foss-2025a.eb"},
+            {"id": "L2", "text": "Bar-2.0-foss-2025a.eb"},
+        ],
+    )
+    out = env.go(RUN_LIST, extra=["--shard-plan", str(plan), "--pull", "--dry-run"])
+    assert out.code == 0, out.stderr
+    text = out.stdout.decode("utf-8")
+    assert "--footprint 333" in text, text
+    assert "--footprint 111" not in text and "--footprint 222" not in text, text
+    assert text.count("--footprint") == 1, text
+
+
+def test_run_pull_admits_twice_the_default_when_footprints_are_absent(tmp_path: Path) -> None:
+    from test_run_and_lifecycle import RUN_ADMISSION, RUN_LIST, RunEnv
+
+    env = RunEnv.create(
+        tmp_path, f'[shards]\ncount = 2\neasyconfigs = ["/opt/ec"]\n{RUN_ADMISSION}'
+    )
+    plan = env.root / "saved-shards"
+    plan.mkdir()
+    (plan / "saved-01.list").write_text("Foo-1.0-foss-2025a.eb\n", encoding="utf-8")
+    (plan / "saved-02.list").write_text("Bar-2.0-foss-2025a.eb\n", encoding="utf-8")
+    (plan / "plan.json").write_text(
+        '{"prelude":{"file":null},"shards":['
+        '{"name":"saved-01","file":"saved-01.list"},'
+        '{"name":"saved-02","file":"saved-02.list"}]}',
+        encoding="utf-8",
+    )
+    out = env.go(RUN_LIST, extra=["--shard-plan", str(plan), "--pull", "--dry-run"])
+    assert out.code == 0, out.stderr
+    text = out.stdout.decode("utf-8")
+    assert "--footprint 1000" in text, text
+    assert text.count("--footprint") == 1, text
+
+
+def test_run_refuses_pull_when_one_task_names_two_lines(tmp_path: Path) -> None:
+    from test_run_and_lifecycle import RUN_LIST, RunEnv
+
+    env = RunEnv.create(tmp_path, '[shards]\ncount = 2\neasyconfigs = ["/opt/ec"]\n')
+    plan = _pull_plan(
+        env.root,
+        [
+            {"id": "L1", "text": "Foo-1.0-foss-2025a.eb"},
+            {"id": "L1", "text": "Bar-2.0-foss-2025a.eb"},
+        ],
+    )
+    write_exec(env.stubs / "eb-stack", PULL_EB_STACK)
+    (env.root / "fill-plan.json").write_text(json.dumps([{"id": "L1", "cores": 3}]), encoding="utf-8")
+
+    out = env.go(RUN_LIST, extra=["--shard-plan", str(plan), "--pull"])
+    assert out.code != 0, out.stderr
+    assert "task L1" in out.stderr and "names two lines" in out.stderr, out.stderr
+    assert env.calls("eb.calls") == []
