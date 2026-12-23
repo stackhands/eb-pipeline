@@ -44,17 +44,24 @@ A known listing type is not passed to stat.
 An unknown listing type is resolved with stat.
 A failed stat drops the name.
 `formal/StampType-broken-dir.cfg` drops a listed directory.
-`formal/StampType-broken-other.cfg` keeps a listed file or symbolic
-link.
+`formal/StampType-broken-other.cfg` keeps a listed file or symbolic link.
 `formal/StampType-broken-stat.cfg` stats a known listing type.
-`formal/StampType-broken-unknown.cfg` skips stat for an unknown listing
-type.
+`formal/StampType-broken-unknown.cfg` skips stat for an unknown listing type.
 `formal/StampType-broken-fail.cfg` keeps a name whose stat failed.
 `formal/broken/DirStays.lean` drops a listed directory.
 `formal/broken/FileLeaves.lean` keeps a listed file.
 `formal/broken/LinkLeaves.lean` keeps a listed symbolic link.
-`formal/broken/UnknownStat.lean` ignores stat for an unknown listing
-type.
+`formal/broken/UnknownStat.lean` ignores stat for an unknown listing type.
 `formal/broken/StatFails.lean` keeps a name whose stat failed.
 Each broken file and each broken config fails its own check.
 `zig build formal` runs the good checks and the broken variants.
+`formal/LeanInstall.lean` covers the formal step and `addListingLean` in `build.zig`.
+`formal/LeanInstall.tla` models the order of the install run and the Lean runs.
+`zig build formal` runs `lean --version` in `formal/` before any Lean run.
+Each Lean run waits for that install run to exit 0.
+The Lean runs stay parallel after the install run exits 0.
+`formal/LeanInstall-broken-parallel.cfg` lets a Lean run start before the install run ends.
+`formal/LeanInstall-broken-failed.cfg` lets a Lean run start after the install run fails.
+`formal/broken/LeanInstallPending.lean` lets a Lean run start before the install run starts.
+`formal/broken/LeanInstallRunning.lean` lets a Lean run start while the install run is running.
+`formal/broken/LeanInstallFailed.lean` lets a Lean run start after the install run fails.

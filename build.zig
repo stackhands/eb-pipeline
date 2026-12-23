@@ -5,6 +5,7 @@ fn addListingTlc(
     b: *std.Build,
     step: *std.Build.Step,
     jar: []const u8,
+    model: []const u8,
     config: []const u8,
     metadir: []const u8,
     exit_code: u8,
@@ -24,7 +25,7 @@ fn addListingTlc(
         metadir,
         "-config",
         config,
-        "formal/StampType.tla",
+        model,
     });
     run.setCwd(b.path("."));
     run.has_side_effects = true;
@@ -33,10 +34,11 @@ fn addListingTlc(
     step.dependOn(&run.step);
 }
 
-fn addListingLean(b: *std.Build, step: *std.Build.Step, file: []const u8, broken: bool) void {
+fn addListingLean(b: *std.Build, step: *std.Build.Step, install: *std.Build.Step, file: []const u8, broken: bool) void {
     const run = b.addSystemCommand(&.{ "lean", file });
     run.setCwd(b.path("formal"));
     run.has_side_effects = true;
+    run.step.dependOn(install);
     if (broken) {
         run.expectExitCode(1);
         run.expectStdOutMatch("Tactic `rfl` failed");
@@ -307,19 +309,30 @@ pub fn build(b: *std.Build) void {
     b.step("docs", "Generate the API reference").dependOn(&docs.step);
 
     const formal = b.step("formal", "Check the Lean 4 proofs and the Temporal Logic of Actions models in formal/");
+    // One Lean run installs the toolchain pinned in formal/lean-toolchain.
+    // Every Lean run waits for it, so no two Lean runs install that toolchain at once.
+    const lean_install = b.addSystemCommand(&.{ "lean", "--version" });
+    lean_install.setCwd(b.path("formal"));
+    lean_install.has_side_effects = true;
+    formal.dependOn(&lean_install.step);
     // Run inside formal/ so elan reads formal/lean-toolchain.
     const lean_run = b.addSystemCommand(&.{ "lean", "SummaryRange.lean" });
     lean_run.setCwd(b.path("formal"));
     lean_run.has_side_effects = true;
+    lean_run.step.dependOn(&lean_install.step);
     formal.dependOn(&lean_run.step);
-    addListingLean(b, formal, "StampType.lean", false);
+    addListingLean(b, formal, &lean_install.step, "StampType.lean", false);
+    addListingLean(b, formal, &lean_install.step, "LeanInstall.lean", false);
     for ([_][]const u8{
         "broken/DirStays.lean",
         "broken/FileLeaves.lean",
         "broken/LinkLeaves.lean",
         "broken/StatFails.lean",
         "broken/UnknownStat.lean",
-    }) |file| addListingLean(b, formal, file, true);
+        "broken/LeanInstallPending.lean",
+        "broken/LeanInstallRunning.lean",
+        "broken/LeanInstallFailed.lean",
+    }) |file| addListingLean(b, formal, &lean_install.step, file, true);
     const tla_jar = b.option([]const u8, "tla2tools", "Path to tla2tools.jar") orelse "tla2tools.jar";
     const tla_run = b.addSystemCommand(&.{
         "java",     "-cp",                    tla_jar,                  "tlc2.TLC",
@@ -329,12 +342,15 @@ pub fn build(b: *std.Build) void {
     tla_run.setCwd(b.path("."));
     tla_run.has_side_effects = true;
     formal.dependOn(&tla_run.step);
-    addListingTlc(b, formal, tla_jar, "formal/StampType.cfg", ".zig-cache/tlc-listing", 0, "");
-    addListingTlc(b, formal, tla_jar, "formal/StampType-broken-dir.cfg", ".zig-cache/tlc-listing-dir", 12, "Invariant ListedDirectoryStays is violated");
-    addListingTlc(b, formal, tla_jar, "formal/StampType-broken-other.cfg", ".zig-cache/tlc-listing-other", 12, "Invariant ListedOtherLeaves is violated");
-    addListingTlc(b, formal, tla_jar, "formal/StampType-broken-stat.cfg", ".zig-cache/tlc-listing-stat", 12, "Invariant KnownTypeIsNotStated is violated");
-    addListingTlc(b, formal, tla_jar, "formal/StampType-broken-unknown.cfg", ".zig-cache/tlc-listing-unknown", 12, "Invariant UnknownUsesStat is violated");
-    addListingTlc(b, formal, tla_jar, "formal/StampType-broken-fail.cfg", ".zig-cache/tlc-listing-fail", 12, "Invariant UnknownUsesStat is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StampType.tla", "formal/StampType.cfg", ".zig-cache/tlc-listing", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/StampType.tla", "formal/StampType-broken-dir.cfg", ".zig-cache/tlc-listing-dir", 12, "Invariant ListedDirectoryStays is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StampType.tla", "formal/StampType-broken-other.cfg", ".zig-cache/tlc-listing-other", 12, "Invariant ListedOtherLeaves is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StampType.tla", "formal/StampType-broken-stat.cfg", ".zig-cache/tlc-listing-stat", 12, "Invariant KnownTypeIsNotStated is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StampType.tla", "formal/StampType-broken-unknown.cfg", ".zig-cache/tlc-listing-unknown", 12, "Invariant UnknownUsesStat is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StampType.tla", "formal/StampType-broken-fail.cfg", ".zig-cache/tlc-listing-fail", 12, "Invariant UnknownUsesStat is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LeanInstall.tla", "formal/LeanInstall.cfg", ".zig-cache/tlc-lean-install", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/LeanInstall.tla", "formal/LeanInstall-broken-parallel.cfg", ".zig-cache/tlc-lean-install-parallel", 12, "Invariant ProofsWaitForInstall is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LeanInstall.tla", "formal/LeanInstall-broken-failed.cfg", ".zig-cache/tlc-lean-install-failed", 12, "Invariant FailedInstallHoldsProofs is violated");
 
     const test_step = b.step("test", "Run Zig unit tests for eb-pipeline modules");
     for ([_]*std.Build.Module{
