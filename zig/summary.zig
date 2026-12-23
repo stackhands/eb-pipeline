@@ -130,8 +130,6 @@ const TargetParse = union(enum) {
     bad: []const u8,
 };
 
-/// `2^64` as `f64`. A duration at or above this does not fit the `u64`
-/// second count `durationText` prints.
 const max_counted_seconds: f64 = 18446744073709551616.0;
 
 const IntFit = union(enum) { ok: i32, structural: void, range: void };
@@ -139,10 +137,6 @@ const OptI32 = union(enum) { ok: ?i32, structural: void, range: void };
 const DurFit = union(enum) { ok: f64, structural: void, range: void };
 const OptDur = union(enum) { ok: ?f64, structural: void, range: void };
 
-/// A JSON number outside i32 is a range error.
-/// That includes an integer wider than i64.
-/// That includes a float-formatted number such as `1e20` or `1e309`.
-/// A float inside i32 stays a structural error.
 fn fitI32(v: std.json.Value) IntFit {
     const f: f64 = switch (v) {
         .integer => |n| {
@@ -172,7 +166,6 @@ fn durationFits(secs: f64) bool {
     return std.math.isFinite(rounded) and rounded >= 0.0 and rounded < max_counted_seconds;
 }
 
-/// A number that is not finite, such as `1e309`, is a range error.
 fn fitDuration(v: std.json.Value) DurFit {
     const f: f64 = switch (v) {
         .integer => |n| @floatFromInt(n),
@@ -426,8 +419,6 @@ fn readErrorDetail(a: Allocator, err: anyerror) Allocator.Error![]u8 {
     return a.dupe(u8, @errorName(err));
 }
 
-/// Read `summary.json` with `O_NOFOLLOW`. A symbolic link is refused here,
-/// before any byte of the target is read. `missing` is only `ENOENT`.
 fn openSummary(a: Allocator, path: []const u8) !SummaryBytes {
     zc.sys.last_errno = .SUCCESS;
     const opened = zc.fsx.openRegular(zc.fsx.cwd, path, false) catch |err| {

@@ -20,5 +20,4 @@ __pycache__/
 /.pixi/
 /.lycheecache
 
-# Model-checker traces left by a broken formal run
 /formal/*_TTrace_*

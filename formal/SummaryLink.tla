@@ -1,5 +1,4 @@
 ---- MODULE SummaryLink ----
-\* Models openSummary in zig/summary.zig.
 EXTENDS Naturals
 
 CONSTANTS FollowLink
@@ -39,7 +38,6 @@ Next == OpenRegular \/ OpenSymlink \/ ReadSummary \/ Done
 
 Spec == Init /\ [][Next]_vars
 
-\* A symbolic link at summary.json is never read.
 SymlinkIsNotRead ==
     pathKind = "symlink" => ~readSummary
 ====

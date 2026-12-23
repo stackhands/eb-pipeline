@@ -1,9 +1,3 @@
-/-
-  Broken durationFits for zig/summary.zig.
-  A negative duration under the limit is accepted.
-  This theorem is expected to fail.
--/
-
 def durationFitsDropSign (finite : Bool) (secs : Int) (limit : Int) : Bool :=
   finite && decide (secs < limit)
 

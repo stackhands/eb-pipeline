@@ -1,7 +1,3 @@
-/-
-  Data invariants for fitI32 and durationFits in zig/summary.zig.
--/
-
 def i32Min : Int := -2147483648
 def i32Max : Int := 2147483647
 
@@ -24,7 +20,6 @@ theorem fitI32_exact (n : Int) :
     fitI32 n = true ↔ i32Min ≤ n ∧ n ≤ i32Max := by
   simp [fitI32]
 
-/-- The counted limit in zig/summary.zig is 2^64. -/
 def countedLimit : Int := 18446744073709551616
 
 def durationFits (finite : Bool) (secs : Int) (limit : Int) : Bool :=
