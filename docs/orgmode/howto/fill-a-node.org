@@ -1,0 +1,81 @@
+#+TITLE: Fill a node from a schedule
+#+OPTIONS: toc:nil todo:nil num:nil author:nil title:nil
+#+STARTUP: content
+
+* Fill a node from a schedule
+
+Let each node of a build campaign pull the tasks that fit it, instead of giving every node a fixed part of the build list.
+=eb-stack stack shard= writes the tasks and what each waits for to =schedule.json=.
+=eb-pipeline run-fill= runs on a node, asks =eb-stack stack fill= what fits the cores and memory it has free, and builds the answer.
+
+** Before you start
+
+- A plan directory that =eb-stack stack shard= wrote, on a file system every node sees.
+- An =eb-stack= that has =stack fill=, on the =PATH= of the job.
+- An environment in which =eb= builds, set up by the job script.
+
+** Steps
+
+1. Start one agent in each allocation.
+   Give it a worker name no other node uses, and the cores, memory and time of the allocation:
+
+   #+begin_src bash
+   eb-pipeline run-fill \
+     --plan-dir "$PLAN_DIR" \
+     --log-dir "$PLAN_DIR/logs" \
+     --report "$PLAN_DIR/reports/$SLURM_JOB_ID.json" \
+     --worker "node-$SLURM_JOB_ID" \
+     --cores "$SLURM_CPUS_ON_NODE" \
+     --mem-mb "$SLURM_MEM_PER_NODE" \
+     --walltime-s 14400
+   #+end_src
+
+2. Submit as many of these jobs as you want nodes.
+   They share the work through the plan directory.
+   A job that starts late takes what is left, and a job that is killed loses its tasks to the others when its lease ends.
+
+3. Read the result.
+   Each agent writes its report after every task, in the form ={"items": [{"stem", "exit_code", "duration_ms"}]}=.
+   The shared state of the campaign is =schedule-state.json= in the plan directory.
+
+** What the agent sets
+
+Each task is one =eb= process with the arguments of its line in =schedule.json=.
+
+| Setting               | Value                                                              |
+|-----------------------+--------------------------------------------------------------------|
+| =EASYBUILD_PARALLEL=  | The core count =stack fill= gave the task                          |
+| =EASYBUILD_BUILDPATH= | A directory per task under the build path of the job, when one is set |
+| Log                   | =LOG_DIR/TASK.log=, with =:= and =/= of the task id written as =_= |
+
+** Options
+
+| Option            | Meaning                                                                    | Default    |
+|-------------------+----------------------------------------------------------------------------+------------|
+| =--plan-dir DIR=  | Directory of =schedule.json= and the shared state                          | required   |
+| =--report FILE=   | Where the agent writes its report                                          | required   |
+| =--worker NAME=   | Name of this node in the shared state                                      | required   |
+| =--cores N=       | Cores of the allocation                                                    | required   |
+| =--log-dir DIR=   | Directory of the task logs                                                 | required without =--spec= |
+| =--spec FILE=     | Items to run in place of plain =eb= calls: ={"tasks": [{"task", "stem", "argv", "env", "log_path"}]}= | none |
+| =--mem-mb N=      | Memory of the allocation                                                   | not stated |
+| =--walltime-s N=  | Seconds the allocation runs; a task that would end later is not started    | not stated |
+| =--lease N=       | Seconds after which a silent node loses its tasks                          | 600        |
+| =--poll N=        | Seconds between calls while no build ended                                 | 30         |
+| =--profiles FILE= | Speed-up and memory profiles, passed to =stack fill=                       | none       |
+| =--eb PROGRAM=    | The =eb= program                                                           | =eb=       |
+| =--eb-stack PROGRAM= | The =eb-stack= program                                                  | =eb-stack= |
+
+** Exit status
+
+| Status | Meaning                                                    |
+|--------+------------------------------------------------------------|
+| 0      | Every task built, or the time of =--walltime-s= ran out    |
+| 1      | No task can start because one it waits for failed          |
+| other  | The exit status of the first task of this node that failed |
+
+** Limits
+
+The builds of one node are plain processes.
+=EASYBUILD_PARALLEL= limits what each asks for; nothing binds a build to its cores.
+The agent does not run the source, check or install steps of =eb-pipeline run=.

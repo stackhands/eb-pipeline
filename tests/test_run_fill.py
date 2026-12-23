@@ -156,3 +156,58 @@ def test_run_fill_requires_its_arguments(tmp_path: Path) -> None:
     )
     assert res.returncode == 2
     assert "--cores is at least 1" in res.stderr
+
+
+def test_run_fill_builds_from_the_schedule_when_no_spec_is_given(tmp_path: Path) -> None:
+    fake = write_exec(tmp_path / "bin" / "eb-stack", FAKE_EB_STACK)
+    eb = write_exec(
+        tmp_path / "eb.sh",
+        '#!/bin/sh\necho "args=$* par=${EASYBUILD_PARALLEL:-unset}"\n',
+    )
+    plan_dir = tmp_path / "plan"
+    plan_dir.mkdir()
+    schedule = {
+        "tasks": [
+            {"id": "M:zlib/1.3.1", "text": "zlib-1.3.1.eb"},
+            {"id": "L2", "text": "Alpha-1.0.eb --robot"},
+        ]
+    }
+    (plan_dir / "schedule.json").write_text(json.dumps(schedule), encoding="utf-8")
+    report = tmp_path / "report.json"
+    logs = tmp_path / "logs"
+    env = {
+        "FAKE_STATE": str(tmp_path / "state.json"),
+        "FAKE_PLAN": json.dumps([{"id": "M:zlib/1.3.1", "cores": 2}, {"id": "L2", "cores": 6}]),
+    }
+    res = run_bin(
+        "eb-pipeline",
+        [
+            "run-fill",
+            "--report", str(report),
+            "--plan-dir", str(plan_dir),
+            "--log-dir", str(logs),
+            "--worker", "node1",
+            "--cores", "8",
+            "--poll", "1",
+            "--eb", str(eb),
+            "--eb-stack", str(fake),
+        ],
+        env=env,
+        timeout=60.0,
+    )
+    assert res.returncode == 0, res.stderr
+    zlib = (logs / "M_zlib_1.3.1.log").read_text(encoding="utf-8")
+    alpha = (logs / "L2.log").read_text(encoding="utf-8")
+    assert "args=zlib-1.3.1.eb par=2" in zlib, zlib
+    assert "args=Alpha-1.0.eb --robot par=6" in alpha, alpha
+    items = json.loads(report.read_text(encoding="utf-8"))["items"]
+    assert sorted(i["stem"] for i in items) == ["L2", "M_zlib_1.3.1"]
+
+
+def test_run_fill_without_a_spec_needs_a_log_directory(tmp_path: Path) -> None:
+    res = run_bin(
+        "eb-pipeline",
+        ["run-fill", "--report", "r", "--plan-dir", "p", "--worker", "w", "--cores", "4"],
+    )
+    assert res.returncode == 2
+    assert "--spec or --log-dir is required" in res.stderr

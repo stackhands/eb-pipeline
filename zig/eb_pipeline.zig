@@ -3566,7 +3566,7 @@ fn cmdRunFill(a: Allocator, args: []const []const u8, env_map: zc.env.Env) !u8 {
     var plan_dir: ?[]const u8 = null;
     var worker: ?[]const u8 = null;
     var cores: ?u32 = null;
-    var opts: fill_mod.Options = .{ .spec_path = "", .report_path = "", .plan_dir = "", .worker = "", .cores = 0 };
+    var opts: fill_mod.Options = .{ .spec_path = null, .report_path = "", .plan_dir = "", .worker = "", .cores = 0 };
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
@@ -3595,13 +3595,18 @@ fn cmdRunFill(a: Allocator, args: []const []const u8, env_map: zc.env.Env) !u8 {
             opts.poll_s = fillNumber(u64, v) orelse return failUsage("--poll is a whole number");
         } else if (matchFlagName(arg, "--profiles")) {
             opts.profiles = takeFlagVal(args, &i, "--profiles") orelse return failUsage("--profiles requires a value");
+        } else if (matchFlagName(arg, "--log-dir")) {
+            opts.log_dir = takeFlagVal(args, &i, "--log-dir") orelse return failUsage("--log-dir requires a value");
+        } else if (matchFlagName(arg, "--eb")) {
+            opts.eb_bin = takeFlagVal(args, &i, "--eb") orelse return failUsage("--eb requires a value");
         } else if (matchFlagName(arg, "--eb-stack")) {
             opts.eb_stack = takeFlagVal(args, &i, "--eb-stack") orelse return failUsage("--eb-stack requires a value");
         } else {
             return failUsage(try std.fmt.allocPrint(a, "unexpected argument `{s}`", .{arg}));
         }
     }
-    opts.spec_path = spec_path orelse return failUsage("--spec is required");
+    opts.spec_path = spec_path;
+    if (spec_path == null and opts.log_dir.len == 0) return failUsage("--spec or --log-dir is required");
     opts.report_path = report_path orelse return failUsage("--report is required");
     opts.plan_dir = plan_dir orelse return failUsage("--plan-dir is required");
     opts.worker = worker orelse return failUsage("--worker is required");
