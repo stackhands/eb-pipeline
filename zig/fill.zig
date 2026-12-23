@@ -17,7 +17,7 @@ const linux = std.os.linux;
 const zc = @import("zig_common");
 const eb = @import("eb_common");
 const batch = @import("batch.zig");
-const list_mod = @import("list.zig");
+const list_mod = @import("list");
 
 const Allocator = std.mem.Allocator;
 
