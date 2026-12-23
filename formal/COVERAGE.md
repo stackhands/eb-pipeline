@@ -33,3 +33,28 @@ Lean rejects that refuse-all file.
 `formal/SummaryLink-broken.cfg` sets `FollowLink` to true, and the model checker reports a violation of `SymlinkIsNotRead`.
 `zig build formal` runs Lean 4 inside `formal/`, where `formal/lean-toolchain` pins the compiler.
 That step also runs the model checker on `formal/SummaryLink.cfg`.
+
+`formal/StampType.lean` covers `listingKeeps` in `zig/summary.zig`.
+`selectedRuns` in `zig/summary.zig` uses that function.
+`formal/StampType.tla` models the same decision.
+`listDirEntries` in `zig/common.zig` supplies the listing type.
+A listed directory stays in the list.
+A listed file or symbolic link stays out of the list.
+A known listing type is not passed to stat.
+An unknown listing type is resolved with stat.
+A failed stat drops the name.
+`formal/StampType-broken-dir.cfg` drops a listed directory.
+`formal/StampType-broken-other.cfg` keeps a listed file or symbolic
+link.
+`formal/StampType-broken-stat.cfg` stats a known listing type.
+`formal/StampType-broken-unknown.cfg` skips stat for an unknown listing
+type.
+`formal/StampType-broken-fail.cfg` keeps a name whose stat failed.
+`formal/broken/DirStays.lean` drops a listed directory.
+`formal/broken/FileLeaves.lean` keeps a listed file.
+`formal/broken/LinkLeaves.lean` keeps a listed symbolic link.
+`formal/broken/UnknownStat.lean` ignores stat for an unknown listing
+type.
+`formal/broken/StatFails.lean` keeps a name whose stat failed.
+Each broken file and each broken config fails its own check.
+`zig build formal` runs the good checks and the broken variants.

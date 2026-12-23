@@ -1,6 +1,49 @@
 const std = @import("std");
 const zon = @import("build.zig.zon");
 
+fn addListingTlc(
+    b: *std.Build,
+    step: *std.Build.Step,
+    jar: []const u8,
+    config: []const u8,
+    metadir: []const u8,
+    exit_code: u8,
+    violation: []const u8,
+) void {
+    const run = b.addSystemCommand(&.{
+        "java",
+        "-XX:+UseParallelGC",
+        "-cp",
+        jar,
+        "tlc2.TLC",
+        "-workers",
+        "1",
+        "-nowarning",
+        "-noGenerateSpecTE",
+        "-metadir",
+        metadir,
+        "-config",
+        config,
+        "formal/StampType.tla",
+    });
+    run.setCwd(b.path("."));
+    run.has_side_effects = true;
+    if (exit_code != 0) run.expectExitCode(exit_code);
+    if (violation.len != 0) run.expectStdOutMatch(violation);
+    step.dependOn(&run.step);
+}
+
+fn addListingLean(b: *std.Build, step: *std.Build.Step, file: []const u8, broken: bool) void {
+    const run = b.addSystemCommand(&.{ "lean", file });
+    run.setCwd(b.path("formal"));
+    run.has_side_effects = true;
+    if (broken) {
+        run.expectExitCode(1);
+        run.expectStdOutMatch("Tactic `rfl` failed");
+    }
+    step.dependOn(&run.step);
+}
+
 /// Build the seven executables of `eb-pipeline` on top of `zig-common`
 /// (static musl by default, or dynamic glibc when targeting `*-gnu*` for
 /// NSS user/group lookup), install shell completions and the section 1 man
@@ -263,12 +306,20 @@ pub fn build(b: *std.Build) void {
     });
     b.step("docs", "Generate the API reference").dependOn(&docs.step);
 
-    const formal = b.step("formal", "Check the Lean 4 proofs and the TLA+ models in formal/");
+    const formal = b.step("formal", "Check the Lean 4 proofs and the Temporal Logic of Actions models in formal/");
     // Run inside formal/ so elan reads formal/lean-toolchain.
     const lean_run = b.addSystemCommand(&.{ "lean", "SummaryRange.lean" });
     lean_run.setCwd(b.path("formal"));
     lean_run.has_side_effects = true;
     formal.dependOn(&lean_run.step);
+    addListingLean(b, formal, "StampType.lean", false);
+    for ([_][]const u8{
+        "broken/DirStays.lean",
+        "broken/FileLeaves.lean",
+        "broken/LinkLeaves.lean",
+        "broken/StatFails.lean",
+        "broken/UnknownStat.lean",
+    }) |file| addListingLean(b, formal, file, true);
     const tla_jar = b.option([]const u8, "tla2tools", "Path to tla2tools.jar") orelse "tla2tools.jar";
     const tla_run = b.addSystemCommand(&.{
         "java",     "-cp",                    tla_jar,                  "tlc2.TLC",
@@ -278,6 +329,12 @@ pub fn build(b: *std.Build) void {
     tla_run.setCwd(b.path("."));
     tla_run.has_side_effects = true;
     formal.dependOn(&tla_run.step);
+    addListingTlc(b, formal, tla_jar, "formal/StampType.cfg", ".zig-cache/tlc-listing", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/StampType-broken-dir.cfg", ".zig-cache/tlc-listing-dir", 12, "Invariant ListedDirectoryStays is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StampType-broken-other.cfg", ".zig-cache/tlc-listing-other", 12, "Invariant ListedOtherLeaves is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StampType-broken-stat.cfg", ".zig-cache/tlc-listing-stat", 12, "Invariant KnownTypeIsNotStated is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StampType-broken-unknown.cfg", ".zig-cache/tlc-listing-unknown", 12, "Invariant UnknownUsesStat is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StampType-broken-fail.cfg", ".zig-cache/tlc-listing-fail", 12, "Invariant UnknownUsesStat is violated");
 
     const test_step = b.step("test", "Run Zig unit tests for eb-pipeline modules");
     for ([_]*std.Build.Module{
