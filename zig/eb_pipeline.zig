@@ -33,6 +33,7 @@ const staging_mod = @import("staging.zig");
 const resume_mod = @import("resume.zig");
 const offline_mod = @import("offline.zig");
 const batch_mod = @import("batch.zig");
+const fill_mod = @import("fill.zig");
 const summary_mod = @import("summary.zig");
 const attest_mod = @import("attest.zig");
 const audit_mod = @import("audit.zig");
@@ -302,6 +303,7 @@ fn dispatchSubcommand(
     if (std.mem.eql(u8, sub, "man")) return cmdMan(a, rest);
     if (std.mem.eql(u8, sub, "exec")) return cmdExec(a, rest, env_map, envp);
     if (std.mem.eql(u8, sub, "run-batch")) return cmdRunBatch(a, rest, env_map);
+    if (std.mem.eql(u8, sub, "run-fill")) return cmdRunFill(a, rest, env_map);
 
     eb.logPrint("error: unrecognized subcommand '{s}'", .{sub});
     return eb.Exit.usage;
@@ -3552,6 +3554,66 @@ fn cmdRunBatch(a: Allocator, args: []const []const u8, env_map: zc.env.Env) !u8 
     };
 }
 
+// ---------- Subcommand: run-fill (hidden internal node agent) ----------
+
+fn fillNumber(comptime T: type, text: []const u8) ?T {
+    return std.fmt.parseInt(T, std.mem.trim(u8, text, " \t\r\n"), 10) catch null;
+}
+
+fn cmdRunFill(a: Allocator, args: []const []const u8, env_map: zc.env.Env) !u8 {
+    var spec_path: ?[]const u8 = null;
+    var report_path: ?[]const u8 = null;
+    var plan_dir: ?[]const u8 = null;
+    var worker: ?[]const u8 = null;
+    var cores: ?u32 = null;
+    var opts: fill_mod.Options = .{ .spec_path = "", .report_path = "", .plan_dir = "", .worker = "", .cores = 0 };
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const arg = args[i];
+        if (matchFlagName(arg, "--spec")) {
+            spec_path = takeFlagVal(args, &i, "--spec") orelse return failUsage("--spec requires a value");
+        } else if (matchFlagName(arg, "--report")) {
+            report_path = takeFlagVal(args, &i, "--report") orelse return failUsage("--report requires a value");
+        } else if (matchFlagName(arg, "--plan-dir")) {
+            plan_dir = takeFlagVal(args, &i, "--plan-dir") orelse return failUsage("--plan-dir requires a value");
+        } else if (matchFlagName(arg, "--worker")) {
+            worker = takeFlagVal(args, &i, "--worker") orelse return failUsage("--worker requires a value");
+        } else if (matchFlagName(arg, "--cores")) {
+            const v = takeFlagVal(args, &i, "--cores") orelse return failUsage("--cores requires a value");
+            cores = fillNumber(u32, v) orelse return failUsage("--cores is a whole number");
+        } else if (matchFlagName(arg, "--mem-mb")) {
+            const v = takeFlagVal(args, &i, "--mem-mb") orelse return failUsage("--mem-mb requires a value");
+            opts.mem_mb = fillNumber(u64, v) orelse return failUsage("--mem-mb is a whole number");
+        } else if (matchFlagName(arg, "--walltime-s")) {
+            const v = takeFlagVal(args, &i, "--walltime-s") orelse return failUsage("--walltime-s requires a value");
+            opts.walltime_s = fillNumber(u64, v) orelse return failUsage("--walltime-s is a whole number");
+        } else if (matchFlagName(arg, "--lease")) {
+            const v = takeFlagVal(args, &i, "--lease") orelse return failUsage("--lease requires a value");
+            opts.lease_s = fillNumber(u64, v) orelse return failUsage("--lease is a whole number");
+        } else if (matchFlagName(arg, "--poll")) {
+            const v = takeFlagVal(args, &i, "--poll") orelse return failUsage("--poll requires a value");
+            opts.poll_s = fillNumber(u64, v) orelse return failUsage("--poll is a whole number");
+        } else if (matchFlagName(arg, "--profiles")) {
+            opts.profiles = takeFlagVal(args, &i, "--profiles") orelse return failUsage("--profiles requires a value");
+        } else if (matchFlagName(arg, "--eb-stack")) {
+            opts.eb_stack = takeFlagVal(args, &i, "--eb-stack") orelse return failUsage("--eb-stack requires a value");
+        } else {
+            return failUsage(try std.fmt.allocPrint(a, "unexpected argument `{s}`", .{arg}));
+        }
+    }
+    opts.spec_path = spec_path orelse return failUsage("--spec is required");
+    opts.report_path = report_path orelse return failUsage("--report is required");
+    opts.plan_dir = plan_dir orelse return failUsage("--plan-dir is required");
+    opts.worker = worker orelse return failUsage("--worker is required");
+    opts.cores = cores orelse return failUsage("--cores is required");
+    if (opts.cores == 0) return failUsage("--cores is at least 1");
+    if (opts.lease_s == 0) return failUsage("--lease is at least 1");
+    return switch (try fill_mod.execute(a, opts, env_map)) {
+        .ok => |c| c,
+        .err => |e| failWith(e.code, e.msg),
+    };
+}
+
 test "import all Phase 4A/4B modules for unit test discovery" {
     _ = schema;
     _ = templates;
@@ -3572,6 +3634,7 @@ test "import all Phase 4A/4B modules for unit test discovery" {
     _ = resume_mod;
     _ = offline_mod;
     _ = batch_mod;
+    _ = fill_mod;
     _ = summary_mod;
     _ = attest_mod;
     _ = audit_mod;
