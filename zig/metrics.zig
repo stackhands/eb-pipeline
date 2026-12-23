@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const eb = @import("eb_common");
+const summary_mod = @import("summary.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -104,8 +105,11 @@ pub fn fromResult(a: Allocator, v: std.json.Value) !StatusResult {
     const duration_seconds = blk: {
         const raw = obj.get("duration_seconds") orelse return .{ .err = try a.dupe(u8, "result.duration_seconds must be a finite non-negative number") };
         const f = eb.jsonAsF64(raw) orelse return .{ .err = try a.dupe(u8, "result.duration_seconds must be a finite non-negative number") };
-        if (!std.math.isFinite(f) or f < 0.0) {
-            return .{ .err = try a.dupe(u8, "result.duration_seconds must be a finite non-negative number") };
+        if (!summary_mod.durationFits(f)) {
+            if (!std.math.isFinite(f) or f < 0.0) {
+                return .{ .err = try a.dupe(u8, "result.duration_seconds must be a finite non-negative number") };
+            }
+            return .{ .err = try a.dupe(u8, "result.duration_seconds must be a finite non-negative number that fits in 64 bits") };
         }
         break :blk f;
     };
@@ -393,4 +397,59 @@ test "prometheus and statusJson render expected fields" {
     try std.testing.expect(std.mem.indexOf(u8, prom, "eb_pipeline_items_built{site=\"test\",target=\"cpu\",build_type=\"production\",run_id=\"r1\",sharded=\"false\"} 2\n") != null);
     const js = try statusJson(a, &s);
     try std.testing.expect(std.mem.indexOf(u8, js, "\"ok\": true") != null);
+}
+
+fn resultWithDuration(a: Allocator, duration: []const u8) ![]u8 {
+    return std.fmt.allocPrint(a,
+        \\{{"kind":"result","site":"s","target":"cpu","build_type":"production","run_id":"r","sharded":false,"exit_code":0,"ended_at":"2026-11-17T20:00:00Z","duration_seconds":{s},"counts":{{"success":1}}}}
+    , .{duration});
+}
+
+fn expectKeptDuration(duration: []const u8, expected: f64) !void {
+    const a = std.testing.allocator;
+    const text = try resultWithDuration(a, duration);
+    defer a.free(text);
+    const parsed = try std.json.parseFromSlice(std.json.Value, a, text, .{});
+    defer parsed.deinit();
+    const got = try fromResult(a, parsed.value);
+    switch (got) {
+        .ok => |s| {
+            defer a.free(s.phases);
+            try std.testing.expectEqual(expected, s.duration_seconds);
+        },
+        .err => |e| {
+            defer a.free(e);
+            return error.TestUnexpectedResult;
+        },
+    }
+}
+
+fn expectRefusedDuration(duration: []const u8, msg: []const u8) !void {
+    const a = std.testing.allocator;
+    const text = try resultWithDuration(a, duration);
+    defer a.free(text);
+    const parsed = try std.json.parseFromSlice(std.json.Value, a, text, .{});
+    defer parsed.deinit();
+    const got = try fromResult(a, parsed.value);
+    switch (got) {
+        .ok => |s| {
+            a.free(s.phases);
+            return error.TestUnexpectedResult;
+        },
+        .err => |e| {
+            defer a.free(e);
+            try std.testing.expectEqualStrings(msg, e);
+        },
+    }
+}
+
+test "fromResult keeps a duration a summary keeps" {
+    try expectKeptDuration("12.5", 12.5);
+    try expectKeptDuration("0", 0.0);
+    try expectKeptDuration("18446744073709549568", 18446744073709549568.0);
+    try expectRefusedDuration("-1", "result.duration_seconds must be a finite non-negative number");
+    try expectRefusedDuration("1e309", "result.duration_seconds must be a finite non-negative number");
+    try expectRefusedDuration("-1e309", "result.duration_seconds must be a finite non-negative number");
+    try expectRefusedDuration("1e20", "result.duration_seconds must be a finite non-negative number that fits in 64 bits");
+    try expectRefusedDuration("18446744073709551616", "result.duration_seconds must be a finite non-negative number that fits in 64 bits");
 }

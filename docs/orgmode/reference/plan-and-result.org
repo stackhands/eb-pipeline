@@ -263,7 +263,7 @@ cat result.json
 | =build_type=       | string  | The build type.                                                                                                        |
 | =counts=           | object  | The number of lines with each status, for the statuses that some line has. A deselected line counts for none.          |
 | =deselected=       | array   | The lines that the target's =[targets.select]= left out, as in the plan; only when there are some.                     |
-| =duration_seconds= | number  | How long the run took, from its start to the writing of the result file, in seconds to the millisecond.                |
+| =duration_seconds= | number  | How long the run took, from its start to the writing of the result file, in seconds to the millisecond. =metrics= accepts only a finite non-negative count below =2^64=. =metrics= refuses every other value. |
 | =ended_at=         | string  | When the run ended, in Coordinated Universal Time (UTC): the date, the time to the nanosecond and the offset =+00:00=. |
 | =exit_code=        | integer | The exit status of the run.                                                                                            |
 | =input_attestation= | object | The record hash and the RFC 9162 inclusion proof, when =[attest]= is enabled. Absent otherwise. Same object as on the plan. |

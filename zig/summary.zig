@@ -160,7 +160,7 @@ fn optI32(v: std.json.Value) OptI32 {
     };
 }
 
-fn durationFits(secs: f64) bool {
+pub fn durationFits(secs: f64) bool {
     if (!std.math.isFinite(secs) or secs < 0.0 or secs >= max_counted_seconds) return false;
     const rounded = @round(secs);
     return std.math.isFinite(rounded) and rounded >= 0.0 and rounded < max_counted_seconds;
