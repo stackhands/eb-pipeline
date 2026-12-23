@@ -17,11 +17,18 @@ const linux = std.os.linux;
 const zc = @import("zig_common");
 const eb = @import("eb_common");
 const batch = @import("batch.zig");
+const list_mod = @import("list");
 
 const Allocator = std.mem.Allocator;
 
 pub const Options = struct {
-    spec_path: []const u8,
+    /// The spec file. Null builds the items from the plan's `schedule.json`:
+    /// each task runs `eb` with the arguments of its line.
+    spec_path: ?[]const u8,
+    /// Directory of the task logs when there is no spec file.
+    log_dir: []const u8 = "",
+    /// The `eb` program of a spec built from `schedule.json`.
+    eb_bin: []const u8 = "eb",
     report_path: []const u8,
     plan_dir: []const u8,
     worker: []const u8,
@@ -96,6 +103,66 @@ fn parseSpec(a: Allocator, text: []const u8, path: []const u8) Allocator.Error!S
             .ok => |item| try slots.append(a, .{ .task = id_val.string, .item = item }),
             .err => |e| return .{ .err = e },
         }
+    }
+    return .{ .ok = try slots.toOwnedSlice(a) };
+}
+
+/// A task id as one path segment: every byte that is not a letter, a digit,
+/// `.`, `_` or `-` becomes `_`.
+fn stemOf(a: Allocator, task: []const u8) Allocator.Error![]u8 {
+    const out = try a.dupe(u8, task);
+    for (out) |*c| {
+        switch (c.*) {
+            'A'...'Z', 'a'...'z', '0'...'9', '.', '_', '-' => {},
+            else => c.* = '_',
+        }
+    }
+    return out;
+}
+
+/// The items of a plan's `schedule.json`: each task runs `eb_bin` with the
+/// words of its build-list line and logs to `log_dir`.
+fn specFromSchedule(a: Allocator, text: []const u8, path: []const u8, log_dir: []const u8, eb_bin: []const u8) Allocator.Error!SpecResult {
+    const val = std.json.parseFromSliceLeaky(std.json.Value, a, text, .{}) catch |e| {
+        return .{ .err = try std.fmt.allocPrint(a, "invalid schedule {s}: {s}", .{ path, @errorName(e) }) };
+    };
+    if (val != .object) return .{ .err = try std.fmt.allocPrint(a, "invalid schedule {s}: expected JSON object", .{path}) };
+    const raw = val.object.get("tasks") orelse return .{ .err = try std.fmt.allocPrint(a, "invalid schedule {s}: missing tasks", .{path}) };
+    if (raw != .array) return .{ .err = try std.fmt.allocPrint(a, "invalid schedule {s}: tasks must be array", .{path}) };
+    var slots: std.ArrayList(Slot) = .empty;
+    for (raw.array.items) |task_val| {
+        if (task_val != .object) return .{ .err = try std.fmt.allocPrint(a, "invalid schedule {s}: task must be object", .{path}) };
+        const id = task_val.object.get("id") orelse return .{ .err = try std.fmt.allocPrint(a, "invalid schedule {s}: task without id", .{path}) };
+        const line = task_val.object.get("text") orelse return .{ .err = try std.fmt.allocPrint(a, "invalid schedule {s}: task without text", .{path}) };
+        if (id != .string or id.string.len == 0 or line != .string) {
+            return .{ .err = try std.fmt.allocPrint(a, "invalid schedule {s}: id and text must be strings", .{path}) };
+        }
+        const stem = try stemOf(a, id.string);
+        if (std.mem.eql(u8, stem, ".") or std.mem.eql(u8, stem, "..")) {
+            return .{ .err = try std.fmt.allocPrint(a, "invalid schedule {s}: task id `{s}` names no log file", .{ path, id.string }) };
+        }
+        for (slots.items) |s| {
+            if (std.mem.eql(u8, s.item.stem, stem)) {
+                return .{ .err = try std.fmt.allocPrint(a, "invalid schedule {s}: tasks `{s}` and `{s}` share the log name `{s}`", .{ path, s.task, id.string, stem }) };
+            }
+        }
+        const words = switch (try list_mod.splitArgs(a, line.string)) {
+            .ok => |w| w,
+            .err => |e| return .{ .err = try std.fmt.allocPrint(a, "invalid schedule {s}: task `{s}`: {s}", .{ path, id.string, e }) },
+        };
+        if (words.len == 0) return .{ .err = try std.fmt.allocPrint(a, "invalid schedule {s}: task `{s}` has no arguments", .{ path, id.string }) };
+        var argv: std.ArrayList([]const u8) = .empty;
+        try argv.append(a, eb_bin);
+        for (words) |w| try argv.append(a, w);
+        try slots.append(a, .{
+            .task = id.string,
+            .item = .{
+                .stem = stem,
+                .argv = try argv.toOwnedSlice(a),
+                .env = .{},
+                .log_path = try std.fs.path.join(a, &.{ log_dir, try std.fmt.allocPrint(a, "{s}.log", .{stem}) }),
+            },
+        });
     }
     return .{ .ok = try slots.toOwnedSlice(a) };
 }
@@ -224,14 +291,19 @@ fn anyEnded(slots: []Slot) bool {
 }
 
 pub fn execute(a: Allocator, opts: Options, env_map: zc.env.Env) !batch.ExecResult {
-    const raw = eb.readTextFile(a, opts.spec_path, 64 * 1024 * 1024) catch |err| {
+    const source = opts.spec_path orelse try std.fs.path.join(a, &.{ opts.plan_dir, "schedule.json" });
+    const raw = eb.readTextFile(a, source, 64 * 1024 * 1024) catch |err| {
         const detail = if (zc.sys.asError(err)) |se| try eb.formatOsError(a, se) else if (err == error.NotRegularFile) "not a regular file" else @errorName(err);
         return .{ .err = .{
             .code = eb.Exit.failed,
-            .msg = try std.fmt.allocPrint(a, "cannot read fill spec {s}: {s}", .{ opts.spec_path, detail }),
+            .msg = try std.fmt.allocPrint(a, "cannot read {s}: {s}", .{ source, detail }),
         } };
     };
-    const slots = switch (try parseSpec(a, raw, opts.spec_path)) {
+    const parsed = if (opts.spec_path != null)
+        try parseSpec(a, raw, source)
+    else
+        try specFromSchedule(a, raw, source, opts.log_dir, opts.eb_bin);
+    const slots = switch (parsed) {
         .ok => |s| s,
         .err => |e| return .{ .err = .{ .code = eb.Exit.failed, .msg = e } },
     };
@@ -248,6 +320,7 @@ pub fn execute(a: Allocator, opts: Options, env_map: zc.env.Env) !batch.ExecResu
     var unknown: std.ArrayList([]const u8) = .empty;
     var fatal: ?[]u8 = null;
     var stuck = false;
+    var out_of_time = false;
 
     while (batch.interruptedSig() == null) {
         var argv: std.ArrayList([]const u8) = .empty;
@@ -259,6 +332,7 @@ pub fn execute(a: Allocator, opts: Options, env_map: zc.env.Env) !batch.ExecResu
         if (opts.walltime_s) |total| {
             const used: u64 = @intCast((eb.monoNanos() -| started_ns) / 1_000_000_000);
             const left = (total -| used) -| walltime_margin_s;
+            out_of_time = left == 0;
             try argv.appendSlice(a, &.{ "--seconds-left", try std.fmt.allocPrint(a, "{d}", .{left}) });
         }
         var reported: std.ArrayList(*Slot) = .empty;
@@ -328,6 +402,9 @@ pub fn execute(a: Allocator, opts: Options, env_map: zc.env.Env) !batch.ExecResu
                 stuck = true;
                 break;
             }
+            // The allocation has no time for another task. What is left
+            // belongs to the other nodes.
+            if (out_of_time) break;
         }
         // Ask again when a build ends, and at least once in a third of the
         // lease so the node keeps its tasks.
@@ -403,4 +480,23 @@ test "a fill spec maps task ids to items and refuses a repeated id" {
         \\{"tasks":[{"task":"L1","stem":"a","argv":["eb"],"log_path":"a.log"},{"task":"L1","stem":"b","argv":["eb"],"log_path":"b.log"}]}
     , "spec.json");
     try std.testing.expect(twice == .err);
+}
+
+test "a schedule gives each task an eb call and a log named for its id" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got = try specFromSchedule(a,
+        \\{"tasks":[{"id":"M:zlib/1.3.1","text":"zlib-1.3.1.eb"},{"id":"L2","text":"a-1.0.eb --robot --from-commit=abc"}]}
+    , "schedule.json", "logs", "eb");
+    try std.testing.expect(got == .ok);
+    try std.testing.expectEqualStrings("M_zlib_1.3.1", got.ok[0].item.stem);
+    try std.testing.expectEqualStrings("logs/M_zlib_1.3.1.log", got.ok[0].item.log_path);
+    try std.testing.expectEqual(@as(usize, 4), got.ok[1].item.argv.len);
+    try std.testing.expectEqualStrings("eb", got.ok[1].item.argv[0]);
+    try std.testing.expectEqualStrings("--from-commit=abc", got.ok[1].item.argv[3]);
+    const clash = try specFromSchedule(a,
+        \\{"tasks":[{"id":"M:a/1","text":"a.eb"},{"id":"M_a_1","text":"b.eb"}]}
+    , "schedule.json", "logs", "eb");
+    try std.testing.expect(clash == .err);
 }
