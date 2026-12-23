@@ -1244,6 +1244,51 @@ pub const Planner = struct {
         } };
     }
 
+    /// The allocation of a run that pulls its tasks: the node agent, which
+    /// asks `eb-stack stack fill` what to build and reads the items of the
+    /// batch's spec file.
+    pub fn buildFillCmd(
+        self: *const Planner,
+        a: Allocator,
+        unit: *const Unit,
+        batch: *const BuildBatch,
+        runner_bin: []const u8,
+        plan_dir: []const u8,
+        worker: []const u8,
+    ) !Result(Cmd) {
+        const role = unit.role;
+        const dir = try self.batchDir(a, unit.name, batch.index);
+        const inner = [_][]const u8{
+            runner_bin,
+            "run-fill",
+            "--spec",
+            try std.fs.path.join(a, &.{ dir, "spec.json" }),
+            "--report",
+            try std.fs.path.join(a, &.{ dir, "report.json" }),
+            "--plan-dir",
+            plan_dir,
+            "--worker",
+            worker,
+            "--eb-stack",
+            tools.Tool.eb_stack.bin(self.site()),
+        };
+        var env = try self.scope.hardwareEnv(a, role);
+        const re = try self.routeEnv(a, role, "build");
+        try env.extend(a, &re);
+        const w = switch (try self.wrapped(a, role, "build", &inner, true)) {
+            .ok => |v| v,
+            .err => |f| return .{ .err = f },
+        };
+        var total_lines: usize = 0;
+        for (batch.waves) |wave| total_lines += wave.len;
+        return .{ .ok = .{
+            .name = try std.fmt.allocPrint(a, "build-fill:{s}", .{unit.name}),
+            .argv = w,
+            .env = env,
+            .note = try std.fmt.allocPrint(a, "node agent {s} pulls up to {d} line(s) from {s}", .{ worker, total_lines, plan_dir }),
+        } };
+    }
+
     pub fn keepFailedCmd(self: *const Planner, a: Allocator, st: []const u8, status: []const u8) !Result(Cmd) {
         const inner = [_][]const u8{
             tools.Tool.eb_keep_logs.bin(self.site()),

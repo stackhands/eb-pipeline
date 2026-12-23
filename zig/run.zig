@@ -22,6 +22,7 @@ const staging_mod = @import("staging.zig");
 const offline_mod = @import("offline.zig");
 const resume_mod = @import("resume.zig");
 const batch_mod = @import("batch.zig");
+const fill_mod = @import("fill.zig");
 const attest_mod = @import("attest.zig");
 const summary_mod = @import("summary.zig");
 
@@ -141,6 +142,9 @@ pub const RunResult = struct {
 pub const Options = struct {
     dry_run: bool = false,
     shard_units: ?[]const Unit = null,
+    /// Directory of the shard plan when the run pulls its tasks: one node
+    /// agent builds what `eb-stack stack fill` hands it.
+    pull_plan: ?[]const u8 = null,
     oom_node: ?[]const u8 = null,
     resume_prior: ?*const resume_mod.Prior = null,
     resume_refused: ?[]const u8 = null,
@@ -1419,6 +1423,44 @@ fn convertBatchSpec(a: Allocator, src: *const plan_mod.BatchSpec) !batch_mod.Bat
     };
 }
 
+const PullSpec = union(enum) { ok: []u8, err: []u8 };
+
+/// The spec file of the node agent: each item of `bspec` under the id of
+/// the task of `plan_dir/schedule.json` whose line it builds.
+fn pullSpecJson(
+    a: Allocator,
+    plan_dir: []const u8,
+    bspec: *const batch_mod.BatchSpec,
+    u: *const Unit,
+    indices: []const usize,
+    ss: []const []const u8,
+) !PullSpec {
+    const tasks = switch (try fill_mod.scheduleTasks(a, plan_dir)) {
+        .ok => |t| t,
+        .err => |m| return .{ .err = m },
+    };
+    var out: std.ArrayList(fill_mod.SpecTask) = .empty;
+    for (bspec.waves) |wave| {
+        for (wave) |item| {
+            var raw: ?[]const u8 = null;
+            for (indices) |li| {
+                if (std.mem.eql(u8, ss[li], item.stem)) raw = u.lines[li].raw;
+            }
+            const line = raw orelse continue;
+            for (tasks) |t| {
+                if (std.mem.eql(u8, std.mem.trim(u8, t.text, " \t\r\n"), line)) {
+                    try out.append(a, .{ .task = t.id, .item = item });
+                    break;
+                }
+            }
+        }
+    }
+    if (out.items.len == 0) {
+        return .{ .err = try std.fmt.allocPrint(a, "no task of {s}/schedule.json names a line of this run", .{plan_dir}) };
+    }
+    return .{ .ok = try fill_mod.serializeSpec(a, out.items) };
+}
+
 // ---------- Main Execution Engine ----------
 
 pub fn run(
@@ -2347,7 +2389,15 @@ pub fn run(
         for (0..u.lines.len) |li| {
             if (!containsStr(fetch_failed.items, ss[li])) try active_indices.append(a, li);
         }
-        const batches = try p.unitBatches(a, &u, active_indices.items);
+        // A run that pulls its tasks gives the unit's lines to one node
+        // agent; the order comes from the plan's schedule.
+        const batches: []const plan_mod.BuildBatch = if (opts.pull_plan != null and active_indices.items.len > 0) blk: {
+            const wave = try a.alloc([]const usize, 1);
+            wave[0] = try a.dupe(usize, active_indices.items);
+            const one = try a.alloc(plan_mod.BuildBatch, 1);
+            one[0] = .{ .index = 0, .waves = wave, .verified_waves = false };
+            break :blk one;
+        } else try p.unitBatches(a, &u, active_indices.items);
         var handled: std.AutoHashMapUnmanaged(usize, void) = .{};
 
         for (batches) |batch| {
@@ -2357,7 +2407,7 @@ pub fn run(
                 break;
             }
             makeRouteDirs(a, p, u.role, "build");
-            if (indices.len == 1) {
+            if (indices.len == 1 and opts.pull_plan == null) {
                 const li = indices[0];
                 const l = u.lines[li];
                 const s = ss[li];
@@ -2440,13 +2490,23 @@ pub fn run(
                     },
                 };
                 const bspec = try convertBatchSpec(a, &spec);
-                const spec_json = try batch_mod.serializeSpec(a, &bspec);
+                const spec_json = if (opts.pull_plan) |pd| switch (try pullSpecJson(a, pd, &bspec, &u, indices, ss)) {
+                    .ok => |json| json,
+                    .err => |msg| {
+                        st.res.message = msg;
+                        return finishState(a, &st, eb.Exit.failed);
+                    },
+                } else try batch_mod.serializeSpec(a, &bspec);
                 if (try eb.writeAtomic(a, spec_path, spec_json)) |e| {
                     st.res.message = try std.fmt.allocPrint(a, "cannot write {s}: {s}", .{ spec_path, e });
                     return finishState(a, &st, eb.Exit.failed);
                 }
                 const runner_bin = (try eb.selfExePath(a)) orelse "eb-pipeline";
-                const cmd = switch (try p.buildBatchCmd(a, &u, &batch, ss, runner_bin)) {
+                const cmd_result = if (opts.pull_plan) |pd|
+                    try p.buildFillCmd(a, &u, &batch, runner_bin, pd, try fill_mod.workerName(a, p.scope.run_id))
+                else
+                    try p.buildBatchCmd(a, &u, &batch, ss, runner_bin);
+                const cmd = switch (cmd_result) {
                     .ok => |c| c,
                     .err => |f| {
                         st.res.message = f.msg;
@@ -2529,6 +2589,22 @@ pub fn run(
                             .log_path = if (moved_log) dst_log else ex.log,
                             .override_note = "interrupted during batch",
                             .env_map = env_map,
+                        });
+                    } else if (opts.pull_plan != null) {
+                        // The agent builds what it is handed. A line it
+                        // did not report was built by another node or
+                        // before this run, or waits for a task that failed.
+                        if (ex.code != 0) st.failed = true;
+                        try st.lines.append(a, .{
+                            .easyconfig = l.easyconfig,
+                            .unit = u.name,
+                            .phase = "build",
+                            .status = "skipped",
+                            .log = dst_log,
+                            .note = if (ex.code == 0)
+                                "not built by this node: another node built it, or it was built before this run"
+                            else
+                                try std.fmt.allocPrint(a, "not started by this node; the node agent exited {d}", .{ex.code}),
                         });
                     } else {
                         const fail_code: i32 = if (ex.code != 0) ex.code else eb.Exit.failed;
