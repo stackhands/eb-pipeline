@@ -47,3 +47,11 @@ theorem duration_refuses_at_limit (secs limit : Int) (h : limit ≤ secs) :
 theorem duration_refuses_counted_limit :
     durationFits true countedLimit countedLimit = false := by
   decide
+
+theorem durationFits_exact (finite : Bool) (secs limit : Int) :
+    durationFits finite secs limit = true ↔ finite = true ∧ 0 ≤ secs ∧ secs < limit := by
+  simp [durationFits]
+
+theorem duration_accepts_zero_and_below_limit :
+    durationFits true 0 countedLimit = true ∧ durationFits true (countedLimit - 1) countedLimit = true := by
+  decide

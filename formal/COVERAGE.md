@@ -3,7 +3,8 @@
 `formal/SummaryRange.lean` checks `fitI32` and `durationFits` from `zig/summary.zig`.
 An exit code is accepted only inside a 32-bit signed integer.
 A duration is accepted only when it is finite, non-negative, and below the counted limit of `2^64`.
-Each broken Lean file changes one bound of that model and keeps the refusal theorem.
+Lean also shows that a finite duration from zero to below `2^64` is accepted.
+Each of the first four broken Lean files changes one bound of that model and keeps the refusal theorem.
 `formal/SummaryRange-broken-exit.lean` uses an unsigned 32-bit bound.
 Lean rejects that unsigned bound.
 `formal/SummaryRange-broken-wide.lean` accepts `9223372036854775808`.
@@ -12,6 +13,8 @@ Lean rejects that wider bound.
 Lean rejects that dropped test.
 `formal/SummaryRange-broken-negative.lean` drops the sign test.
 Lean rejects that dropped sign test.
+`formal/SummaryRange-broken-refuse-all.lean` refuses every duration.
+Lean rejects that refuse-all file.
 `formal/SummaryLink.tla` models `openSummary` in `zig/summary.zig`.
 `SymlinkIsNotRead` says a symbolic link at `summary.json` is not read.
 `formal/SummaryLink.cfg` sets `FollowLink` to false.
