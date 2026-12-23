@@ -63,7 +63,7 @@ An =exit_code= outside a 32-bit signed integer is kept the same way.
 A =duration_seconds= must be a finite non-negative 64-bit count.
 A value outside that is kept, and the error names the field.
 A later run opens =summary.json= without following a symbolic link.
-If =summary.json= is such a link, the run stops.
+When a later run finds a symbolic link at =summary.json=, the run fails and does not replace that link.
 The error says the output path is a symbolic link.
 A file whose =kind= is not =summary=, or that lacks a =kind= or an integer =schema_version=, is kept as well: it may be another artifact of the tool, such as a result, a plan or a status document, and the error names the =kind= it found.
 The =kind= is read before the =schema_version=, and both before the other keys, so that a file of another kind is never mistaken for a summary of another version.
@@ -287,8 +287,8 @@ Each run is a line with its status, its exit status and its page, then a line fo
 A run directory without =summary.json=, of a run that is still going or that ended before it wrote one, is the line =LOG_STAMP  no summary.json: the run is still going, or ended before writing one=, and one whose summary cannot be read names the error: that it is not JSON, that its =kind= is not =summary=, or that its =schema_version= is not 1.
 The same line names an =exit_code= outside a 32-bit signed integer.
 It names a =duration_seconds= outside a finite non-negative 64-bit count.
-A =summary.json= that is a symbolic link is refused.
-The line says the output path is a symbolic link.
+=status= refuses a symbolic link at =summary.json=.
+The status line for that run says the output path is a symbolic link.
 =status= does not read the file that link names.
 With =--target=, =status= shows only the runs that have a log directory for that target, and only its entry in each; the line of a run keeps the status of the whole run.
 When that target has not written its summary entry yet, =status= reports that the summary has no such target instead of showing another target's status.
