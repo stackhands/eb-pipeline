@@ -105,3 +105,40 @@ The model checker reports that `ResultIsExpected` is violated, and the finished 
 That step runs the model checker on `formal/CheckOrder.cfg`, `formal/CheckOrder-ranks.cfg`, `formal/CheckOrder-usage.cfg`, and the two broken configs.
 Each model-checker invocation passes `-noGenerateSpecTE`.
 The listing-type checks stay in that same step.
+`formal/ResultDuration.lean` checks `fromResult` in `zig/metrics.zig`.
+The bound is `durationFits` in `zig/summary.zig`.
+A duration is accepted only when it is finite, non-negative, and below `2^64`.
+The Lean model counts whole seconds.
+It accepts the integers 0 and `2^64 - 1`.
+It refuses a non-finite value, a negative value, and a value at `2^64`.
+Zig also refuses a rounded value at or above that limit.
+`formal/ResultDuration.tla` checks seven named durations, not every integer.
+The model checker stores integers only through `2^31 - 1`.
+Lean stores the counted limit `18446744073709551616`.
+The kept sample below that limit is the integer `2^64 - 1`.
+The model checker names a zero duration, a one-second duration, that kept duration, a duration at the limit, a duration past the limit, a negative duration, and a non-finite duration.
+`SummaryKeeps` says a later summary keeps a duration exactly when `fromResult` keeps it.
+`formal/ResultDuration.cfg` keeps that property.
+`formal/ResultDuration-broken-limit.lean` accepts a duration at `2^64`.
+Lean rejects `duration_refuses_counted_limit` on that file because `decide` proves it false.
+`formal/ResultDuration-broken-finite.lean` accepts a non-finite duration.
+Lean rejects `duration_refuses_nonfinite` on that file because `decide` proves it false.
+`formal/ResultDuration-broken-sign.lean` accepts a negative duration.
+Lean rejects `duration_refuses_negative` on that file because `decide` proves it false.
+`formal/ResultDuration-broken-limit.cfg` keeps a duration at or above `2^64`.
+The model checker reports that `SummaryKeeps` is violated, and the finished state keeps the `limit` sample.
+`formal/ResultDuration-broken-finite.cfg` keeps a non-finite duration.
+The model checker reports that `SummaryKeeps` is violated, and the finished state keeps the `nonfinite` sample.
+`formal/ResultDuration-broken-sign.cfg` keeps a negative duration.
+The model checker reports that `SummaryKeeps` is violated, and the finished state keeps the `neg` sample.
+`formal/ResultDuration-broken-refuse.lean` refuses every duration.
+Lean rejects `accepts_zero` on that file because `decide` proves it false.
+`formal/ResultDuration-broken-above.lean` accepts one second above `2^64` and still refuses `2^64`.
+Lean rejects `duration_refuses_at_limit` on that file.
+`formal/ResultDuration-broken-exact.lean` accepts that same second.
+Lean rejects `durationFits_exact` on that file.
+`formal/ResultDuration-broken-below.lean` refuses the integer `2^64 - 1` and still accepts 0.
+Lean rejects `duration_accepts_zero_and_below_limit` on that file.
+`formal/ResultDuration-broken-refuse.cfg` refuses every duration.
+The model checker reports that `SummaryKeeps` is violated, and the finished state refuses the `zero` sample.
+`zig build formal` runs these duration checks with `-noGenerateSpecTE`.

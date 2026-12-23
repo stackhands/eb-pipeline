@@ -324,6 +324,7 @@ pub fn build(b: *std.Build) void {
     addListingLean(b, formal, &lean_install.step, "StampType.lean", false);
     addListingLean(b, formal, &lean_install.step, "LeanInstall.lean", false);
     addListingLean(b, formal, &lean_install.step, "CheckOrder.lean", false);
+    addListingLean(b, formal, &lean_install.step, "ResultDuration.lean", false);
     const lean_order_signal = b.addSystemCommand(&.{ "lean", "CheckOrder-broken-signal.lean" });
     lean_order_signal.setCwd(b.path("formal"));
     lean_order_signal.has_side_effects = true;
@@ -366,6 +367,55 @@ pub fn build(b: *std.Build) void {
     lean_order_examples.expectExitCode(1);
     lean_order_examples.expectStdOutMatch("Tactic `decide` proved");
     formal.dependOn(&lean_order_examples.step);
+    const lean_duration_limit = b.addSystemCommand(&.{ "lean", "ResultDuration-broken-limit.lean" });
+    lean_duration_limit.setCwd(b.path("formal"));
+    lean_duration_limit.has_side_effects = true;
+    lean_duration_limit.step.dependOn(&lean_install.step);
+    lean_duration_limit.expectExitCode(1);
+    lean_duration_limit.expectStdOutMatch("Tactic `decide` proved");
+    formal.dependOn(&lean_duration_limit.step);
+    const lean_duration_finite = b.addSystemCommand(&.{ "lean", "ResultDuration-broken-finite.lean" });
+    lean_duration_finite.setCwd(b.path("formal"));
+    lean_duration_finite.has_side_effects = true;
+    lean_duration_finite.step.dependOn(&lean_install.step);
+    lean_duration_finite.expectExitCode(1);
+    lean_duration_finite.expectStdOutMatch("Tactic `decide` proved");
+    formal.dependOn(&lean_duration_finite.step);
+    const lean_duration_sign = b.addSystemCommand(&.{ "lean", "ResultDuration-broken-sign.lean" });
+    lean_duration_sign.setCwd(b.path("formal"));
+    lean_duration_sign.has_side_effects = true;
+    lean_duration_sign.step.dependOn(&lean_install.step);
+    lean_duration_sign.expectExitCode(1);
+    lean_duration_sign.expectStdOutMatch("Tactic `decide` proved");
+    formal.dependOn(&lean_duration_sign.step);
+    const lean_duration_refuse = b.addSystemCommand(&.{ "lean", "ResultDuration-broken-refuse.lean" });
+    lean_duration_refuse.setCwd(b.path("formal"));
+    lean_duration_refuse.has_side_effects = true;
+    lean_duration_refuse.step.dependOn(&lean_install.step);
+    lean_duration_refuse.expectExitCode(1);
+    lean_duration_refuse.expectStdOutMatch("Tactic `decide` proved");
+    formal.dependOn(&lean_duration_refuse.step);
+    const lean_duration_above = b.addSystemCommand(&.{ "lean", "ResultDuration-broken-above.lean" });
+    lean_duration_above.setCwd(b.path("formal"));
+    lean_duration_above.has_side_effects = true;
+    lean_duration_above.step.dependOn(&lean_install.step);
+    lean_duration_above.expectExitCode(1);
+    lean_duration_above.expectStdOutMatch("Tactic `decide` proved");
+    formal.dependOn(&lean_duration_above.step);
+    const lean_duration_exact = b.addSystemCommand(&.{ "lean", "ResultDuration-broken-exact.lean" });
+    lean_duration_exact.setCwd(b.path("formal"));
+    lean_duration_exact.has_side_effects = true;
+    lean_duration_exact.step.dependOn(&lean_install.step);
+    lean_duration_exact.expectExitCode(1);
+    lean_duration_exact.expectStdOutMatch("Tactic `decide` proved");
+    formal.dependOn(&lean_duration_exact.step);
+    const lean_duration_below = b.addSystemCommand(&.{ "lean", "ResultDuration-broken-below.lean" });
+    lean_duration_below.setCwd(b.path("formal"));
+    lean_duration_below.has_side_effects = true;
+    lean_duration_below.step.dependOn(&lean_install.step);
+    lean_duration_below.expectExitCode(1);
+    lean_duration_below.expectStdOutMatch("Tactic `decide` proved");
+    formal.dependOn(&lean_duration_below.step);
     for ([_][]const u8{
         "broken/DirStays.lean",
         "broken/FileLeaves.lean",
@@ -400,6 +450,11 @@ pub fn build(b: *std.Build) void {
     addListingTlc(b, formal, tla_jar, "formal/CheckOrder.tla", "formal/CheckOrder-usage.cfg", ".zig-cache/tlc-check-order-usage", 0, "");
     addListingTlc(b, formal, tla_jar, "formal/CheckOrder.tla", "formal/CheckOrder-broken-signal.cfg", ".zig-cache/tlc-check-order-broken-signal", 12, "Invariant ResultIsExpected is violated");
     addListingTlc(b, formal, tla_jar, "formal/CheckOrder.tla", "formal/CheckOrder-broken-usage.cfg", ".zig-cache/tlc-check-order-broken-usage", 12, "Invariant ResultIsExpected is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResultDuration.tla", "formal/ResultDuration.cfg", ".zig-cache/tlc-result-duration", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/ResultDuration.tla", "formal/ResultDuration-broken-limit.cfg", ".zig-cache/tlc-result-duration-limit", 12, "Invariant SummaryKeeps is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResultDuration.tla", "formal/ResultDuration-broken-finite.cfg", ".zig-cache/tlc-result-duration-finite", 12, "Invariant SummaryKeeps is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResultDuration.tla", "formal/ResultDuration-broken-sign.cfg", ".zig-cache/tlc-result-duration-sign", 12, "Invariant SummaryKeeps is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResultDuration.tla", "formal/ResultDuration-broken-refuse.cfg", ".zig-cache/tlc-result-duration-refuse", 12, "Invariant SummaryKeeps is violated");
 
     const test_step = b.step("test", "Run Zig unit tests for eb-pipeline modules");
     for ([_]*std.Build.Module{
