@@ -125,6 +125,67 @@ const ParsedSummary = union(enum) {
     err_kind: []u8,
 };
 
+const TargetParse = union(enum) {
+    ok: TargetSummary,
+    bad: []const u8,
+};
+
+const max_counted_seconds: f64 = 18446744073709551616.0;
+
+const IntFit = union(enum) { ok: i32, structural: void, range: void };
+const OptI32 = union(enum) { ok: ?i32, structural: void, range: void };
+const DurFit = union(enum) { ok: f64, structural: void, range: void };
+const OptDur = union(enum) { ok: ?f64, structural: void, range: void };
+
+fn fitI32(v: std.json.Value) IntFit {
+    const f: f64 = switch (v) {
+        .integer => |n| {
+            if (n < std.math.minInt(i32) or n > std.math.maxInt(i32)) return .range;
+            return .{ .ok = @intCast(n) };
+        },
+        .float => |n| n,
+        .number_string => |s| std.fmt.parseFloat(f64, s) catch return .structural,
+        else => return .structural,
+    };
+    if (!std.math.isFinite(f) or f < @as(f64, std.math.minInt(i32)) or f > @as(f64, std.math.maxInt(i32))) return .range;
+    return .structural;
+}
+
+fn optI32(v: std.json.Value) OptI32 {
+    if (v == .null) return .{ .ok = null };
+    return switch (fitI32(v)) {
+        .ok => |n| .{ .ok = n },
+        .structural => .structural,
+        .range => .range,
+    };
+}
+
+fn durationFits(secs: f64) bool {
+    if (!std.math.isFinite(secs) or secs < 0.0 or secs >= max_counted_seconds) return false;
+    const rounded = @round(secs);
+    return std.math.isFinite(rounded) and rounded >= 0.0 and rounded < max_counted_seconds;
+}
+
+fn fitDuration(v: std.json.Value) DurFit {
+    const f: f64 = switch (v) {
+        .integer => |n| @floatFromInt(n),
+        .float => |n| n,
+        .number_string => |s| std.fmt.parseFloat(f64, s) catch return .structural,
+        else => return .structural,
+    };
+    if (!durationFits(f)) return .range;
+    return .{ .ok = f };
+}
+
+fn optDuration(v: std.json.Value) OptDur {
+    if (v == .null) return .{ .ok = null };
+    return switch (fitDuration(v)) {
+        .ok => |f| .{ .ok = f },
+        .structural => .structural,
+        .range => .range,
+    };
+}
+
 fn parseSummary(a: Allocator, path: []const u8, text: []const u8) !ParsedSummary {
     const val = std.json.parseFromSliceLeaky(std.json.Value, a, text, .{}) catch |e| {
         return .{ .err_content = try a.dupe(u8, @errorName(e)) };
@@ -156,7 +217,14 @@ fn parseSummary(a: Allocator, path: []const u8, text: []const u8) !ParsedSummary
     const site = getStr(obj, "site") orelse return .{ .err_content = try a.dupe(u8, "missing string `site`") };
     const run_s = getStr(obj, "run") orelse return .{ .err_content = try a.dupe(u8, "missing string `run`") };
     const updated_at = getStr(obj, "updated_at") orelse return .{ .err_content = try a.dupe(u8, "missing string `updated_at`") };
-    const exit_code_i64 = if (obj.get("exit_code")) |v| (eb.jsonAsI64(v) orelse return .{ .err_content = try a.dupe(u8, "missing integer `exit_code`") }) else return .{ .err_content = try a.dupe(u8, "missing integer `exit_code`") };
+    const exit_code: i32 = blk: {
+        const raw = obj.get("exit_code") orelse return .{ .err_content = try a.dupe(u8, "missing integer `exit_code`") };
+        switch (fitI32(raw)) {
+            .ok => |n| break :blk n,
+            .structural => return .{ .err_content = try a.dupe(u8, "missing integer `exit_code`") },
+            .range => return .{ .err_content = try a.dupe(u8, "exit_code is out of range") },
+        }
+    };
     const status = getStr(obj, "status") orelse return .{ .err_content = try a.dupe(u8, "missing string `status`") };
 
     const raw_targets = blk: {
@@ -170,8 +238,10 @@ fn parseSummary(a: Allocator, path: []const u8, text: []const u8) !ParsedSummary
     for (raw_targets) |tv| {
         if (tv != .object) return .{ .err_content = try a.dupe(u8, "target entry must be object") };
         const to = tv.object;
-        const t = (try parseTargetSummary(a, to)) orelse return .{ .err_content = try a.dupe(u8, "invalid target entry in summary") };
-        try targets.append(a, t);
+        switch (try parseTargetSummary(a, to)) {
+            .ok => |t| try targets.append(a, t),
+            .bad => |msg| return .{ .err_content = try a.dupe(u8, msg) },
+        }
     }
 
     return .{ .current = .{
@@ -181,7 +251,7 @@ fn parseSummary(a: Allocator, path: []const u8, text: []const u8) !ParsedSummary
         .site = site,
         .run = run_s,
         .updated_at = updated_at,
-        .exit_code = @intCast(exit_code_i64),
+        .exit_code = exit_code,
         .status = status,
         .targets = try targets.toOwnedSlice(a),
     } };
@@ -201,22 +271,34 @@ fn getOptStr(obj: std.json.ObjectMap, key: []const u8) ?[]const u8 {
     return null;
 }
 
-fn parseTargetSummary(a: Allocator, to: std.json.ObjectMap) Allocator.Error!?TargetSummary {
-    const name = getStr(to, "name") orelse return null;
-    const command = getStr(to, "command") orelse return null;
-    const build_type = getStr(to, "build_type") orelse return null;
-    const run_id = getStr(to, "run_id") orelse return null;
-    const list = getStr(to, "list") orelse return null;
-    const log_dir = getStr(to, "log_dir") orelse return null;
-    const started_at = getStr(to, "started_at") orelse return null;
-    const ended_at = getStr(to, "ended_at") orelse return null;
-    const dur = if (to.get("duration_seconds")) |v| (eb.jsonAsF64(v) orelse return null) else return null;
-    const ec = if (to.get("exit_code")) |v| (eb.jsonAsI64(v) orelse return null) else return null;
-    const status = getStr(to, "status") orelse return null;
+fn badTarget() TargetParse {
+    return .{ .bad = "invalid target entry in summary" };
+}
+
+fn parseTargetSummary(a: Allocator, to: std.json.ObjectMap) Allocator.Error!TargetParse {
+    const name = getStr(to, "name") orelse return badTarget();
+    const command = getStr(to, "command") orelse return badTarget();
+    const build_type = getStr(to, "build_type") orelse return badTarget();
+    const run_id = getStr(to, "run_id") orelse return badTarget();
+    const list = getStr(to, "list") orelse return badTarget();
+    const log_dir = getStr(to, "log_dir") orelse return badTarget();
+    const started_at = getStr(to, "started_at") orelse return badTarget();
+    const ended_at = getStr(to, "ended_at") orelse return badTarget();
+    const dur = if (to.get("duration_seconds")) |v| switch (fitDuration(v)) {
+        .ok => |f| f,
+        .structural => return badTarget(),
+        .range => return .{ .bad = "duration_seconds must be a finite non-negative number that fits in 64 bits" },
+    } else return badTarget();
+    const ec = if (to.get("exit_code")) |v| switch (fitI32(v)) {
+        .ok => |n| n,
+        .structural => return badTarget(),
+        .range => return .{ .bad = "exit_code is out of range" },
+    } else return badTarget();
+    const status = getStr(to, "status") orelse return badTarget();
 
     var counts: std.ArrayList(CountPair) = .empty;
     if (to.get("counts")) |cv| {
-        if (cv != .object) return null;
+        if (cv != .object) return badTarget();
         var keys: std.ArrayList([]const u8) = .empty;
         var it = cv.object.iterator();
         while (it.next()) |ent| try keys.append(a, ent.key_ptr.*);
@@ -226,21 +308,30 @@ fn parseTargetSummary(a: Allocator, to: std.json.ObjectMap) Allocator.Error!?Tar
             }
         }.lt);
         for (keys.items) |k| {
-            const n = eb.jsonAsU64(cv.object.get(k).?) orelse return null;
+            const n = eb.jsonAsU64(cv.object.get(k).?) orelse return badTarget();
+            if (n > std.math.maxInt(usize)) return badTarget();
             try counts.append(a, .{ .status = k, .count = @intCast(n) });
         }
-    } else return null;
+    } else return badTarget();
 
     var phases: std.ArrayList(PhaseSummary) = .empty;
     if (to.get("phases")) |pv| {
-        if (pv != .array) return null;
+        if (pv != .array) return badTarget();
         for (pv.array.items) |item| {
-            if (item != .object) return null;
+            if (item != .object) return badTarget();
             const po = item.object;
-            const pname = getStr(po, "name") orelse return null;
-            const pstatus = getStr(po, "status") orelse return null;
-            const pec: ?i32 = if (po.get("exit_code")) |v| (if (v == .null) null else @intCast(eb.jsonAsI64(v) orelse return null)) else null;
-            const pdur: ?f64 = if (po.get("duration_seconds")) |v| (if (v == .null) null else (eb.jsonAsF64(v) orelse return null)) else null;
+            const pname = getStr(po, "name") orelse return badTarget();
+            const pstatus = getStr(po, "status") orelse return badTarget();
+            const pec: ?i32 = if (po.get("exit_code")) |v| switch (optI32(v)) {
+                .ok => |n| n,
+                .structural => return badTarget(),
+                .range => return .{ .bad = "exit_code is out of range" },
+            } else null;
+            const pdur: ?f64 = if (po.get("duration_seconds")) |v| switch (optDuration(v)) {
+                .ok => |f| f,
+                .structural => return badTarget(),
+                .range => return .{ .bad = "duration_seconds must be a finite non-negative number that fits in 64 bits" },
+            } else null;
             try phases.append(a, .{
                 .name = pname,
                 .status = pstatus,
@@ -249,21 +340,29 @@ fn parseTargetSummary(a: Allocator, to: std.json.ObjectMap) Allocator.Error!?Tar
                 .reason = getOptStr(po, "reason"),
             });
         }
-    } else return null;
+    } else return badTarget();
 
     var packages: std.ArrayList(PackageSummary) = .empty;
     if (to.get("packages")) |pkv| {
-        if (pkv != .array) return null;
+        if (pkv != .array) return badTarget();
         for (pkv.array.items) |item| {
-            if (item != .object) return null;
+            if (item != .object) return badTarget();
             const po = item.object;
-            const pec_str = getStr(po, "easyconfig") orelse return null;
-            const punit = getStr(po, "unit") orelse return null;
-            const pphase = getStr(po, "phase") orelse return null;
-            const pstatus = getStr(po, "status") orelse return null;
-            const plog = getStr(po, "log") orelse return null;
-            const pec: ?i32 = if (po.get("exit_code")) |v| (if (v == .null) null else @intCast(eb.jsonAsI64(v) orelse return null)) else null;
-            const pdur: ?f64 = if (po.get("duration_seconds")) |v| (if (v == .null) null else (eb.jsonAsF64(v) orelse return null)) else null;
+            const pec_str = getStr(po, "easyconfig") orelse return badTarget();
+            const punit = getStr(po, "unit") orelse return badTarget();
+            const pphase = getStr(po, "phase") orelse return badTarget();
+            const pstatus = getStr(po, "status") orelse return badTarget();
+            const plog = getStr(po, "log") orelse return badTarget();
+            const pec: ?i32 = if (po.get("exit_code")) |v| switch (optI32(v)) {
+                .ok => |n| n,
+                .structural => return badTarget(),
+                .range => return .{ .bad = "exit_code is out of range" },
+            } else null;
+            const pdur: ?f64 = if (po.get("duration_seconds")) |v| switch (optDuration(v)) {
+                .ok => |f| f,
+                .structural => return badTarget(),
+                .range => return .{ .bad = "duration_seconds must be a finite non-negative number that fits in 64 bits" },
+            } else null;
             try packages.append(a, .{
                 .easyconfig = pec_str,
                 .module = getOptStr(po, "module"),
@@ -276,7 +375,7 @@ fn parseTargetSummary(a: Allocator, to: std.json.ObjectMap) Allocator.Error!?Tar
                 .reason = getOptStr(po, "reason"),
             });
         }
-    } else return null;
+    } else return badTarget();
 
     var deselected: std.ArrayList([]const u8) = .empty;
     if (to.get("deselected")) |dv| {
@@ -289,7 +388,7 @@ fn parseTargetSummary(a: Allocator, to: std.json.ObjectMap) Allocator.Error!?Tar
 
     const watch_json = if (to.get("watch")) |w| (if (w == .null) null else w) else null;
 
-    return .{
+    return .{ .ok = .{
         .name = name,
         .command = command,
         .build_type = build_type,
@@ -300,7 +399,7 @@ fn parseTargetSummary(a: Allocator, to: std.json.ObjectMap) Allocator.Error!?Tar
         .started_at = started_at,
         .ended_at = ended_at,
         .duration_seconds = dur,
-        .exit_code = @intCast(ec),
+        .exit_code = ec,
         .status = status,
         .message = getOptStr(to, "message"),
         .interrupted_by = getOptStr(to, "interrupted_by"),
@@ -309,14 +408,45 @@ fn parseTargetSummary(a: Allocator, to: std.json.ObjectMap) Allocator.Error!?Tar
         .packages = try packages.toOwnedSlice(a),
         .deselected = try deselected.toOwnedSlice(a),
         .watch_json = watch_json,
+    } };
+}
+
+const SummaryBytes = union(enum) { ok: []u8, missing: void, err: []u8 };
+
+fn readErrorDetail(a: Allocator, err: anyerror) Allocator.Error![]u8 {
+    if (zc.sys.asError(err)) |se| return eb.formatOsError(a, se);
+    if (err == error.NotRegularFile) return a.dupe(u8, "not a regular file");
+    return a.dupe(u8, @errorName(err));
+}
+
+fn openSummary(a: Allocator, path: []const u8) !SummaryBytes {
+    zc.sys.last_errno = .SUCCESS;
+    const opened = zc.fsx.openRegular(zc.fsx.cwd, path, false) catch |err| {
+        if (err == error.NotFound) return .missing;
+        if (err == error.SymLink) {
+            return .{ .err = try std.fmt.allocPrint(a, "{s}: output path is a symbolic link", .{path}) };
+        }
+        const detail = try readErrorDetail(a, err);
+        return .{ .err = try std.fmt.allocPrint(a, "cannot read {s}: {s}", .{ path, detail }) };
     };
+    defer zc.sys.close(opened.fd);
+    const bytes = zc.fsx.readAll(a, opened.fd, 64 * 1024 * 1024) catch |err| {
+        const detail = try readErrorDetail(a, err);
+        return .{ .err = try std.fmt.allocPrint(a, "cannot read {s}: {s}", .{ path, detail }) };
+    };
+    if (!std.unicode.utf8ValidateSlice(bytes)) {
+        a.free(bytes);
+        return .{ .err = try std.fmt.allocPrint(a, "cannot read {s}: {s}", .{ path, "InvalidUtf8" }) };
+    }
+    return .{ .ok = bytes };
 }
 
 pub fn read(a: Allocator, run_dir: []const u8) !union(enum) { ok: Summary, err: []u8 } {
     const path = try std.fs.path.join(a, &.{ run_dir, JSON });
-    const text = eb.readTextFile(a, path, 64 * 1024 * 1024) catch |err| {
-        const detail = if (zc.sys.asError(err)) |se| try eb.formatOsError(a, se) else if (err == error.NotRegularFile) "not a regular file" else @errorName(err);
-        return .{ .err = try std.fmt.allocPrint(a, "cannot read {s}: {s}", .{ path, detail }) };
+    const text = switch (try openSummary(a, path)) {
+        .ok => |t| t,
+        .missing => return .{ .err = try std.fmt.allocPrint(a, "cannot read {s}: {s}", .{ path, try eb.formatOsError(a, error.NotFound) }) },
+        .err => |e| return .{ .err = e },
     };
     return switch (try parseSummary(a, path, text)) {
         .current => |s| .{ .ok = s },
@@ -358,12 +488,10 @@ pub fn record(a: Allocator, site_name: []const u8, entry: TargetSummary, run_dir
 
     const path = try std.fs.path.join(a, &.{ run_dir, JSON });
     var targets: std.ArrayList(TargetSummary) = .empty;
-    if (zc.fsx.statAt(zc.fsx.cwd, path, false)) |_| {
-        const text = eb.readTextFile(a, path, 64 * 1024 * 1024) catch |err| {
-            const detail = if (zc.sys.asError(err)) |se| try eb.formatOsError(a, se) else if (err == error.NotRegularFile) "not a regular file" else @errorName(err);
-            return .{ .err = try std.fmt.allocPrint(a, "cannot read {s}: {s}", .{ path, detail }) };
-        };
-        switch (try parseSummary(a, path, text)) {
+    switch (try openSummary(a, path)) {
+        .missing => {},
+        .err => |e| return .{ .err = e },
+        .ok => |text| switch (try parseSummary(a, path, text)) {
             .current => |earlier| {
                 for (earlier.targets) |t| {
                     if (!std.mem.eql(u8, t.name, ent.name)) {
@@ -374,10 +502,7 @@ pub fn record(a: Allocator, site_name: []const u8, entry: TargetSummary, run_dir
             .other_schema => {},
             .err_content => |e| return .{ .err = try std.fmt.allocPrint(a, "cannot parse {s}: {s}", .{ path, e }) },
             .err_kind => |e| return .{ .err = e },
-        }
-    } else |err| switch (err) {
-        error.NotFound => {},
-        else => return .{ .err = try std.fmt.allocPrint(a, "cannot read {s}: {s}", .{ path, try eb.formatOsError(a, err) }) },
+        },
     }
 
     try targets.append(a, ent);
@@ -457,7 +582,8 @@ pub fn selectedRuns(
         }
 
         const json_path = try std.fs.path.join(a, &.{ dir, JSON });
-        const exists = if (zc.fsx.statAt(zc.fsx.cwd, json_path, true)) |_| true else |_| false;
+        // lstat only, so a dangling link is present. `read` opens with O_NOFOLLOW.
+        const exists = if (zc.fsx.statAt(zc.fsx.cwd, json_path, false)) |_| true else |_| false;
 
         var entry: RunEntry = .{
             .run = run_name,
@@ -515,10 +641,12 @@ fn isProblem(entry: *const RunEntry, target: ?[]const u8) bool {
 }
 
 pub fn durationText(a: Allocator, secs: f64) Allocator.Error![]u8 {
+    if (!durationFits(secs)) return a.dupe(u8, "invalid");
     if (secs < 60.0) {
         return std.fmt.allocPrint(a, "{d:.1} s", .{secs});
     }
-    const t: u64 = @intFromFloat(@round(secs));
+    const rounded = @round(secs);
+    const t: u64 = @intFromFloat(rounded);
     if (t < 3600) {
         return std.fmt.allocPrint(a, "{d} min {d:0>2} s", .{ t / 60, t % 60 });
     }
@@ -1150,4 +1278,470 @@ pub fn phaseOrderIndex(name: []const u8) usize {
         if (std.mem.eql(u8, p, name)) return idx;
     }
     return plan_mod.PHASES.len;
+}
+
+const summary_ok =
+    \\{"schema_version":1,"kind":"summary","tool":"eb-pipeline test","site":"example","run":"20261117_090000","updated_at":"2026-11-17T09:00:00+00:00","exit_code":0,"status":"success","targets":[{"name":"cpu","command":"run","build_type":"production","run_id":"r","list":"list.txt","log_dir":"logs/cpu","started_at":"2026-11-17T09:00:00+00:00","ended_at":"2026-11-17T09:00:01+00:00","duration_seconds":1.5,"exit_code":0,"status":"success","counts":{"success":1},"phases":[{"name":"build","status":"ok","exit_code":0,"duration_seconds":1.5}],"packages":[{"easyconfig":"Example-1.0.eb","unit":"all","phase":"build","status":"success","exit_code":0,"duration_seconds":1.5,"log":"Example.stdout.log"}]}]}
+;
+
+fn expectSummaryError(text: []const u8, needle: []const u8) !void {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    switch (try parseSummary(arena.allocator(), "summary.json", text)) {
+        .err_content => |msg| try std.testing.expect(std.mem.indexOf(u8, msg, needle) != null),
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "a fitting summary parses and an exit code or duration outside range is named" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    switch (try parseSummary(arena.allocator(), "summary.json", summary_ok)) {
+        .current => |s| {
+            try std.testing.expectEqual(@as(i32, 0), s.exit_code);
+            try std.testing.expectEqual(@as(f64, 1.5), s.targets[0].duration_seconds);
+            try std.testing.expectEqual(@as(?i32, 0), s.targets[0].phases[0].exit_code);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+
+    const wide = std.mem.replaceOwned(u8, std.testing.allocator, summary_ok, "\"exit_code\":0", "\"exit_code\":2147483648") catch return error.TestUnexpectedResult;
+    defer std.testing.allocator.free(wide);
+    try expectSummaryError(wide, "exit_code is out of range");
+
+    const long = std.mem.replaceOwned(u8, std.testing.allocator, summary_ok, "\"duration_seconds\":1.5", "\"duration_seconds\":1e20") catch return error.TestUnexpectedResult;
+    defer std.testing.allocator.free(long);
+    try expectSummaryError(long, "duration_seconds must be a finite non-negative number that fits in 64 bits");
+
+    const neg = std.mem.replaceOwned(u8, std.testing.allocator, summary_ok, "\"duration_seconds\":1.5", "\"duration_seconds\":-1") catch return error.TestUnexpectedResult;
+    defer std.testing.allocator.free(neg);
+    try expectSummaryError(neg, "duration_seconds must be a finite non-negative number that fits in 64 bits");
+
+    const phase = std.mem.replaceOwned(u8, std.testing.allocator, summary_ok, "\"exit_code\":0,\"duration_seconds\":1.5}],", "\"exit_code\":3000000000,\"duration_seconds\":1.5}],") catch return error.TestUnexpectedResult;
+    defer std.testing.allocator.free(phase);
+    try expectSummaryError(phase, "exit_code is out of range");
+
+    const edge = try std.mem.replaceOwned(u8, std.testing.allocator, summary_ok, "\"exit_code\":0", "\"exit_code\":2147483647");
+    defer std.testing.allocator.free(edge);
+    switch (try parseSummary(arena.allocator(), "summary.json", edge)) {
+        .current => |s| {
+            try std.testing.expectEqual(@as(i32, 2147483647), s.exit_code);
+            try std.testing.expectEqual(@as(i32, 2147483647), s.targets[0].exit_code);
+            try std.testing.expectEqual(@as(?i32, 2147483647), s.targets[0].phases[0].exit_code);
+            try std.testing.expectEqual(@as(?i32, 2147483647), s.targets[0].packages[0].exit_code);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+
+    const low = try std.mem.replaceOwned(u8, std.testing.allocator, summary_ok, "\"exit_code\":0", "\"exit_code\":-2147483648");
+    defer std.testing.allocator.free(low);
+    switch (try parseSummary(arena.allocator(), "summary.json", low)) {
+        .current => |s| try std.testing.expectEqual(@as(i32, -2147483648), s.exit_code),
+        else => return error.TestUnexpectedResult,
+    }
+
+    const too_low = try std.mem.replaceOwned(u8, std.testing.allocator, summary_ok, "\"exit_code\":0", "\"exit_code\":-2147483649");
+    defer std.testing.allocator.free(too_low);
+    try expectSummaryError(too_low, "exit_code is out of range");
+
+    const past_i64 = try std.mem.replaceOwned(u8, std.testing.allocator, summary_ok, "\"exit_code\":0", "\"exit_code\":9223372036854775808");
+    defer std.testing.allocator.free(past_i64);
+    try expectSummaryError(past_i64, "exit_code is out of range");
+
+    const below_i64 = try std.mem.replaceOwned(u8, std.testing.allocator, summary_ok, "\"exit_code\":0", "\"exit_code\":-9223372036854775809");
+    defer std.testing.allocator.free(below_i64);
+    try expectSummaryError(below_i64, "exit_code is out of range");
+
+    const float_wide = try std.mem.replaceOwned(u8, std.testing.allocator, summary_ok, "\"exit_code\":0", "\"exit_code\":1e20");
+    defer std.testing.allocator.free(float_wide);
+    try expectSummaryError(float_wide, "exit_code is out of range");
+
+    const inf_code = try std.mem.replaceOwned(u8, std.testing.allocator, summary_ok, "\"exit_code\":0", "\"exit_code\":1e309");
+    defer std.testing.allocator.free(inf_code);
+    try expectSummaryError(inf_code, "exit_code is out of range");
+
+    const inf = try std.mem.replaceOwned(u8, std.testing.allocator, summary_ok, "\"duration_seconds\":1.5", "\"duration_seconds\":1e309");
+    defer std.testing.allocator.free(inf);
+    try expectSummaryError(inf, "duration_seconds must be a finite non-negative number that fits in 64 bits");
+
+    const neg_inf = try std.mem.replaceOwned(u8, std.testing.allocator, summary_ok, "\"duration_seconds\":1.5", "\"duration_seconds\":-1e309");
+    defer std.testing.allocator.free(neg_inf);
+    try expectSummaryError(neg_inf, "duration_seconds must be a finite non-negative number that fits in 64 bits");
+
+    const top_dur = try std.mem.replaceOwned(u8, std.testing.allocator, summary_ok, "\"duration_seconds\":1.5", "\"duration_seconds\":18446744073709551616");
+    defer std.testing.allocator.free(top_dur);
+    try expectSummaryError(top_dur, "duration_seconds must be a finite non-negative number that fits in 64 bits");
+}
+
+test "duration text keeps its forms and names a value that does not fit" {
+    const a = std.testing.allocator;
+    const small = try durationText(a, 12.5);
+    defer a.free(small);
+    try std.testing.expectEqualStrings("12.5 s", small);
+    const minute = try durationText(a, 90);
+    defer a.free(minute);
+    try std.testing.expectEqualStrings("1 min 30 s", minute);
+    const hour = try durationText(a, 3660);
+    defer a.free(hour);
+    try std.testing.expectEqualStrings("1 h 01 min", hour);
+    const huge = try durationText(a, 1e20);
+    defer a.free(huge);
+    try std.testing.expectEqualStrings("invalid", huge);
+    const neg = try durationText(a, -1);
+    defer a.free(neg);
+    try std.testing.expectEqualStrings("invalid", neg);
+    const zero = try durationText(a, 0);
+    defer a.free(zero);
+    try std.testing.expectEqualStrings("0.0 s", zero);
+    const under = try durationText(a, 59.9);
+    defer a.free(under);
+    try std.testing.expectEqualStrings("59.9 s", under);
+    const minute_edge = try durationText(a, 60);
+    defer a.free(minute_edge);
+    try std.testing.expectEqualStrings("1 min 00 s", minute_edge);
+    const nan = try durationText(a, std.math.nan(f64));
+    defer a.free(nan);
+    try std.testing.expectEqualStrings("invalid", nan);
+    const inf = try durationText(a, std.math.inf(f64));
+    defer a.free(inf);
+    try std.testing.expectEqualStrings("invalid", inf);
+}
+
+fn testingScratch(gpa: Allocator, prefix: []const u8) ![]u8 {
+    switch (try eb.privateDirIn(gpa, "/tmp", prefix)) {
+        .ok => |p| return p,
+        .err => |e| {
+            std.debug.print("{s}\n", .{e});
+            gpa.free(e);
+            return error.TestUnexpectedResult;
+        },
+    }
+}
+
+fn joinName(gpa: Allocator, dir: []const u8, name: []const u8) ![]u8 {
+    return std.fmt.allocPrint(gpa, "{s}/{s}", .{ dir, name });
+}
+
+fn mkdirOne(path: []const u8) !void {
+    var zb: [zc.sys.path_max:0]u8 = undefined;
+    _ = try zc.sys.call(linux.mkdirat, .{ zc.fsx.cwd, (try zc.sys.z(&zb, path)).ptr, @as(linux.mode_t, 0o700) });
+}
+
+fn writeBytes(path: []const u8, bytes: []const u8) !void {
+    const fd = try zc.sys.openat(zc.fsx.cwd, path, .{
+        .ACCMODE = .WRONLY,
+        .CREAT = true,
+        .TRUNC = true,
+        .CLOEXEC = true,
+    }, 0o644);
+    defer zc.sys.close(fd);
+    try zc.sys.writeAll(fd, bytes);
+}
+
+fn makeRun(gpa: Allocator, logs: []const u8, stamp: []const u8, text: []const u8) !void {
+    const run_dir = try joinName(gpa, logs, stamp);
+    defer gpa.free(run_dir);
+    try mkdirOne(run_dir);
+    const path = try joinName(gpa, run_dir, JSON);
+    defer gpa.free(path);
+    try writeBytes(path, text);
+}
+
+fn laterEntry() TargetSummary {
+    return .{
+        .name = "gpu",
+        .command = "run",
+        .build_type = "production",
+        .run_id = "r",
+        .list = "list.txt",
+        .log_dir = "logs/gpu",
+        .started_at = "2026-11-17T09:00:00+00:00",
+        .ended_at = "2026-11-17T09:00:01+00:00",
+        .duration_seconds = 1.0,
+        .exit_code = 0,
+        .status = "success",
+        .counts = &.{},
+        .phases = &.{},
+        .packages = &.{},
+    };
+}
+
+fn keptOutside(gpa: Allocator, root: []const u8, name: []const u8, text: []const u8, needle: []const u8) !void {
+    const logs = try joinName(gpa, root, name);
+    defer gpa.free(logs);
+    try mkdirOne(logs);
+    try makeRun(gpa, logs, "20261117_090000", text);
+    const path = try joinName(gpa, logs, "20261117_090000/" ++ JSON);
+    defer gpa.free(path);
+
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const runs = switch (try selectedRuns(a, logs, null, 10, false)) {
+        .ok => |r| r,
+        .err => |e| {
+            std.debug.print("{s}\n", .{e});
+            return error.TestUnexpectedResult;
+        },
+    };
+    try std.testing.expectEqual(@as(usize, 1), runs.len);
+    const shown = try statusText(a, runs);
+    try std.testing.expect(std.mem.startsWith(u8, shown, "20261117_090000  "));
+    try std.testing.expect(std.mem.indexOf(u8, shown, needle) != null);
+    const js = try statusJson(a, logs, runs);
+    try std.testing.expect(std.mem.indexOf(u8, js, needle) != null);
+
+    const after_status = try eb.readTextFile(gpa, path, 1024 * 1024);
+    defer gpa.free(after_status);
+    try std.testing.expectEqualSlices(u8, text, after_status);
+
+    const run_dir = try joinName(gpa, logs, "20261117_090000");
+    defer gpa.free(run_dir);
+    switch (try record(a, "example", laterEntry(), run_dir)) {
+        .ok => return error.TestUnexpectedResult,
+        .err => |e| {
+            if (std.mem.indexOf(u8, e, needle) == null) {
+                std.debug.print("{s}\n", .{e});
+                return error.TestUnexpectedResult;
+            }
+        },
+    }
+    const after_run = try eb.readTextFile(gpa, path, 1024 * 1024);
+    defer gpa.free(after_run);
+    try std.testing.expectEqualSlices(u8, text, after_run);
+}
+
+test "status and a later run keep a summary outside range and name the field" {
+    const gpa = std.testing.allocator;
+    const root = try testingScratch(gpa, "sumrange");
+    defer {
+        eb.removeTree(gpa, root);
+        gpa.free(root);
+    }
+
+    const wide = try std.mem.replaceOwned(u8, gpa, summary_ok, "\"exit_code\":0", "\"exit_code\":2147483648");
+    defer gpa.free(wide);
+    try keptOutside(gpa, root, "exit", wide, "exit_code is out of range");
+
+    const long = try std.mem.replaceOwned(u8, gpa, summary_ok, "\"duration_seconds\":1.5", "\"duration_seconds\":1e20");
+    defer gpa.free(long);
+    try keptOutside(gpa, root, "duration", long, "duration_seconds must be a finite non-negative number that fits in 64 bits");
+
+    const neg = try std.mem.replaceOwned(u8, gpa, summary_ok, "\"duration_seconds\":1.5", "\"duration_seconds\":-1");
+    defer gpa.free(neg);
+    try keptOutside(gpa, root, "negative", neg, "duration_seconds must be a finite non-negative number that fits in 64 bits");
+
+    const past_i64 = try std.mem.replaceOwned(u8, gpa, summary_ok, "\"exit_code\":0", "\"exit_code\":9223372036854775808");
+    defer gpa.free(past_i64);
+    try keptOutside(gpa, root, "past-i64", past_i64, "exit_code is out of range");
+
+    const inf = try std.mem.replaceOwned(u8, gpa, summary_ok, "\"duration_seconds\":1.5", "\"duration_seconds\":1e309");
+    defer gpa.free(inf);
+    try keptOutside(gpa, root, "nonfinite", inf, "duration_seconds must be a finite non-negative number that fits in 64 bits");
+
+    const logs = try joinName(gpa, root, "both");
+    defer gpa.free(logs);
+    try mkdirOne(logs);
+    try makeRun(gpa, logs, "20261117_090000", wide);
+    try makeRun(gpa, logs, "20261117_100000", summary_ok);
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const runs = switch (try selectedRuns(arena.allocator(), logs, null, 10, false)) {
+        .ok => |r| r,
+        .err => |e| {
+            std.debug.print("{s}\n", .{e});
+            return error.TestUnexpectedResult;
+        },
+    };
+    try std.testing.expectEqual(@as(usize, 2), runs.len);
+    const shown = try statusText(arena.allocator(), runs);
+    try std.testing.expect(std.mem.indexOf(u8, shown, "20261117_090000") != null);
+    try std.testing.expect(std.mem.indexOf(u8, shown, "exit_code is out of range") != null);
+    try std.testing.expect(std.mem.indexOf(u8, shown, "20261117_100000") != null);
+    try std.testing.expect(std.mem.indexOf(u8, shown, "1.5 s") != null);
+}
+
+fn symlinkTo(target: []const u8, link: []const u8) !void {
+    var zt: [zc.sys.path_max:0]u8 = undefined;
+    var zl: [zc.sys.path_max:0]u8 = undefined;
+    _ = try zc.sys.call(linux.symlinkat, .{
+        (try zc.sys.z(&zt, target)).ptr,
+        zc.fsx.cwd,
+        (try zc.sys.z(&zl, link)).ptr,
+    });
+}
+
+fn makeFifo(path: []const u8) !void {
+    var zb: [zc.sys.path_max:0]u8 = undefined;
+    const z = try zc.sys.z(&zb, path);
+    try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(linux.mknod(z.ptr, linux.S.IFIFO | 0o600, 0)));
+}
+
+test "status and a later run refuse a summary.json symbolic link" {
+    const gpa = std.testing.allocator;
+    const root = try testingScratch(gpa, "sumlink");
+    defer {
+        eb.removeTree(gpa, root);
+        gpa.free(root);
+    }
+    const logs = try joinName(gpa, root, "logs");
+    defer gpa.free(logs);
+    try mkdirOne(logs);
+
+    const swapped_site = try std.mem.replaceOwned(u8, gpa, summary_ok, "\"site\":\"example\"", "\"site\":\"elsewhere\"");
+    defer gpa.free(swapped_site);
+    const foreign_text = try std.mem.replaceOwned(u8, gpa, swapped_site, "\"name\":\"cpu\"", "\"name\":\"smuggled\"");
+    defer gpa.free(foreign_text);
+    const marked = try std.mem.replaceOwned(u8, gpa, foreign_text, "\"exit_code\":0", "\"exit_code\":41");
+    defer gpa.free(marked);
+    const foreign = try joinName(gpa, root, "other.json");
+    defer gpa.free(foreign);
+    try writeBytes(foreign, marked);
+
+    const linked = try joinName(gpa, logs, "20261117_090000");
+    defer gpa.free(linked);
+    try mkdirOne(linked);
+    const link = try joinName(gpa, linked, JSON);
+    defer gpa.free(link);
+    try symlinkTo(foreign, link);
+
+    const dangling_dir = try joinName(gpa, logs, "20261117_080000");
+    defer gpa.free(dangling_dir);
+    try mkdirOne(dangling_dir);
+    const dangling = try joinName(gpa, dangling_dir, JSON);
+    defer gpa.free(dangling);
+    const missing = try joinName(gpa, root, "missing.json");
+    defer gpa.free(missing);
+    try symlinkTo(missing, dangling);
+
+    const fifo = try joinName(gpa, root, "pipe");
+    defer gpa.free(fifo);
+    try makeFifo(fifo);
+    const fifo_dir = try joinName(gpa, logs, "20261117_070000");
+    defer gpa.free(fifo_dir);
+    try mkdirOne(fifo_dir);
+    const fifo_link = try joinName(gpa, fifo_dir, JSON);
+    defer gpa.free(fifo_link);
+    try symlinkTo(fifo, fifo_link);
+
+    try makeRun(gpa, logs, "20261117_100000", summary_ok);
+
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const runs = switch (try selectedRuns(a, logs, null, 10, false)) {
+        .ok => |r| r,
+        .err => |e| {
+            std.debug.print("{s}\n", .{e});
+            return error.TestUnexpectedResult;
+        },
+    };
+    try std.testing.expectEqual(@as(usize, 4), runs.len);
+    const shown = try statusText(a, runs);
+    try std.testing.expect(std.mem.indexOf(u8, shown, "output path is a symbolic link") != null);
+    for ([_][]const u8{ "20261117_090000", "20261117_080000", "20261117_070000" }) |stamp| {
+        var found = false;
+        var lines = std.mem.splitScalar(u8, shown, '\n');
+        while (lines.next()) |line| {
+            if (!std.mem.startsWith(u8, line, stamp)) continue;
+            found = true;
+            try std.testing.expect(std.mem.indexOf(u8, line, "output path is a symbolic link") != null);
+        }
+        try std.testing.expect(found);
+    }
+    try std.testing.expect(std.mem.indexOf(u8, shown, "elsewhere") == null);
+    try std.testing.expect(std.mem.indexOf(u8, shown, "smuggled") == null);
+    try std.testing.expect(std.mem.indexOf(u8, shown, "exit 41") == null);
+    try std.testing.expect(std.mem.indexOf(u8, shown, "no summary.json") == null);
+    try std.testing.expect(std.mem.indexOf(u8, shown, "not a regular file") == null);
+    try std.testing.expect(std.mem.indexOf(u8, shown, "20261117_090000") != null);
+    try std.testing.expect(std.mem.indexOf(u8, shown, "20261117_080000") != null);
+    try std.testing.expect(std.mem.indexOf(u8, shown, "20261117_070000") != null);
+    try std.testing.expect(std.mem.indexOf(u8, shown, "20261117_100000") != null);
+    try std.testing.expect(std.mem.indexOf(u8, shown, "1.5 s") != null);
+    const js = try statusJson(a, logs, runs);
+    try std.testing.expect(std.mem.indexOf(u8, js, "output path is a symbolic link") != null);
+    try std.testing.expect(std.mem.indexOf(u8, js, "elsewhere") == null);
+    try std.testing.expect(std.mem.indexOf(u8, js, "smuggled") == null);
+
+    const linked_st = try zc.fsx.statAt(zc.fsx.cwd, link, false);
+    try std.testing.expect(linked_st.isLink());
+    const dangling_st = try zc.fsx.statAt(zc.fsx.cwd, dangling, false);
+    try std.testing.expect(dangling_st.isLink());
+    const still = try eb.readTextFile(gpa, foreign, 1024 * 1024);
+    defer gpa.free(still);
+    try std.testing.expectEqualSlices(u8, marked, still);
+
+    switch (try record(a, "example", laterEntry(), linked)) {
+        .ok => return error.TestUnexpectedResult,
+        .err => |e| {
+            try std.testing.expect(std.mem.indexOf(u8, e, "output path is a symbolic link") != null);
+            try std.testing.expect(std.mem.indexOf(u8, e, "elsewhere") == null);
+        },
+    }
+    switch (try record(a, "example", laterEntry(), dangling_dir)) {
+        .ok => return error.TestUnexpectedResult,
+        .err => |e| {
+            try std.testing.expect(std.mem.indexOf(u8, e, "output path is a symbolic link") != null);
+        },
+    }
+    switch (try record(a, "example", laterEntry(), fifo_dir)) {
+        .ok => return error.TestUnexpectedResult,
+        .err => |e| {
+            try std.testing.expect(std.mem.indexOf(u8, e, "output path is a symbolic link") != null);
+            try std.testing.expect(std.mem.indexOf(u8, e, "not a regular file") == null);
+        },
+    }
+    const after = try eb.readTextFile(gpa, foreign, 1024 * 1024);
+    defer gpa.free(after);
+    try std.testing.expectEqualSlices(u8, marked, after);
+    const link_after = try zc.fsx.statAt(zc.fsx.cwd, link, false);
+    try std.testing.expect(link_after.isLink());
+}
+
+test "status lists a regular summary and a later run still records it" {
+    const gpa = std.testing.allocator;
+    const root = try testingScratch(gpa, "sumkept");
+    defer {
+        eb.removeTree(gpa, root);
+        gpa.free(root);
+    }
+    const logs = try joinName(gpa, root, "logs");
+    defer gpa.free(logs);
+    try mkdirOne(logs);
+    try makeRun(gpa, logs, "20261117_090000", summary_ok);
+    const run_dir = try joinName(gpa, logs, "20261117_090000");
+    defer gpa.free(run_dir);
+    const path = try joinName(gpa, run_dir, JSON);
+    defer gpa.free(path);
+
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const runs = switch (try selectedRuns(a, logs, null, 10, false)) {
+        .ok => |r| r,
+        .err => |e| {
+            std.debug.print("{s}\n", .{e});
+            return error.TestUnexpectedResult;
+        },
+    };
+    try std.testing.expectEqual(@as(usize, 1), runs.len);
+    switch (runs[0].summary) {
+        .ok => |s| {
+            try std.testing.expectEqual(@as(i32, 0), s.exit_code);
+            try std.testing.expectEqualStrings("example", s.site);
+            try std.testing.expectEqual(@as(f64, 1.5), s.targets[0].duration_seconds);
+        },
+        .err => return error.TestUnexpectedResult,
+    }
+    const shown = try statusText(a, runs);
+    try std.testing.expect(std.mem.indexOf(u8, shown, "success (exit 0)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, shown, "1.5 s") != null);
+    const kept = try eb.readTextFile(a, path, 1024 * 1024);
+    try std.testing.expectEqualStrings(summary_ok, kept);
+
+    switch (try record(a, "example", laterEntry(), run_dir)) {
+        .ok => |s| try std.testing.expectEqual(@as(usize, 2), s.targets.len),
+        .err => return error.TestUnexpectedResult,
+    }
 }

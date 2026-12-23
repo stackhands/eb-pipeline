@@ -1,0 +1,502 @@
+//! Node agent for pulled builds (`eb-pipeline run-fill`), a hidden internal
+//! command like `run-batch`.
+//!
+//! `run-batch` runs a fixed set of items. This agent runs whatever
+//! `eb-stack stack fill` hands the node: it states the cores, the memory and
+//! the time the allocation has, starts each returned task with the core count
+//! the answer gives it, reports the tasks that ended on its next call, and
+//! leaves when every task built or none can start.
+//!
+//! The spec file maps task ids to the items `run-batch` runs:
+//! `{"tasks": [{"task": ID, "stem": ..., "argv": [...], "env": {...},
+//! "log_path": ...}]}`. The report file has the `run-batch` shape, one entry
+//! per task this node ended, and is written again after each of them.
+
+const std = @import("std");
+const linux = std.os.linux;
+const zc = @import("zig_common");
+const eb = @import("eb_common");
+const batch = @import("batch.zig");
+const list_mod = @import("list");
+
+const Allocator = std.mem.Allocator;
+
+pub const Options = struct {
+    /// The spec file. Null builds the items from the plan's `schedule.json`:
+    /// each task runs `eb` with the arguments of its line.
+    spec_path: ?[]const u8,
+    /// Directory of the task logs when there is no spec file.
+    log_dir: []const u8 = "",
+    /// The `eb` program of a spec built from `schedule.json`.
+    eb_bin: []const u8 = "eb",
+    report_path: []const u8,
+    plan_dir: []const u8,
+    worker: []const u8,
+    cores: u32,
+    mem_mb: ?u64 = null,
+    /// Seconds the allocation runs in all, counted from the start of the agent.
+    walltime_s: ?u64 = null,
+    /// Seconds after which a silent node loses its tasks.
+    lease_s: u64 = 600,
+    /// Seconds between calls while nothing ended.
+    poll_s: u64 = 30,
+    profiles: ?[]const u8 = null,
+    eb_stack: []const u8 = "eb-stack",
+};
+
+/// Seconds kept free at the end of the allocation: a task expected to end
+/// inside this margin is not started.
+const walltime_margin_s: u64 = 60;
+
+const SlotState = enum(u8) { idle = 0, running = 1, ended = 2 };
+
+const Slot = struct {
+    task: []const u8,
+    item: batch.BatchItem,
+    par: []const u8 = "1",
+    env_map: zc.env.Env = undefined,
+    state: std.atomic.Value(u8) = .init(@backingInt(SlotState.idle)),
+    exit_code: i32 = 0,
+    duration_ms: u64 = 0,
+    thread: ?std.Thread = null,
+
+    fn main(slot: *Slot) void {
+        const pa = std.heap.page_allocator;
+        // Two builds may share the node, so each gets its own build path and
+        // the parallelism the answer gave it.
+        const res = batch.runOne(pa, &slot.item, 2, slot.par, slot.env_map) catch {
+            slot.exit_code = 126;
+            slot.state.store(@backingInt(SlotState.ended), .seq_cst);
+            return;
+        };
+        switch (res) {
+            .ok => |rep| {
+                slot.exit_code = rep.exit_code;
+                slot.duration_ms = rep.duration_ms;
+            },
+            .err => slot.exit_code = 126,
+        }
+        slot.state.store(@backingInt(SlotState.ended), .seq_cst);
+    }
+};
+
+const SpecResult = union(enum) { ok: []Slot, err: []u8 };
+
+fn parseSpec(a: Allocator, text: []const u8, path: []const u8) Allocator.Error!SpecResult {
+    const val = std.json.parseFromSliceLeaky(std.json.Value, a, text, .{}) catch |e| {
+        return .{ .err = try std.fmt.allocPrint(a, "invalid fill spec {s}: {s}", .{ path, @errorName(e) }) };
+    };
+    if (val != .object) return .{ .err = try std.fmt.allocPrint(a, "invalid fill spec {s}: expected JSON object", .{path}) };
+    const raw = val.object.get("tasks") orelse return .{ .err = try std.fmt.allocPrint(a, "invalid fill spec {s}: missing tasks", .{path}) };
+    if (raw != .array) return .{ .err = try std.fmt.allocPrint(a, "invalid fill spec {s}: tasks must be array", .{path}) };
+    var slots: std.ArrayList(Slot) = .empty;
+    for (raw.array.items) |it_val| {
+        if (it_val != .object) return .{ .err = try std.fmt.allocPrint(a, "invalid fill spec {s}: task must be object", .{path}) };
+        const id_val = it_val.object.get("task") orelse return .{ .err = try std.fmt.allocPrint(a, "invalid fill spec {s}: missing task", .{path}) };
+        if (id_val != .string or id_val.string.len == 0) return .{ .err = try std.fmt.allocPrint(a, "invalid fill spec {s}: task must be a string", .{path}) };
+        for (slots.items) |s| {
+            if (std.mem.eql(u8, s.task, id_val.string)) {
+                return .{ .err = try std.fmt.allocPrint(a, "invalid fill spec {s}: task `{s}` is listed twice", .{ path, id_val.string }) };
+            }
+        }
+        switch (try batch.parseItem(a, it_val, path)) {
+            .ok => |item| try slots.append(a, .{ .task = id_val.string, .item = item }),
+            .err => |e| return .{ .err = e },
+        }
+    }
+    return .{ .ok = try slots.toOwnedSlice(a) };
+}
+
+/// A task id as one path segment: every byte that is not a letter, a digit,
+/// `.`, `_` or `-` becomes `_`.
+fn stemOf(a: Allocator, task: []const u8) Allocator.Error![]u8 {
+    const out = try a.dupe(u8, task);
+    for (out) |*c| {
+        switch (c.*) {
+            'A'...'Z', 'a'...'z', '0'...'9', '.', '_', '-' => {},
+            else => c.* = '_',
+        }
+    }
+    return out;
+}
+
+/// The items of a plan's `schedule.json`: each task runs `eb_bin` with the
+/// words of its build-list line and logs to `log_dir`.
+fn specFromSchedule(a: Allocator, text: []const u8, path: []const u8, log_dir: []const u8, eb_bin: []const u8) Allocator.Error!SpecResult {
+    const val = std.json.parseFromSliceLeaky(std.json.Value, a, text, .{}) catch |e| {
+        return .{ .err = try std.fmt.allocPrint(a, "invalid schedule {s}: {s}", .{ path, @errorName(e) }) };
+    };
+    if (val != .object) return .{ .err = try std.fmt.allocPrint(a, "invalid schedule {s}: expected JSON object", .{path}) };
+    const raw = val.object.get("tasks") orelse return .{ .err = try std.fmt.allocPrint(a, "invalid schedule {s}: missing tasks", .{path}) };
+    if (raw != .array) return .{ .err = try std.fmt.allocPrint(a, "invalid schedule {s}: tasks must be array", .{path}) };
+    var slots: std.ArrayList(Slot) = .empty;
+    for (raw.array.items) |task_val| {
+        if (task_val != .object) return .{ .err = try std.fmt.allocPrint(a, "invalid schedule {s}: task must be object", .{path}) };
+        const id = task_val.object.get("id") orelse return .{ .err = try std.fmt.allocPrint(a, "invalid schedule {s}: task without id", .{path}) };
+        const line = task_val.object.get("text") orelse return .{ .err = try std.fmt.allocPrint(a, "invalid schedule {s}: task without text", .{path}) };
+        if (id != .string or id.string.len == 0 or line != .string) {
+            return .{ .err = try std.fmt.allocPrint(a, "invalid schedule {s}: id and text must be strings", .{path}) };
+        }
+        const stem = try stemOf(a, id.string);
+        if (std.mem.eql(u8, stem, ".") or std.mem.eql(u8, stem, "..")) {
+            return .{ .err = try std.fmt.allocPrint(a, "invalid schedule {s}: task id `{s}` names no log file", .{ path, id.string }) };
+        }
+        for (slots.items) |s| {
+            if (std.mem.eql(u8, s.item.stem, stem)) {
+                return .{ .err = try std.fmt.allocPrint(a, "invalid schedule {s}: tasks `{s}` and `{s}` share the log name `{s}`", .{ path, s.task, id.string, stem }) };
+            }
+        }
+        const words = switch (try list_mod.splitArgs(a, line.string)) {
+            .ok => |w| w,
+            .err => |e| return .{ .err = try std.fmt.allocPrint(a, "invalid schedule {s}: task `{s}`: {s}", .{ path, id.string, e }) },
+        };
+        if (words.len == 0) return .{ .err = try std.fmt.allocPrint(a, "invalid schedule {s}: task `{s}` has no arguments", .{ path, id.string }) };
+        var argv: std.ArrayList([]const u8) = .empty;
+        try argv.append(a, eb_bin);
+        for (words) |w| try argv.append(a, w);
+        try slots.append(a, .{
+            .task = id.string,
+            .item = .{
+                .stem = stem,
+                .argv = try argv.toOwnedSlice(a),
+                .env = .{},
+                .log_path = try std.fs.path.join(a, &.{ log_dir, try std.fmt.allocPrint(a, "{s}.log", .{stem}) }),
+            },
+        });
+    }
+    return .{ .ok = try slots.toOwnedSlice(a) };
+}
+
+/// One task of a `stack fill` answer.
+pub const Start = struct {
+    task: []const u8,
+    cores: u64,
+};
+
+/// What `stack fill --json` printed.
+pub const Answer = struct {
+    status: []const u8,
+    start: []const Start,
+};
+
+/// Parse the JSON line of `stack fill --json`. Null when it is not one.
+pub fn parseAnswer(a: Allocator, text: []const u8) Allocator.Error!?Answer {
+    const trimmed = std.mem.trim(u8, text, " \t\r\n");
+    const val = std.json.parseFromSliceLeaky(std.json.Value, a, trimmed, .{}) catch return null;
+    if (val != .object) return null;
+    const status = val.object.get("status") orelse return null;
+    if (status != .string) return null;
+    var start: std.ArrayList(Start) = .empty;
+    if (val.object.get("start")) |list| {
+        if (list != .array) return null;
+        for (list.array.items) |entry| {
+            if (entry != .object) return null;
+            const id = entry.object.get("id") orelse return null;
+            if (id != .string) return null;
+            const cores_val = entry.object.get("cores") orelse return null;
+            const cores = eb.jsonAsU64(cores_val) orelse return null;
+            if (cores == 0) return null;
+            try start.append(a, .{ .task = id.string, .cores = cores });
+        }
+    }
+    return .{ .status = status.string, .start = try start.toOwnedSlice(a) };
+}
+
+fn sleepMillis(ms: u64) void {
+    const ts: linux.timespec = .{
+        .sec = @intCast(ms / 1000),
+        .nsec = @intCast((ms % 1000) * 1_000_000),
+    };
+    _ = linux.nanosleep(&ts, null);
+}
+
+const CallResult = union(enum) {
+    ok: struct { code: i32, stdout: []const u8 },
+    err: []u8,
+};
+
+fn openTrunc(a: Allocator, path: []const u8) !union(enum) { ok: zc.sys.fd_t, err: []u8 } {
+    const fd = zc.sys.openat(zc.fsx.cwd, path, .{
+        .ACCMODE = .WRONLY,
+        .CREAT = true,
+        .TRUNC = true,
+        .NOFOLLOW = true,
+        .CLOEXEC = true,
+    }, 0o666) catch |err| {
+        return .{ .err = try std.fmt.allocPrint(a, "cannot create {s}: {s}", .{ path, try eb.formatOsError(a, err) }) };
+    };
+    return .{ .ok = fd };
+}
+
+/// Run `eb-stack stack fill` with `argv`. Its standard output goes to
+/// `out_path` and is read back; its standard error goes to `err_path`.
+fn callFill(a: Allocator, argv: []const []const u8, out_path: []const u8, err_path: []const u8, env_map: zc.env.Env) !CallResult {
+    const out_fd = switch (try openTrunc(a, out_path)) {
+        .ok => |fd| fd,
+        .err => |e| return .{ .err = e },
+    };
+    defer zc.sys.close(out_fd);
+    const err_fd = switch (try openTrunc(a, err_path)) {
+        .ok => |fd| fd,
+        .err => |e| return .{ .err = e },
+    };
+    defer zc.sys.close(err_fd);
+
+    var env_b = try zc.env.Builder.fromEnv(a, env_map);
+    defer env_b.deinit();
+    const envp = try env_b.envp();
+    const resolved = (zc.proc.resolveExecutable(a, argv[0], env_b.get("PATH")) catch {
+        return .{ .err = try std.fmt.allocPrint(a, "cannot run {s}", .{argv[0]}) };
+    }) orelse {
+        return .{ .err = try std.fmt.allocPrint(a, "{s} is not on PATH", .{argv[0]}) };
+    };
+    const res = zc.proc.run(a, resolved, argv, envp, .{
+        .stdout_fd = out_fd,
+        .stderr_fd = err_fd,
+        .timeout_ms = null,
+        .new_session = false,
+        .cancel = null,
+        .exec_error = true,
+    }) catch |e| {
+        return .{ .err = try std.fmt.allocPrint(a, "cannot run {s}: {s}", .{ argv[0], @errorName(e) }) };
+    };
+    defer res.deinit(a);
+    const code: i32 = @intCast(res.term.code());
+    const text = eb.readTextFile(a, out_path, 64 * 1024 * 1024) catch {
+        return .{ .err = try std.fmt.allocPrint(a, "cannot read {s}", .{out_path}) };
+    };
+    return .{ .ok = .{ .code = code, .stdout = text } };
+}
+
+fn findSlot(slots: []Slot, task: []const u8) ?*Slot {
+    for (slots) |*slot| {
+        if (std.mem.eql(u8, slot.task, task)) return slot;
+    }
+    return null;
+}
+
+fn runningCount(slots: []Slot) usize {
+    var n: usize = 0;
+    for (slots) |*slot| {
+        if (slot.state.load(.seq_cst) == @backingInt(SlotState.running)) n += 1;
+    }
+    return n;
+}
+
+fn anyEnded(slots: []Slot) bool {
+    for (slots) |*slot| {
+        if (slot.state.load(.seq_cst) == @backingInt(SlotState.ended)) return true;
+    }
+    return false;
+}
+
+pub fn execute(a: Allocator, opts: Options, env_map: zc.env.Env) !batch.ExecResult {
+    const source = opts.spec_path orelse try std.fs.path.join(a, &.{ opts.plan_dir, "schedule.json" });
+    const raw = eb.readTextFile(a, source, 64 * 1024 * 1024) catch |err| {
+        const detail = if (zc.sys.asError(err)) |se| try eb.formatOsError(a, se) else if (err == error.NotRegularFile) "not a regular file" else @errorName(err);
+        return .{ .err = .{
+            .code = eb.Exit.failed,
+            .msg = try std.fmt.allocPrint(a, "cannot read {s}: {s}", .{ source, detail }),
+        } };
+    };
+    const parsed = if (opts.spec_path != null)
+        try parseSpec(a, raw, source)
+    else
+        try specFromSchedule(a, raw, source, opts.log_dir, opts.eb_bin);
+    const slots = switch (parsed) {
+        .ok => |s| s,
+        .err => |e| return .{ .err = .{ .code = eb.Exit.failed, .msg = e } },
+    };
+    for (slots) |*slot| slot.env_map = env_map;
+
+    batch.installSignalHandlers();
+
+    const out_path = try std.fmt.allocPrint(a, "{s}.fill.out", .{opts.report_path});
+    const err_path = try std.fmt.allocPrint(a, "{s}.fill.err", .{opts.report_path});
+    const started_ns = eb.monoNanos();
+
+    var reports: std.ArrayList(batch.BatchItemReport) = .empty;
+    // Tasks the answer named and the spec does not hold are reported failed.
+    var unknown: std.ArrayList([]const u8) = .empty;
+    var fatal: ?[]u8 = null;
+    var stuck = false;
+    var out_of_time = false;
+
+    while (batch.interruptedSig() == null) {
+        var argv: std.ArrayList([]const u8) = .empty;
+        try argv.appendSlice(a, &.{ opts.eb_stack, "stack", "fill", "--json", "--plan-dir", opts.plan_dir, "--worker", opts.worker });
+        try argv.appendSlice(a, &.{ "--cores", try std.fmt.allocPrint(a, "{d}", .{opts.cores}) });
+        try argv.appendSlice(a, &.{ "--lease", try std.fmt.allocPrint(a, "{d}", .{opts.lease_s}) });
+        if (opts.mem_mb) |m| try argv.appendSlice(a, &.{ "--mem-mb", try std.fmt.allocPrint(a, "{d}", .{m}) });
+        if (opts.profiles) |p| try argv.appendSlice(a, &.{ "--profiles", p });
+        if (opts.walltime_s) |total| {
+            const used: u64 = @intCast((eb.monoNanos() -| started_ns) / 1_000_000_000);
+            const left = (total -| used) -| walltime_margin_s;
+            out_of_time = left == 0;
+            try argv.appendSlice(a, &.{ "--seconds-left", try std.fmt.allocPrint(a, "{d}", .{left}) });
+        }
+        var reported: std.ArrayList(*Slot) = .empty;
+        for (slots) |*slot| {
+            if (slot.state.load(.seq_cst) != @backingInt(SlotState.ended)) continue;
+            if (slot.thread) |handle| handle.join();
+            slot.thread = null;
+            if (slot.exit_code == 0) {
+                try argv.appendSlice(a, &.{ "--done", try std.fmt.allocPrint(a, "{s}={d}", .{ slot.task, slot.duration_ms / 1000 }) });
+            } else {
+                try argv.appendSlice(a, &.{ "--failed", slot.task });
+            }
+            try reported.append(a, slot);
+        }
+        for (unknown.items) |task| try argv.appendSlice(a, &.{ "--failed", task });
+
+        const call = switch (try callFill(a, argv.items, out_path, err_path, env_map)) {
+            .ok => |c| c,
+            .err => |msg| {
+                fatal = msg;
+                break;
+            },
+        };
+        if (call.code != 0 and call.code != 75 and call.code != 76 and call.code != 77) {
+            fatal = try std.fmt.allocPrint(a, "{s} stack fill exited {d}; its messages are in {s}", .{ opts.eb_stack, call.code, err_path });
+            break;
+        }
+        const answer = (try parseAnswer(a, call.stdout)) orelse {
+            fatal = try std.fmt.allocPrint(a, "{s} stack fill printed no answer; see {s}", .{ opts.eb_stack, out_path });
+            break;
+        };
+        unknown.clearRetainingCapacity();
+        for (reported.items) |slot| {
+            try reports.append(a, .{ .stem = slot.item.stem, .exit_code = slot.exit_code, .duration_ms = slot.duration_ms });
+            slot.state.store(@backingInt(SlotState.idle), .seq_cst);
+        }
+        if (reported.items.len > 0) {
+            const json = try batch.serializeReport(a, reports.items);
+            if (try eb.writeAtomic(a, opts.report_path, json)) |err_msg| {
+                fatal = try std.fmt.allocPrint(a, "cannot write fill report {s}: {s}", .{ opts.report_path, err_msg });
+                break;
+            }
+        }
+
+        for (answer.start) |start| {
+            const slot = findSlot(slots, start.task) orelse {
+                try unknown.append(a, start.task);
+                continue;
+            };
+            if (slot.state.load(.seq_cst) != @backingInt(SlotState.idle)) continue;
+            slot.par = try std.fmt.allocPrint(a, "{d}", .{start.cores});
+            slot.exit_code = 0;
+            slot.duration_ms = 0;
+            slot.state.store(@backingInt(SlotState.running), .seq_cst);
+            slot.thread = std.Thread.spawn(.{}, Slot.main, .{slot}) catch null;
+            if (slot.thread == null) {
+                slot.exit_code = 126;
+                slot.state.store(@backingInt(SlotState.ended), .seq_cst);
+            }
+        }
+        if (unknown.items.len > 0 or anyEnded(slots)) continue;
+
+        const running = runningCount(slots);
+        if (running == 0) {
+            if (std.mem.eql(u8, answer.status, "complete")) break;
+            if (std.mem.eql(u8, answer.status, "stuck")) {
+                stuck = true;
+                break;
+            }
+            // The allocation has no time for another task. What is left
+            // belongs to the other nodes.
+            if (out_of_time) break;
+        }
+        // Ask again when a build ends, and at least once in a third of the
+        // lease so the node keeps its tasks.
+        const renew_s = @max(@min(opts.poll_s, opts.lease_s / 3), 1);
+        var waited_ms: u64 = 0;
+        while (waited_ms < renew_s * 1000 and batch.interruptedSig() == null and !anyEnded(slots)) : (waited_ms += 200) {
+            sleepMillis(200);
+        }
+    }
+
+    // A signal cancels the builds through the shared flag; wait for them.
+    for (slots) |*slot| {
+        if (slot.thread) |handle| handle.join();
+        slot.thread = null;
+    }
+    if (batch.interruptedSig()) |sig| {
+        // The builds were cut short, so they are not reported. Their lease
+        // ends and another node takes them.
+        return .{ .ok = @intCast(@min(128 + sig, 255)) };
+    }
+    if (fatal) |msg| return .{ .err = .{ .code = eb.Exit.failed, .msg = msg } };
+
+    const json = try batch.serializeReport(a, reports.items);
+    if (try eb.writeAtomic(a, opts.report_path, json)) |err_msg| {
+        return .{ .err = .{
+            .code = eb.Exit.failed,
+            .msg = try std.fmt.allocPrint(a, "cannot write fill report {s}: {s}", .{ opts.report_path, err_msg }),
+        } };
+    }
+    for (reports.items) |r| {
+        if (r.exit_code != 0) return .{ .ok = @intCast(@min(@max(r.exit_code, 0), 255)) };
+    }
+    if (stuck) return .{ .ok = eb.Exit.failed };
+    return .{ .ok = 0 };
+}
+
+test "a fill answer names the tasks to start and their cores" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const answer = (try parseAnswer(a,
+        \\{"status":"start","start":[{"id":"L3","cores":8,"mem_mb":10240,"seconds":90,"text":"a.eb"},{"id":"M:zlib/1.3.1","cores":2,"mem_mb":4096,"seconds":10,"text":"zlib-1.3.1.eb"}],"done":0,"failed":0,"running":2,"tasks":5}
+    )).?;
+    try std.testing.expectEqualStrings("start", answer.status);
+    try std.testing.expectEqual(@as(usize, 2), answer.start.len);
+    try std.testing.expectEqualStrings("L3", answer.start[0].task);
+    try std.testing.expectEqual(@as(u64, 8), answer.start[0].cores);
+    try std.testing.expectEqualStrings("M:zlib/1.3.1", answer.start[1].task);
+}
+
+test "a fill answer without tasks keeps its status" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const answer = (try parseAnswer(a, "{\"status\":\"wait\",\"done\":1,\"failed\":0,\"running\":1,\"tasks\":5}\n")).?;
+    try std.testing.expectEqualStrings("wait", answer.status);
+    try std.testing.expectEqual(@as(usize, 0), answer.start.len);
+    try std.testing.expect((try parseAnswer(a, "not json")) == null);
+    try std.testing.expect((try parseAnswer(a, "{\"status\":\"start\",\"start\":[{\"id\":\"L1\",\"cores\":0}]}")) == null);
+}
+
+test "a fill spec maps task ids to items and refuses a repeated id" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const good = try parseSpec(a,
+        \\{"tasks":[{"task":"L1","stem":"a-1.0","argv":["eb","a-1.0.eb"],"log_path":"logs/a.log"}]}
+    , "spec.json");
+    try std.testing.expect(good == .ok);
+    try std.testing.expectEqualStrings("L1", good.ok[0].task);
+    try std.testing.expectEqualStrings("a-1.0", good.ok[0].item.stem);
+    const twice = try parseSpec(a,
+        \\{"tasks":[{"task":"L1","stem":"a","argv":["eb"],"log_path":"a.log"},{"task":"L1","stem":"b","argv":["eb"],"log_path":"b.log"}]}
+    , "spec.json");
+    try std.testing.expect(twice == .err);
+}
+
+test "a schedule gives each task an eb call and a log named for its id" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got = try specFromSchedule(a,
+        \\{"tasks":[{"id":"M:zlib/1.3.1","text":"zlib-1.3.1.eb"},{"id":"L2","text":"a-1.0.eb --robot --from-commit=abc"}]}
+    , "schedule.json", "logs", "eb");
+    try std.testing.expect(got == .ok);
+    try std.testing.expectEqualStrings("M_zlib_1.3.1", got.ok[0].item.stem);
+    try std.testing.expectEqualStrings("logs/M_zlib_1.3.1.log", got.ok[0].item.log_path);
+    try std.testing.expectEqual(@as(usize, 4), got.ok[1].item.argv.len);
+    try std.testing.expectEqualStrings("eb", got.ok[1].item.argv[0]);
+    try std.testing.expectEqualStrings("--from-commit=abc", got.ok[1].item.argv[3]);
+    const clash = try specFromSchedule(a,
+        \\{"tasks":[{"id":"M:a/1","text":"a.eb"},{"id":"M_a_1","text":"b.eb"}]}
+    , "schedule.json", "logs", "eb");
+    try std.testing.expect(clash == .err);
+}

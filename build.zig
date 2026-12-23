@@ -263,6 +263,22 @@ pub fn build(b: *std.Build) void {
     });
     b.step("docs", "Generate the API reference").dependOn(&docs.step);
 
+    const formal = b.step("formal", "Check the Lean 4 proofs and the TLA+ models in formal/");
+    // Run inside formal/ so elan reads formal/lean-toolchain.
+    const lean_run = b.addSystemCommand(&.{ "lean", "SummaryRange.lean" });
+    lean_run.setCwd(b.path("formal"));
+    lean_run.has_side_effects = true;
+    formal.dependOn(&lean_run.step);
+    const tla_jar = b.option([]const u8, "tla2tools", "Path to tla2tools.jar") orelse "tla2tools.jar";
+    const tla_run = b.addSystemCommand(&.{
+        "java",     "-cp",                    tla_jar,                  "tlc2.TLC",
+        "-workers", "1",                      "-metadir",               ".zig-cache/tlc-summary",
+        "-config",  "formal/SummaryLink.cfg", "formal/SummaryLink.tla",
+    });
+    tla_run.setCwd(b.path("."));
+    tla_run.has_side_effects = true;
+    formal.dependOn(&tla_run.step);
+
     const test_step = b.step("test", "Run Zig unit tests for eb-pipeline modules");
     for ([_]*std.Build.Module{
         shared_mod,

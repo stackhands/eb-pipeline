@@ -19,3 +19,5 @@ __pycache__/
 /docs/**/__pycache__/
 /.pixi/
 /.lycheecache
+
+/formal/*_TTrace_*

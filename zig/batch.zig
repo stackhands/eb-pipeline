@@ -38,14 +38,14 @@ pub const ExecResult = union(enum) {
 };
 
 var g_batch_sig: std.atomic.Value(i32) = .init(0);
-var g_batch_cancel: std.atomic.Value(bool) = .init(false);
+pub var g_batch_cancel: std.atomic.Value(bool) = .init(false);
 
 fn onSignal(sig: linux.SIG) callconv(.c) void {
     g_batch_sig.store(@intCast(@backingInt(sig)), .seq_cst);
     g_batch_cancel.store(true, .seq_cst);
 }
 
-fn installSignalHandlers() void {
+pub fn installSignalHandlers() void {
     g_batch_sig.store(0, .seq_cst);
     g_batch_cancel.store(false, .seq_cst);
     const sigs = [_]linux.SIG{ .INT, .TERM };
@@ -59,7 +59,7 @@ fn installSignalHandlers() void {
     }
 }
 
-fn interruptedSig() ?i32 {
+pub fn interruptedSig() ?i32 {
     const s = g_batch_sig.load(.seq_cst);
     return if (s != 0) s else null;
 }
@@ -85,7 +85,8 @@ fn isInternalHelper(sub: []const u8) bool {
         std.mem.eql(u8, sub, "__rebuild-dispatch") or
         std.mem.eql(u8, sub, "__env0") or
         std.mem.eql(u8, sub, "__inventory-emit") or
-        std.mem.eql(u8, sub, "run-batch");
+        std.mem.eql(u8, sub, "run-batch") or
+        std.mem.eql(u8, sub, "run-fill");
 }
 
 fn substSelfArgv(a: Allocator, argv: []const []const u8) Allocator.Error![]const []const u8 {
@@ -121,13 +122,15 @@ fn validBatchStem(stem: []const u8) bool {
     return true;
 }
 
-fn runOne(
+pub const RunOneResult = union(enum) { ok: BatchItemReport, err: []u8 };
+
+pub fn runOne(
     gpa: Allocator,
     item: *const BatchItem,
     concurrency: usize,
     scaled_par: ?[]const u8,
     env_map: zc.env.Env,
-) !union(enum) { ok: BatchItemReport, err: []u8 } {
+) !RunOneResult {
     if (item.argv.len == 0) {
         return .{ .err = try std.fmt.allocPrint(gpa, "batch item `{s}` has empty argv", .{item.stem}) };
     }
@@ -231,6 +234,44 @@ fn runOne(
     } };
 }
 
+pub const ItemResult = union(enum) { ok: BatchItem, err: []u8 };
+
+/// One item of a spec file: `stem`, `argv`, `log_path` and an optional `env`
+/// object. `path` names the spec in a refusal.
+pub fn parseItem(a: Allocator, it_val: std.json.Value, path: []const u8) Allocator.Error!ItemResult {
+    if (it_val != .object) return .{ .err = try std.fmt.allocPrint(a, "invalid batch spec {s}: item must be object", .{path}) };
+    const io = it_val.object;
+    const stem = if (io.get("stem")) |s| (if (s == .string) s.string else return .{ .err = try std.fmt.allocPrint(a, "invalid batch spec {s}: missing stem", .{path}) }) else return .{ .err = try std.fmt.allocPrint(a, "invalid batch spec {s}: missing stem", .{path}) };
+    if (!validBatchStem(stem)) {
+        return .{ .err = try std.fmt.allocPrint(a, "invalid batch spec {s}: stem `{s}` is not a single safe path segment", .{ path, stem }) };
+    }
+    const log_path = if (io.get("log_path")) |s| (if (s == .string) s.string else return .{ .err = try std.fmt.allocPrint(a, "invalid batch spec {s}: missing log_path", .{path}) }) else return .{ .err = try std.fmt.allocPrint(a, "invalid batch spec {s}: missing log_path", .{path}) };
+    const raw_argv = if (io.get("argv")) |av| (if (av == .array) av.array.items else return .{ .err = try std.fmt.allocPrint(a, "invalid batch spec {s}: missing argv", .{path}) }) else return .{ .err = try std.fmt.allocPrint(a, "invalid batch spec {s}: missing argv", .{path}) };
+
+    var argv: std.ArrayList([]const u8) = .empty;
+    for (raw_argv) |arg| {
+        if (arg != .string) return .{ .err = try std.fmt.allocPrint(a, "invalid batch spec {s}: argv entry must be string", .{path}) };
+        try argv.append(a, arg.string);
+    }
+
+    var env_map: std.StringArrayHashMapUnmanaged([]const u8) = .{};
+    if (io.get("env")) |ev| {
+        if (ev != .object) return .{ .err = try std.fmt.allocPrint(a, "invalid batch spec {s}: env must be object", .{path}) };
+        var eit = ev.object.iterator();
+        while (eit.next()) |ent| {
+            if (ent.value_ptr.* != .string) return .{ .err = try std.fmt.allocPrint(a, "invalid batch spec {s}: env value must be string", .{path}) };
+            try env_map.put(a, ent.key_ptr.*, ent.value_ptr.*.string);
+        }
+    }
+
+    return .{ .ok = .{
+        .stem = stem,
+        .argv = try argv.toOwnedSlice(a),
+        .env = env_map,
+        .log_path = log_path,
+    } };
+}
+
 fn parseSpec(a: Allocator, text: []const u8, path: []const u8) !union(enum) { ok: BatchSpec, err: []u8 } {
     const val = std.json.parseFromSliceLeaky(std.json.Value, a, text, .{}) catch |e| {
         return .{ .err = try std.fmt.allocPrint(a, "invalid batch spec {s}: {s}", .{ path, @errorName(e) }) };
@@ -254,37 +295,10 @@ fn parseSpec(a: Allocator, text: []const u8, path: []const u8) !union(enum) { ok
         if (w != .array) return .{ .err = try std.fmt.allocPrint(a, "invalid batch spec {s}: wave must be array", .{path}) };
         var items: std.ArrayList(BatchItem) = .empty;
         for (w.array.items) |it_val| {
-            if (it_val != .object) return .{ .err = try std.fmt.allocPrint(a, "invalid batch spec {s}: item must be object", .{path}) };
-            const io = it_val.object;
-            const stem = if (io.get("stem")) |s| (if (s == .string) s.string else return .{ .err = try std.fmt.allocPrint(a, "invalid batch spec {s}: missing stem", .{path}) }) else return .{ .err = try std.fmt.allocPrint(a, "invalid batch spec {s}: missing stem", .{path}) };
-            if (!validBatchStem(stem)) {
-                return .{ .err = try std.fmt.allocPrint(a, "invalid batch spec {s}: stem `{s}` is not a single safe path segment", .{ path, stem }) };
+            switch (try parseItem(a, it_val, path)) {
+                .ok => |item| try items.append(a, item),
+                .err => |e| return .{ .err = e },
             }
-            const log_path = if (io.get("log_path")) |s| (if (s == .string) s.string else return .{ .err = try std.fmt.allocPrint(a, "invalid batch spec {s}: missing log_path", .{path}) }) else return .{ .err = try std.fmt.allocPrint(a, "invalid batch spec {s}: missing log_path", .{path}) };
-            const raw_argv = if (io.get("argv")) |av| (if (av == .array) av.array.items else return .{ .err = try std.fmt.allocPrint(a, "invalid batch spec {s}: missing argv", .{path}) }) else return .{ .err = try std.fmt.allocPrint(a, "invalid batch spec {s}: missing argv", .{path}) };
-
-            var argv: std.ArrayList([]const u8) = .empty;
-            for (raw_argv) |arg| {
-                if (arg != .string) return .{ .err = try std.fmt.allocPrint(a, "invalid batch spec {s}: argv entry must be string", .{path}) };
-                try argv.append(a, arg.string);
-            }
-
-            var env_map: std.StringArrayHashMapUnmanaged([]const u8) = .{};
-            if (io.get("env")) |ev| {
-                if (ev != .object) return .{ .err = try std.fmt.allocPrint(a, "invalid batch spec {s}: env must be object", .{path}) };
-                var eit = ev.object.iterator();
-                while (eit.next()) |ent| {
-                    if (ent.value_ptr.* != .string) return .{ .err = try std.fmt.allocPrint(a, "invalid batch spec {s}: env value must be string", .{path}) };
-                    try env_map.put(a, ent.key_ptr.*, ent.value_ptr.*.string);
-                }
-            }
-
-            try items.append(a, .{
-                .stem = stem,
-                .argv = try argv.toOwnedSlice(a),
-                .env = env_map,
-                .log_path = log_path,
-            });
         }
         try waves.append(a, try items.toOwnedSlice(a));
     }
@@ -351,7 +365,7 @@ pub fn parseReport(a: Allocator, text: []const u8) !?BatchReport {
     return .{ .items = try items.toOwnedSlice(a) };
 }
 
-fn serializeReport(a: Allocator, items: []const BatchItemReport) Allocator.Error![]u8 {
+pub fn serializeReport(a: Allocator, items: []const BatchItemReport) Allocator.Error![]u8 {
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(a, "{\n  \"items\": ");
     if (items.len == 0) {
