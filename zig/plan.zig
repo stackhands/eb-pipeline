@@ -2409,6 +2409,40 @@ pub fn buildPlan(
 
 // ---------- Reading shard plan.json ----------
 
+/// Whether `exec` is what `eb-stack stack shard --materialize` writes for a
+/// line with the words `listed`: `--from-commit` and its value dropped, every
+/// other word kept in order, and at most one `--robot-paths=` word added at
+/// the end.
+fn execArgsMatch(listed: []const []const u8, exec: []const []const u8) bool {
+    var j: usize = 0;
+    var i: usize = 0;
+    while (i < listed.len) : (i += 1) {
+        const word = listed[i];
+        if (std.mem.startsWith(u8, word, "--from-commit=")) continue;
+        if (std.mem.eql(u8, word, "--from-commit")) {
+            i += 1;
+            continue;
+        }
+        if (j >= exec.len or !std.mem.eql(u8, exec[j], word)) return false;
+        j += 1;
+    }
+    if (j == exec.len) return true;
+    return j + 1 == exec.len and std.mem.startsWith(u8, exec[j], "--robot-paths=");
+}
+
+test "a local line carries the options of its list line and one robot path" {
+    const t = std.testing;
+    try t.expect(execArgsMatch(&.{}, &.{}));
+    try t.expect(execArgsMatch(&.{ "--from-commit=abc", "--robot" }, &.{ "--robot", "--robot-paths=/a:/b" }));
+    try t.expect(execArgsMatch(&.{ "--robot", "--from-commit", "abc" }, &.{ "--robot", "--robot-paths=/a" }));
+    try t.expect(execArgsMatch(&.{"--robot"}, &.{"--robot"}));
+    try t.expect(!execArgsMatch(&.{"--robot"}, &.{ "--robot", "--hooks=/h.py" }));
+    try t.expect(!execArgsMatch(&.{"--robot"}, &.{ "--hooks=/h.py", "--robot", "--robot-paths=/a" }));
+    try t.expect(!execArgsMatch(&.{"--robot"}, &.{ "--robot", "--robot-paths=/a", "--include-easyblocks=/x" }));
+    try t.expect(!execArgsMatch(&.{ "--robot", "--rebuild" }, &.{"--robot"}));
+    try t.expect(!execArgsMatch(&.{"--from-commit=abc"}, &.{"--from-commit=def"}));
+}
+
 fn isOneName(name: []const u8) bool {
     if (name.len == 0 or std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) return false;
     for (name) |c| {
@@ -2582,6 +2616,14 @@ pub fn readUnits(a: Allocator, dir: []const u8) !Result([]const Unit) {
                 };
                 if (!same) {
                     return Fail.failed(try std.fmt.allocPrint(alloc, "{s}: {s} does not have the lines of {s}, one easyconfig for each, in order", .{ pp, local_name, file }));
+                }
+                // The option policy reads the lines of `file`, and `eb` gets
+                // the words of the local list, so the two carry the same
+                // options.
+                for (exec_parsed, parsed_lines) |el, ll| {
+                    if (!execArgsMatch(ll.args, el.args)) {
+                        return Fail.failed(try std.fmt.allocPrint(alloc, "{s}: line `{s}` of {s} does not carry the options of `{s}` in {s}; a local line drops --from-commit and adds one --robot-paths, and changes nothing else", .{ pp, el.raw, local_name, ll.raw, file }));
+                    }
                 }
                 exec_lines = exec_parsed;
             }

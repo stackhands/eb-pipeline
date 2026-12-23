@@ -358,7 +358,38 @@ fn validateOptionValue(opt_name: []const u8, value: ?[]const u8) ?[]const u8 {
     for (v) |c| {
         if (std.ascii.isControl(c)) return opt_name;
     }
+    if (std.mem.eql(u8, opt_name, "--run-id") and !isRunIdName(v)) return opt_name;
     return null;
+}
+
+/// A run id names one directory under the shard and log roots: 1 to 128 of
+/// letters, digits, `.`, `_`, `-`, `+`, `:` and `@`, starting with a letter
+/// or a digit. A `/` or a leading `.` would name a directory elsewhere.
+fn isRunIdName(v: []const u8) bool {
+    if (v.len == 0 or v.len > 128) return false;
+    if (!std.ascii.isAlphanumeric(v[0])) return false;
+    for (v) |c| {
+        if (std.ascii.isAlphanumeric(c)) continue;
+        switch (c) {
+            '.', '_', '-', '+', ':', '@' => {},
+            else => return false,
+        }
+    }
+    return true;
+}
+
+test "a run id is one directory name" {
+    const t = std.testing;
+    try t.expect(validateOptionValue("--run-id", "20261223_101500") == null);
+    try t.expect(validateOptionValue("--run-id", "pr-1234.rome+gpu") == null);
+    try t.expect(validateOptionValue("--run-id", "../../tmp/evil") != null);
+    try t.expect(validateOptionValue("--run-id", "/tmp/evil") != null);
+    try t.expect(validateOptionValue("--run-id", "a/b") != null);
+    try t.expect(validateOptionValue("--run-id", "..") != null);
+    try t.expect(validateOptionValue("--run-id", ".hidden") != null);
+    try t.expect(validateOptionValue("--run-id", "-x") != null);
+    try t.expect(validateOptionValue("--run-id", "a b") != null);
+    try t.expect(validateOptionValue("--log-stamp", "a/b") == null);
 }
 
 fn isBoolishTrue(raw: []const u8) ?bool {
@@ -633,7 +664,7 @@ fn cmdExplain(a: Allocator, args: []const []const u8, env_map: zc.env.Env) !u8 {
     }
 
     if (validateOptionValue("--build-type", build_type)) |opt| {
-        return failUsage(try std.fmt.allocPrint(a, "{s} must be non-empty and contain no control characters", .{opt}));
+        return failUsage(try std.fmt.allocPrint(a, "{s} must be non-empty and contain no control characters; a run id is one directory name of letters, digits and . _ - + : @, starting with a letter or digit", .{opt}));
     }
     const sp = site_path orelse return failUsage("the following required arguments were not provided:\n  --site <SITE>");
     const s = switch (try loadValidSiteFor(a, sp, null, build_type, env_map)) {
@@ -973,11 +1004,11 @@ fn cmdCheck(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: z
     if (gap_args.shadow and gap_args.gap_out == null) return failUsage("--shadow requires --gap-out");
 
     if (validateOptionValue("--generation", gap_args.generation)) |opt| {
-        return failUsage(try std.fmt.allocPrint(a, "{s} must be non-empty and contain no control characters", .{opt}));
+        return failUsage(try std.fmt.allocPrint(a, "{s} must be non-empty and contain no control characters; a run id is one directory name of letters, digits and . _ - + : @, starting with a letter or digit", .{opt}));
     }
     if (check_from_commit) {
         if (validateOptionValue("--easybuild-version", fc_opts.easybuild_version)) |opt| {
-            return failUsage(try std.fmt.allocPrint(a, "{s} must be non-empty and contain no control characters", .{opt}));
+            return failUsage(try std.fmt.allocPrint(a, "{s} must be non-empty and contain no control characters; a run id is one directory name of letters, digits and . _ - + : @, starting with a letter or digit", .{opt}));
         }
     }
 
@@ -1315,8 +1346,8 @@ fn cmdPlan(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc
     const tn = target_name orelse return failUsage("the following required arguments were not provided:\n  --target <TARGET>");
     const bt = build_type orelse return failUsage("the following required arguments were not provided:\n  --build-type <BUILD_TYPE>");
 
-    if (validateOptionValue("--build-type", bt)) |opt| return failUsage(try std.fmt.allocPrint(a, "{s} must be non-empty and contain no control characters", .{opt}));
-    if (validateOptionValue("--run-id", run_id)) |opt| return failUsage(try std.fmt.allocPrint(a, "{s} must be non-empty and contain no control characters", .{opt}));
+    if (validateOptionValue("--build-type", bt)) |opt| return failUsage(try std.fmt.allocPrint(a, "{s} must be non-empty and contain no control characters; a run id is one directory name of letters, digits and . _ - + : @, starting with a letter or digit", .{opt}));
+    if (validateOptionValue("--run-id", run_id)) |opt| return failUsage(try std.fmt.allocPrint(a, "{s} must be non-empty and contain no control characters; a run id is one directory name of letters, digits and . _ - + : @, starting with a letter or digit", .{opt}));
 
     if (list_path) |lp| {
         if (!std.unicode.utf8ValidateSlice(lp)) {
@@ -1847,9 +1878,9 @@ fn cmdRunInner(
     var env_map = init_env_map;
     var envp = init_envp;
 
-    if (validateOptionValue("--build-type", bt)) |opt| return failUsage(try std.fmt.allocPrint(a, "{s} must be non-empty and contain no control characters", .{opt}));
-    if (validateOptionValue("--run-id", run_id)) |opt| return failUsage(try std.fmt.allocPrint(a, "{s} must be non-empty and contain no control characters", .{opt}));
-    if (validateOptionValue("--node", oom_node)) |opt| return failUsage(try std.fmt.allocPrint(a, "{s} must be non-empty and contain no control characters", .{opt}));
+    if (validateOptionValue("--build-type", bt)) |opt| return failUsage(try std.fmt.allocPrint(a, "{s} must be non-empty and contain no control characters; a run id is one directory name of letters, digits and . _ - + : @, starting with a letter or digit", .{opt}));
+    if (validateOptionValue("--run-id", run_id)) |opt| return failUsage(try std.fmt.allocPrint(a, "{s} must be non-empty and contain no control characters; a run id is one directory name of letters, digits and . _ - + : @, starting with a letter or digit", .{opt}));
+    if (validateOptionValue("--node", oom_node)) |opt| return failUsage(try std.fmt.allocPrint(a, "{s} must be non-empty and contain no control characters; a run id is one directory name of letters, digits and . _ - + : @, starting with a letter or digit", .{opt}));
 
     if (list_path) |lp| {
         if (!std.unicode.utf8ValidateSlice(lp)) return failUsage("--list path is not valid UTF-8 and cannot be represented in JSON");
@@ -2389,8 +2420,8 @@ fn cmdWatch(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: z
     const tn = target_name orelse return failUsage("the following required arguments were not provided:\n  --target <TARGET>");
     const bt = build_type orelse return failUsage("the following required arguments were not provided:\n  --build-type <BUILD_TYPE>");
 
-    if (validateOptionValue("--build-type", bt)) |opt| return failUsage(try std.fmt.allocPrint(a, "{s} must be non-empty and contain no control characters", .{opt}));
-    if (validateOptionValue("--run-id", run_id)) |opt| return failUsage(try std.fmt.allocPrint(a, "{s} must be non-empty and contain no control characters", .{opt}));
+    if (validateOptionValue("--build-type", bt)) |opt| return failUsage(try std.fmt.allocPrint(a, "{s} must be non-empty and contain no control characters; a run id is one directory name of letters, digits and . _ - + : @, starting with a letter or digit", .{opt}));
+    if (validateOptionValue("--run-id", run_id)) |opt| return failUsage(try std.fmt.allocPrint(a, "{s} must be non-empty and contain no control characters; a run id is one directory name of letters, digits and . _ - + : @, starting with a letter or digit", .{opt}));
     if (log_stamp) |st| {
         if (!eb.isLogStamp(st)) {
             return failUsage(try std.fmt.allocPrint(a, "--log-stamp `{s}` is not a UTC time as YYYYMMDD_HHMMSS", .{st}));
@@ -2870,7 +2901,7 @@ fn cmdAudit(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: z
     const od = out_dir orelse return failUsage("the following required arguments were not provided:\n  --out-dir <OUT_DIR>");
 
     for (cves.items) |cve| {
-        if (validateOptionValue("--cve", cve)) |opt| return failUsage(try std.fmt.allocPrint(a, "{s} must be non-empty and contain no control characters", .{opt}));
+        if (validateOptionValue("--cve", cve)) |opt| return failUsage(try std.fmt.allocPrint(a, "{s} must be non-empty and contain no control characters; a run id is one directory name of letters, digits and . _ - + : @, starting with a letter or digit", .{opt}));
     }
 
     const s = switch (try loadValidSite(a, sp, null, env_map)) {
@@ -3148,11 +3179,11 @@ fn execCache(
     log_stamp: ?[]const u8,
 ) !u8 {
     if (validateOptionValue("--build-type", build_type)) |opt| {
-        eb.logPrint("ERROR [caches] {s}: {s} must be non-empty and contain no control characters", .{ target_name, opt });
+        eb.logPrint("ERROR [caches] {s}: {s} must be non-empty and contain no control characters; a run id is one directory name of letters, digits and . _ - + : @, starting with a letter or digit", .{ target_name, opt });
         return eb.Exit.usage;
     }
     if (validateOptionValue("--run-id", run_id)) |opt| {
-        eb.logPrint("ERROR [caches] {s}: {s} must be non-empty and contain no control characters", .{ target_name, opt });
+        eb.logPrint("ERROR [caches] {s}: {s} must be non-empty and contain no control characters; a run id is one directory name of letters, digits and . _ - + : @, starting with a letter or digit", .{ target_name, opt });
         return eb.Exit.usage;
     }
     const s = switch (try loadValidSiteFor(a, site_path, null, build_type, env_map)) {
