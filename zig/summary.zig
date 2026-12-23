@@ -655,7 +655,6 @@ pub fn durationText(a: Allocator, secs: f64) Allocator.Error![]u8 {
         return std.fmt.allocPrint(a, "{d:.1} s", .{secs});
     }
     const rounded = @round(secs);
-    if (!durationFits(rounded)) return a.dupe(u8, "invalid");
     const t: u64 = @intFromFloat(rounded);
     if (t < 3600) {
         return std.fmt.allocPrint(a, "{d} min {d:0>2} s", .{ t / 60, t % 60 });
@@ -1541,6 +1540,14 @@ test "status and a later run keep a summary outside range and name the field" {
     defer gpa.free(neg);
     try keptOutside(gpa, root, "negative", neg, "duration_seconds must be a finite non-negative number that fits in 64 bits");
 
+    const past_i64 = try std.mem.replaceOwned(u8, gpa, summary_ok, "\"exit_code\":0", "\"exit_code\":9223372036854775808");
+    defer gpa.free(past_i64);
+    try keptOutside(gpa, root, "past-i64", past_i64, "exit_code is out of range");
+
+    const inf = try std.mem.replaceOwned(u8, gpa, summary_ok, "\"duration_seconds\":1.5", "\"duration_seconds\":1e309");
+    defer gpa.free(inf);
+    try keptOutside(gpa, root, "nonfinite", inf, "duration_seconds must be a finite non-negative number that fits in 64 bits");
+
     const logs = try joinName(gpa, root, "both");
     defer gpa.free(logs);
     try mkdirOne(logs);
@@ -1641,6 +1648,16 @@ test "status and a later run refuse a summary.json symbolic link" {
     try std.testing.expectEqual(@as(usize, 4), runs.len);
     const shown = try statusText(a, runs);
     try std.testing.expect(std.mem.indexOf(u8, shown, "output path is a symbolic link") != null);
+    for ([_][]const u8{ "20261117_090000", "20261117_080000", "20261117_070000" }) |stamp| {
+        var found = false;
+        var lines = std.mem.splitScalar(u8, shown, '\n');
+        while (lines.next()) |line| {
+            if (!std.mem.startsWith(u8, line, stamp)) continue;
+            found = true;
+            try std.testing.expect(std.mem.indexOf(u8, line, "output path is a symbolic link") != null);
+        }
+        try std.testing.expect(found);
+    }
     try std.testing.expect(std.mem.indexOf(u8, shown, "elsewhere") == null);
     try std.testing.expect(std.mem.indexOf(u8, shown, "smuggled") == null);
     try std.testing.expect(std.mem.indexOf(u8, shown, "exit 41") == null);
