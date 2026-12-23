@@ -309,8 +309,8 @@ pub fn build(b: *std.Build) void {
     b.step("docs", "Generate the API reference").dependOn(&docs.step);
 
     const formal = b.step("formal", "Check the Lean 4 proofs and the Temporal Logic of Actions models in formal/");
-    // One Lean run installs the toolchain pinned in formal/lean-toolchain.
-    // Every Lean run waits for it, so no two Lean runs install that toolchain at once.
+    // elan installs the toolchain pinned in formal/lean-toolchain on the first lean call.
+    // Every Lean run waits for that call, so no two Lean runs install that toolchain at once.
     const lean_install = b.addSystemCommand(&.{ "lean", "--version" });
     lean_install.setCwd(b.path("formal"));
     lean_install.has_side_effects = true;

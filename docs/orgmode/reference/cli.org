@@ -230,6 +230,9 @@ Repeated path and architecture values are passed once.
 The configured =[site.tools.eb_stack].bin= is used, or =eb-stack= on the executable search path (=PATH=).
 All requested subprocesses run even after one fails.
 If one or more exit nonzero or cannot start, =check= reports each failure and combines their statuses with the same signal, usage, failure, refusal and temporary-failure priority as a run summary.
+That order is 130, then 143, then 2, then 1, then 78, then the first other status, then 75.
+A status outside that list is kept when it is the first such status.
+It outranks 75.
 A command that cannot start contributes exit 1.
 
 With =--gap-out=, =check= passes every target's resolved =modules_root/all= as =stack gap --site=.
@@ -526,7 +529,8 @@ Another standard-output write error exits 1.
 The other commands exit 0, 1 or 2, with these exceptions.
 =verify= and =closure publish= exit 78 when they refuse: =verify= when the plan or result has no =input_attestation= or the recomputed record does not match it, and =closure publish= when =[closure]= is not enabled.
 =closure verify= exits 78 when =allowed_signers= is configured and the =.sig= file is missing, or =ledger_pubkey= is configured and the =.ledger-proof.json= file is missing.
-=check --stack-checks= and =check --check-from-commit= exit with the status of the =eb-stack= call they run, which can be 75 or 78.
+=check --stack-checks= exits with the combined status of the =eb-stack= calls that fail: 130, then 143, then 2, then 1, then 78, then the first other status, then 75.
+=check --check-from-commit= exits with the status of the =eb-stack= call it runs, which can be 75 or 78.
 =init --out= exits 1 when the file cannot be created or written for a reason other than that it exists.
 The rebuild of =watch= exits as a run would, and =watch= exits with its status.
 [[file:exit-status.org][Exit status]] has the cases behind each status, how =run= picks one when several apply, and how it reads the exit statuses of the tools it starts.

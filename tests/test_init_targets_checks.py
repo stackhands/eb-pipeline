@@ -985,6 +985,7 @@ case "$2" in
   files) exit 2 ;;
   generation) exit 1 ;;
   cuda-cc) kill -TERM $$ ;;
+  arch) kill -INT $$ ;;
 esac
 exit 0
 """,
@@ -992,7 +993,7 @@ exit 0
     listing = site.root / "stack.yml"
     listing.write_text("easyconfigs: []\n", encoding="utf-8")
 
-    fail_over_usage = _run_site(
+    usage_over_fail = _run_site(
         site,
         [
             "check",
@@ -1004,10 +1005,10 @@ exit 0
             "files,generation",
         ],
     )
-    assert fail_over_usage.returncode == 1, fail_over_usage.stderr
-    assert "files failed with status 2" in fail_over_usage.stderr
-    assert "generation failed with status 1" in fail_over_usage.stderr
-    assert "eb-stack checks failed: files, generation" in fail_over_usage.stderr
+    assert usage_over_fail.returncode == 2, usage_over_fail.stderr
+    assert "files failed with status 2" in usage_over_fail.stderr
+    assert "generation failed with status 1" in usage_over_fail.stderr
+    assert "eb-stack checks failed: files, generation" in usage_over_fail.stderr
 
     sig_over_fail = _run_site(
         site,
@@ -1024,6 +1025,22 @@ exit 0
     assert sig_over_fail.returncode == 143, sig_over_fail.stderr
     assert "generation failed with status 1" in sig_over_fail.stderr
     assert "cuda-cc failed with status 143" in sig_over_fail.stderr
+
+    int_over_term = _run_site(
+        site,
+        [
+            "check",
+            "--site",
+            site.site,
+            "--list",
+            listing,
+            "--stack-checks",
+            "cuda-cc,arch",
+        ],
+    )
+    assert int_over_term.returncode == 130, int_over_term.stderr
+    assert "cuda-cc failed with status 143" in int_over_term.stderr
+    assert "arch failed with status 130" in int_over_term.stderr
 
 
 def test_stack_checks_require_a_list_and_validate_the_target_before_starting(
