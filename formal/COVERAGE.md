@@ -1,0 +1,20 @@
+# Formal coverage
+
+`formal/SummaryRange.lean` checks `fitI32` and `durationFits` from `zig/summary.zig`.
+An exit code is accepted only inside a 32-bit signed integer.
+A duration is accepted only when it is finite, non-negative, and below the counted limit of `2^64`.
+Each broken Lean file changes one bound of that model and keeps the refusal theorem.
+`formal/SummaryRange-broken-exit.lean` uses an unsigned 32-bit bound.
+Lean rejects that unsigned bound.
+`formal/SummaryRange-broken-wide.lean` accepts `9223372036854775808`.
+Lean rejects that wider bound.
+`formal/SummaryRange-broken-duration.lean` drops the finite test.
+Lean rejects that dropped test.
+`formal/SummaryRange-broken-negative.lean` drops the sign test.
+Lean rejects that dropped sign test.
+`formal/SummaryLink.tla` models `openSummary` in `zig/summary.zig`.
+`SymlinkIsNotRead` says a symbolic link at `summary.json` is not read.
+`formal/SummaryLink.cfg` sets `FollowLink` to false.
+`formal/SummaryLink-broken.cfg` sets `FollowLink` to true, and the model checker reports a violation of `SymlinkIsNotRead`.
+`zig build formal` runs Lean 4 inside `formal/`, where `formal/lean-toolchain` pins the compiler.
+That step also runs the model checker on `formal/SummaryLink.cfg`.
