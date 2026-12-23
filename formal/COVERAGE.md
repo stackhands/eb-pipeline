@@ -65,3 +65,4 @@ The Lean runs stay parallel after the install run exits 0.
 `formal/broken/LeanInstallPending.lean` lets a Lean run start before the install run starts.
 `formal/broken/LeanInstallRunning.lean` lets a Lean run start while the install run is running.
 `formal/broken/LeanInstallFailed.lean` lets a Lean run start after the install run fails.
+`formal/broken/LeanInstallOk.lean` blocks a Lean run after the install run exits 0.

@@ -332,6 +332,7 @@ pub fn build(b: *std.Build) void {
         "broken/LeanInstallPending.lean",
         "broken/LeanInstallRunning.lean",
         "broken/LeanInstallFailed.lean",
+        "broken/LeanInstallOk.lean",
     }) |file| addListingLean(b, formal, &lean_install.step, file, true);
     const tla_jar = b.option([]const u8, "tla2tools", "Path to tla2tools.jar") orelse "tla2tools.jar";
     const tla_run = b.addSystemCommand(&.{
