@@ -1,3 +1,7 @@
+/-
+  Data invariants for fitI32 and durationFits in zig/summary.zig.
+-/
+
 def i32Min : Int := -2147483648
 def i32Max : Int := 2147483647
 

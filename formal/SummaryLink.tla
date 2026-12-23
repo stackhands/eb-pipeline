@@ -1,4 +1,5 @@
 ---- MODULE SummaryLink ----
+\* Models openSummary in zig/summary.zig.
 EXTENDS Naturals
 
 CONSTANTS FollowLink

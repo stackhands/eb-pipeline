@@ -1068,8 +1068,28 @@ pub fn writePrettyJsonValue(out: *std.ArrayList(u8), gpa: Allocator, v: std.json
     }
 }
 
+/// One entry of `listDirEntries`, excluding `.` and `..`.
+pub const DirName = struct {
+    name: []u8,
+    /// The `DT` value from the directory listing.
+    dtype: u8,
+};
+
 /// Return the names of all entries (excluding `.` and `..`) in `dir_path`.
 pub fn listDirNames(gpa: Allocator, dir_path: []const u8) (sys.Error || Allocator.Error)![][]u8 {
+    const entries = try listDirEntries(gpa, dir_path);
+    errdefer {
+        for (entries) |e| gpa.free(e.name);
+        gpa.free(entries);
+    }
+    const out = try gpa.alloc([]u8, entries.len);
+    for (entries, out) |e, *n| n.* = e.name;
+    gpa.free(entries);
+    return out;
+}
+
+/// Return each name in `dir_path` with the type from the directory listing.
+pub fn listDirEntries(gpa: Allocator, dir_path: []const u8) (sys.Error || Allocator.Error)![]DirName {
     const dir_fd = try sys.openat(fsx.cwd, dir_path, .{
         .ACCMODE = .RDONLY,
         .DIRECTORY = true,
@@ -1077,9 +1097,9 @@ pub fn listDirNames(gpa: Allocator, dir_path: []const u8) (sys.Error || Allocato
     }, 0);
     defer sys.close(dir_fd);
 
-    var out: std.ArrayList([]u8) = .empty;
+    var out: std.ArrayList(DirName) = .empty;
     errdefer {
-        for (out.items) |n| gpa.free(n);
+        for (out.items) |e| gpa.free(e.name);
         out.deinit(gpa);
     }
 
@@ -1098,7 +1118,7 @@ pub fn listDirNames(gpa: Allocator, dir_path: []const u8) (sys.Error || Allocato
             const rec = fsx.direntAt(&dents, pos, rc) catch break;
             pos = rec.next;
             if (std.mem.eql(u8, rec.name, ".") or std.mem.eql(u8, rec.name, "..")) continue;
-            try out.append(gpa, try gpa.dupe(u8, rec.name));
+            try out.append(gpa, .{ .name = try gpa.dupe(u8, rec.name), .dtype = rec.type });
         }
     }
     return out.toOwnedSlice(gpa);

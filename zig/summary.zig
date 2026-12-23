@@ -544,6 +544,15 @@ pub fn record(a: Allocator, site_name: []const u8, entry: TargetSummary, run_dir
     return .{ .ok = summary };
 }
 
+fn listingKeeps(a: Allocator, parent: []const u8, name: []const u8, dtype: u8) Allocator.Error!bool {
+    if (dtype == linux.DT.DIR) return true;
+    if (dtype != linux.DT.UNKNOWN) return false;
+    const dir = try std.fs.path.join(a, &.{ parent, name });
+    defer a.free(dir);
+    const st = zc.fsx.statAt(zc.fsx.cwd, dir, false) catch return false;
+    return st.isDir();
+}
+
 pub fn selectedRuns(
     a: Allocator,
     log_root: []const u8,
@@ -551,18 +560,17 @@ pub fn selectedRuns(
     last: usize,
     problems_only: bool,
 ) !union(enum) { ok: []RunEntry, err: []u8 } {
-    const raw_names = eb.listDirNames(a, log_root) catch |err| {
+    const raw_entries = eb.listDirEntries(a, log_root) catch |err| {
         if (err == error.NotFound) return .{ .ok = &.{} };
         const detail = if (zc.sys.asError(err)) |se| try eb.formatOsError(a, se) else @errorName(err);
         return .{ .err = try std.fmt.allocPrint(a, "{s}: {s}", .{ log_root, detail }) };
     };
-
+    defer a.free(raw_entries);
     var names: std.ArrayList([]const u8) = .empty;
-    for (raw_names) |name| {
+    for (raw_entries) |entry| {
+        const name = entry.name;
         if (!eb.isLogStamp(name)) continue;
-        const dir = try std.fs.path.join(a, &.{ log_root, name });
-        const st = zc.fsx.statAt(zc.fsx.cwd, dir, false) catch continue;
-        if (!st.isDir()) continue;
+        if (!(try listingKeeps(a, log_root, name, entry.dtype))) continue;
         try names.append(a, name);
     }
     std.mem.sort([]const u8, names.items, {}, struct {
@@ -1744,4 +1752,86 @@ test "status lists a regular summary and a later run still records it" {
         .ok => |s| try std.testing.expectEqual(@as(usize, 2), s.targets.len),
         .err => return error.TestUnexpectedResult,
     }
+}
+
+test "status keeps run directories from the listing type" {
+    const gpa = std.testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+
+    const root = try zc.fsx.mkdtemp(gpa, "/tmp", "ebp-stamp-");
+    defer gpa.free(root);
+    defer zc.fsx.deleteTree(gpa, zc.fsx.cwd, root) catch {};
+
+    const older = try std.fs.path.join(a, &.{ root, "20260101_000000" });
+    const newer = try std.fs.path.join(a, &.{ root, "20260102_000000" });
+    const stamp_file = try std.fs.path.join(a, &.{ root, "20260101_000001" });
+    const stamp_link = try std.fs.path.join(a, &.{ root, "20260101_000002" });
+    const bad_day = try std.fs.path.join(a, &.{ root, "20260230_000000" });
+    const notes = try std.fs.path.join(a, &.{ root, "notes" });
+    try mkdirOne(older);
+    try mkdirOne(newer);
+    try writeBytes(stamp_file, "x");
+    try symlinkTo(older, stamp_link);
+    try mkdirOne(bad_day);
+    try mkdirOne(notes);
+
+    const entries = try eb.listDirEntries(a, root);
+    const listed = try eb.listDirNames(a, root);
+    try std.testing.expectEqual(entries.len, listed.len);
+    var seen_dir = false;
+    var seen_file = false;
+    var seen_link = false;
+    for (entries) |entry| {
+        if (std.mem.eql(u8, entry.name, "20260101_000000")) {
+            try std.testing.expect(entry.dtype == linux.DT.DIR or entry.dtype == linux.DT.UNKNOWN);
+            seen_dir = true;
+        } else if (std.mem.eql(u8, entry.name, "20260101_000001")) {
+            try std.testing.expect(entry.dtype == linux.DT.REG or entry.dtype == linux.DT.UNKNOWN);
+            seen_file = true;
+        } else if (std.mem.eql(u8, entry.name, "20260101_000002")) {
+            try std.testing.expect(entry.dtype == linux.DT.LNK or entry.dtype == linux.DT.UNKNOWN);
+            seen_link = true;
+        }
+    }
+    try std.testing.expect(seen_dir and seen_file and seen_link);
+
+    try std.testing.expect(try listingKeeps(a, root, "20260101_000001", linux.DT.DIR));
+    try std.testing.expect(try listingKeeps(a, root, "20260103_000000", linux.DT.DIR));
+    try std.testing.expect(!try listingKeeps(a, root, "20260102_000000", linux.DT.REG));
+    try std.testing.expect(!try listingKeeps(a, root, "20260101_000002", linux.DT.LNK));
+    try std.testing.expect(!try listingKeeps(a, root, "20260102_000000", linux.DT.FIFO));
+    try std.testing.expect(try listingKeeps(a, root, "20260102_000000", linux.DT.UNKNOWN));
+    try std.testing.expect(!try listingKeeps(a, root, "20260101_000001", linux.DT.UNKNOWN));
+    try std.testing.expect(!try listingKeeps(a, root, "20260101_000002", linux.DT.UNKNOWN));
+    try std.testing.expect(!try listingKeeps(a, root, "20260103_000000", linux.DT.UNKNOWN));
+
+    const runs = switch (try selectedRuns(a, root, null, 10, false)) {
+        .ok => |r| r,
+        .err => |e| {
+            std.debug.print("{s}\n", .{e});
+            return error.TestUnexpectedResult;
+        },
+    };
+    try std.testing.expectEqual(@as(usize, 2), runs.len);
+    try std.testing.expectEqualStrings("20260102_000000", runs[0].run);
+    try std.testing.expectEqualStrings("20260101_000000", runs[1].run);
+    try std.testing.expect(runs[0].summary == .err);
+    const text = try statusText(a, runs);
+    try std.testing.expectEqualStrings(
+        "20260102_000000  no summary.json: the run is still going, or ended before writing one\n" ++
+            "20260101_000000  no summary.json: the run is still going, or ended before writing one\n",
+        text,
+    );
+
+    const missing = try std.fs.path.join(a, &.{ root, "absent" });
+    const none = switch (try selectedRuns(a, missing, null, 10, false)) {
+        .ok => |r| r,
+        .err => |e| {
+            std.debug.print("{s}\n", .{e});
+            return error.TestUnexpectedResult;
+        },
+    };
+    try std.testing.expectEqual(@as(usize, 0), none.len);
 }

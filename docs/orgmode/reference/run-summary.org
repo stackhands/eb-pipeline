@@ -283,6 +283,12 @@ eb-pipeline status --site site.toml
   zen4  run  success  exit 0          0.0 s  1 success
 #+end_example
 
+=status= reads each run directory's type from the directory listing.
+A directory the listing already typed stays in the list without another
+stat.
+=status= stats a run directory when the listing type is unknown.
+A known file or symbolic link stays out of the list without a stat.
+
 Each run is a line with its status, its exit status and its page, then a line for each target with its command, status, exit status and duration, the number of packages with each status, and the phases that came to neither =ok= nor =not configured=, such as =logs skipped (exit 75)= for a rotation left to another.
 A run directory without =summary.json=, of a run that is still going or that ended before it wrote one, is the line =LOG_STAMP  no summary.json: the run is still going, or ended before writing one=, and one whose summary cannot be read names the error: that it is not JSON, that its =kind= is not =summary=, or that its =schema_version= is not 1.
 The same line names an =exit_code= outside a 32-bit signed integer.
