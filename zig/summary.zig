@@ -418,11 +418,44 @@ fn parseTargetSummary(a: Allocator, to: std.json.ObjectMap) Allocator.Error!Targ
     } };
 }
 
+const SummaryBytes = union(enum) { ok: []u8, missing: void, err: []u8 };
+
+fn readErrorDetail(a: Allocator, err: anyerror) Allocator.Error![]u8 {
+    if (zc.sys.asError(err)) |se| return eb.formatOsError(a, se);
+    if (err == error.NotRegularFile) return a.dupe(u8, "not a regular file");
+    return a.dupe(u8, @errorName(err));
+}
+
+/// Read `summary.json` with `O_NOFOLLOW`. A symbolic link is refused here,
+/// before any byte of the target is read. `missing` is only `ENOENT`.
+fn openSummary(a: Allocator, path: []const u8) !SummaryBytes {
+    zc.sys.last_errno = .SUCCESS;
+    const opened = zc.fsx.openRegular(zc.fsx.cwd, path, false) catch |err| {
+        if (err == error.NotFound) return .missing;
+        if (err == error.SymLink) {
+            return .{ .err = try std.fmt.allocPrint(a, "{s}: output path is a symbolic link", .{path}) };
+        }
+        const detail = try readErrorDetail(a, err);
+        return .{ .err = try std.fmt.allocPrint(a, "cannot read {s}: {s}", .{ path, detail }) };
+    };
+    defer zc.sys.close(opened.fd);
+    const bytes = zc.fsx.readAll(a, opened.fd, 64 * 1024 * 1024) catch |err| {
+        const detail = try readErrorDetail(a, err);
+        return .{ .err = try std.fmt.allocPrint(a, "cannot read {s}: {s}", .{ path, detail }) };
+    };
+    if (!std.unicode.utf8ValidateSlice(bytes)) {
+        a.free(bytes);
+        return .{ .err = try std.fmt.allocPrint(a, "cannot read {s}: {s}", .{ path, "InvalidUtf8" }) };
+    }
+    return .{ .ok = bytes };
+}
+
 pub fn read(a: Allocator, run_dir: []const u8) !union(enum) { ok: Summary, err: []u8 } {
     const path = try std.fs.path.join(a, &.{ run_dir, JSON });
-    const text = eb.readTextFile(a, path, 64 * 1024 * 1024) catch |err| {
-        const detail = if (zc.sys.asError(err)) |se| try eb.formatOsError(a, se) else if (err == error.NotRegularFile) "not a regular file" else @errorName(err);
-        return .{ .err = try std.fmt.allocPrint(a, "cannot read {s}: {s}", .{ path, detail }) };
+    const text = switch (try openSummary(a, path)) {
+        .ok => |t| t,
+        .missing => return .{ .err = try std.fmt.allocPrint(a, "cannot read {s}: {s}", .{ path, try eb.formatOsError(a, error.NotFound) }) },
+        .err => |e| return .{ .err = e },
     };
     return switch (try parseSummary(a, path, text)) {
         .current => |s| .{ .ok = s },
@@ -464,12 +497,10 @@ pub fn record(a: Allocator, site_name: []const u8, entry: TargetSummary, run_dir
 
     const path = try std.fs.path.join(a, &.{ run_dir, JSON });
     var targets: std.ArrayList(TargetSummary) = .empty;
-    if (zc.fsx.statAt(zc.fsx.cwd, path, false)) |_| {
-        const text = eb.readTextFile(a, path, 64 * 1024 * 1024) catch |err| {
-            const detail = if (zc.sys.asError(err)) |se| try eb.formatOsError(a, se) else if (err == error.NotRegularFile) "not a regular file" else @errorName(err);
-            return .{ .err = try std.fmt.allocPrint(a, "cannot read {s}: {s}", .{ path, detail }) };
-        };
-        switch (try parseSummary(a, path, text)) {
+    switch (try openSummary(a, path)) {
+        .missing => {},
+        .err => |e| return .{ .err = e },
+        .ok => |text| switch (try parseSummary(a, path, text)) {
             .current => |earlier| {
                 for (earlier.targets) |t| {
                     if (!std.mem.eql(u8, t.name, ent.name)) {
@@ -480,10 +511,7 @@ pub fn record(a: Allocator, site_name: []const u8, entry: TargetSummary, run_dir
             .other_schema => {},
             .err_content => |e| return .{ .err = try std.fmt.allocPrint(a, "cannot parse {s}: {s}", .{ path, e }) },
             .err_kind => |e| return .{ .err = e },
-        }
-    } else |err| switch (err) {
-        error.NotFound => {},
-        else => return .{ .err = try std.fmt.allocPrint(a, "cannot read {s}: {s}", .{ path, try eb.formatOsError(a, err) }) },
+        },
     }
 
     try targets.append(a, ent);
@@ -563,7 +591,8 @@ pub fn selectedRuns(
         }
 
         const json_path = try std.fs.path.join(a, &.{ dir, JSON });
-        const exists = if (zc.fsx.statAt(zc.fsx.cwd, json_path, true)) |_| true else |_| false;
+        // lstat only, so a dangling link is present. `read` opens with O_NOFOLLOW.
+        const exists = if (zc.fsx.statAt(zc.fsx.cwd, json_path, false)) |_| true else |_| false;
 
         var entry: RunEntry = .{
             .run = run_name,
@@ -1532,4 +1561,179 @@ test "status and a later run keep a summary outside range and name the field" {
     try std.testing.expect(std.mem.indexOf(u8, shown, "exit_code is out of range") != null);
     try std.testing.expect(std.mem.indexOf(u8, shown, "20261117_100000") != null);
     try std.testing.expect(std.mem.indexOf(u8, shown, "1.5 s") != null);
+}
+
+fn symlinkTo(target: []const u8, link: []const u8) !void {
+    var zt: [zc.sys.path_max:0]u8 = undefined;
+    var zl: [zc.sys.path_max:0]u8 = undefined;
+    _ = try zc.sys.call(linux.symlinkat, .{
+        (try zc.sys.z(&zt, target)).ptr,
+        zc.fsx.cwd,
+        (try zc.sys.z(&zl, link)).ptr,
+    });
+}
+
+fn makeFifo(path: []const u8) !void {
+    var zb: [zc.sys.path_max:0]u8 = undefined;
+    const z = try zc.sys.z(&zb, path);
+    try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(linux.mknod(z.ptr, linux.S.IFIFO | 0o600, 0)));
+}
+
+test "status and a later run refuse a summary.json symbolic link" {
+    const gpa = std.testing.allocator;
+    const root = try testingScratch(gpa, "sumlink");
+    defer {
+        eb.removeTree(gpa, root);
+        gpa.free(root);
+    }
+    const logs = try joinName(gpa, root, "logs");
+    defer gpa.free(logs);
+    try mkdirOne(logs);
+
+    const swapped_site = try std.mem.replaceOwned(u8, gpa, summary_ok, "\"site\":\"example\"", "\"site\":\"elsewhere\"");
+    defer gpa.free(swapped_site);
+    const foreign_text = try std.mem.replaceOwned(u8, gpa, swapped_site, "\"name\":\"cpu\"", "\"name\":\"smuggled\"");
+    defer gpa.free(foreign_text);
+    const marked = try std.mem.replaceOwned(u8, gpa, foreign_text, "\"exit_code\":0", "\"exit_code\":41");
+    defer gpa.free(marked);
+    const foreign = try joinName(gpa, root, "other.json");
+    defer gpa.free(foreign);
+    try writeBytes(foreign, marked);
+
+    const linked = try joinName(gpa, logs, "20261117_090000");
+    defer gpa.free(linked);
+    try mkdirOne(linked);
+    const link = try joinName(gpa, linked, JSON);
+    defer gpa.free(link);
+    try symlinkTo(foreign, link);
+
+    const dangling_dir = try joinName(gpa, logs, "20261117_080000");
+    defer gpa.free(dangling_dir);
+    try mkdirOne(dangling_dir);
+    const dangling = try joinName(gpa, dangling_dir, JSON);
+    defer gpa.free(dangling);
+    const missing = try joinName(gpa, root, "missing.json");
+    defer gpa.free(missing);
+    try symlinkTo(missing, dangling);
+
+    const fifo = try joinName(gpa, root, "pipe");
+    defer gpa.free(fifo);
+    try makeFifo(fifo);
+    const fifo_dir = try joinName(gpa, logs, "20261117_070000");
+    defer gpa.free(fifo_dir);
+    try mkdirOne(fifo_dir);
+    const fifo_link = try joinName(gpa, fifo_dir, JSON);
+    defer gpa.free(fifo_link);
+    try symlinkTo(fifo, fifo_link);
+
+    try makeRun(gpa, logs, "20261117_100000", summary_ok);
+
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const runs = switch (try selectedRuns(a, logs, null, 10, false)) {
+        .ok => |r| r,
+        .err => |e| {
+            std.debug.print("{s}\n", .{e});
+            return error.TestUnexpectedResult;
+        },
+    };
+    try std.testing.expectEqual(@as(usize, 4), runs.len);
+    const shown = try statusText(a, runs);
+    try std.testing.expect(std.mem.indexOf(u8, shown, "output path is a symbolic link") != null);
+    try std.testing.expect(std.mem.indexOf(u8, shown, "elsewhere") == null);
+    try std.testing.expect(std.mem.indexOf(u8, shown, "smuggled") == null);
+    try std.testing.expect(std.mem.indexOf(u8, shown, "exit 41") == null);
+    try std.testing.expect(std.mem.indexOf(u8, shown, "no summary.json") == null);
+    try std.testing.expect(std.mem.indexOf(u8, shown, "not a regular file") == null);
+    try std.testing.expect(std.mem.indexOf(u8, shown, "20261117_090000") != null);
+    try std.testing.expect(std.mem.indexOf(u8, shown, "20261117_080000") != null);
+    try std.testing.expect(std.mem.indexOf(u8, shown, "20261117_070000") != null);
+    try std.testing.expect(std.mem.indexOf(u8, shown, "20261117_100000") != null);
+    try std.testing.expect(std.mem.indexOf(u8, shown, "1.5 s") != null);
+    const js = try statusJson(a, logs, runs);
+    try std.testing.expect(std.mem.indexOf(u8, js, "output path is a symbolic link") != null);
+    try std.testing.expect(std.mem.indexOf(u8, js, "elsewhere") == null);
+    try std.testing.expect(std.mem.indexOf(u8, js, "smuggled") == null);
+
+    const linked_st = try zc.fsx.statAt(zc.fsx.cwd, link, false);
+    try std.testing.expect(linked_st.isLink());
+    const dangling_st = try zc.fsx.statAt(zc.fsx.cwd, dangling, false);
+    try std.testing.expect(dangling_st.isLink());
+    const still = try eb.readTextFile(gpa, foreign, 1024 * 1024);
+    defer gpa.free(still);
+    try std.testing.expectEqualSlices(u8, marked, still);
+
+    switch (try record(a, "example", laterEntry(), linked)) {
+        .ok => return error.TestUnexpectedResult,
+        .err => |e| {
+            try std.testing.expect(std.mem.indexOf(u8, e, "output path is a symbolic link") != null);
+            try std.testing.expect(std.mem.indexOf(u8, e, "elsewhere") == null);
+        },
+    }
+    switch (try record(a, "example", laterEntry(), dangling_dir)) {
+        .ok => return error.TestUnexpectedResult,
+        .err => |e| {
+            try std.testing.expect(std.mem.indexOf(u8, e, "output path is a symbolic link") != null);
+        },
+    }
+    switch (try record(a, "example", laterEntry(), fifo_dir)) {
+        .ok => return error.TestUnexpectedResult,
+        .err => |e| {
+            try std.testing.expect(std.mem.indexOf(u8, e, "output path is a symbolic link") != null);
+            try std.testing.expect(std.mem.indexOf(u8, e, "not a regular file") == null);
+        },
+    }
+    const after = try eb.readTextFile(gpa, foreign, 1024 * 1024);
+    defer gpa.free(after);
+    try std.testing.expectEqualSlices(u8, marked, after);
+    const link_after = try zc.fsx.statAt(zc.fsx.cwd, link, false);
+    try std.testing.expect(link_after.isLink());
+}
+
+test "status lists a regular summary and a later run still records it" {
+    const gpa = std.testing.allocator;
+    const root = try testingScratch(gpa, "sumkept");
+    defer {
+        eb.removeTree(gpa, root);
+        gpa.free(root);
+    }
+    const logs = try joinName(gpa, root, "logs");
+    defer gpa.free(logs);
+    try mkdirOne(logs);
+    try makeRun(gpa, logs, "20261117_090000", summary_ok);
+    const run_dir = try joinName(gpa, logs, "20261117_090000");
+    defer gpa.free(run_dir);
+    const path = try joinName(gpa, run_dir, JSON);
+    defer gpa.free(path);
+
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const runs = switch (try selectedRuns(a, logs, null, 10, false)) {
+        .ok => |r| r,
+        .err => |e| {
+            std.debug.print("{s}\n", .{e});
+            return error.TestUnexpectedResult;
+        },
+    };
+    try std.testing.expectEqual(@as(usize, 1), runs.len);
+    switch (runs[0].summary) {
+        .ok => |s| {
+            try std.testing.expectEqual(@as(i32, 0), s.exit_code);
+            try std.testing.expectEqualStrings("example", s.site);
+            try std.testing.expectEqual(@as(f64, 1.5), s.targets[0].duration_seconds);
+        },
+        .err => return error.TestUnexpectedResult,
+    }
+    const shown = try statusText(a, runs);
+    try std.testing.expect(std.mem.indexOf(u8, shown, "success (exit 0)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, shown, "1.5 s") != null);
+    const kept = try eb.readTextFile(a, path, 1024 * 1024);
+    try std.testing.expectEqualStrings(summary_ok, kept);
+
+    switch (try record(a, "example", laterEntry(), run_dir)) {
+        .ok => |s| try std.testing.expectEqual(@as(usize, 2), s.targets.len),
+        .err => return error.TestUnexpectedResult,
+    }
 }
