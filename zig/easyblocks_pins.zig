@@ -851,7 +851,7 @@ pub fn apply(gpa: Allocator, conf: *const schema.EasyblocksPins, lines: []list_m
     }
     const lock_path = try std.fs.path.join(gpa, &.{ store.root, "lock" });
     defer gpa.free(lock_path);
-    const fd = sys.openat(fsx.cwd, lock_path, .{
+    const fd = eb.openLock(lock_path, .{
         .ACCMODE = .RDWR,
         .CREAT = true,
         .NOFOLLOW = true,

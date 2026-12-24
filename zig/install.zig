@@ -326,7 +326,7 @@ const FdResult = union(enum) { ok: sys.fd_t, err: []u8 };
 fn lock(gpa: Allocator, root: []const u8) Allocator.Error!FdResult {
     const path = try std.fs.path.join(gpa, &.{ root, ".install.lock" });
     defer gpa.free(path);
-    const fd = sys.openat(fsx.cwd, path, .{
+    const fd = eb.openLock(path, .{
         .ACCMODE = .RDWR,
         .CREAT = true,
         .NOFOLLOW = true,

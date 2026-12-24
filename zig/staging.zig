@@ -110,7 +110,7 @@ fn collect(a: Allocator, parent: []const u8, notes: *std.ArrayList([]u8)) void {
         const st = zc.fsx.statAt(zc.fsx.cwd, lock_path, false) catch continue;
         if (!st.isReg()) continue;
 
-        const fd = zc.sys.openat(zc.fsx.cwd, lock_path, .{
+        const fd = eb.openLock(lock_path, .{
             .ACCMODE = .RDWR,
             .NOFOLLOW = true,
             .CLOEXEC = true,
@@ -153,7 +153,7 @@ pub const Staging = struct {
         const name = try std.fmt.allocPrint(a, "{d}-{d}", .{ linux.getpid(), nanos });
         const lock_path = try std.fs.path.join(a, &.{ parent, try std.fmt.allocPrint(a, "{s}.lock", .{name}) });
 
-        const fd = zc.sys.openat(zc.fsx.cwd, lock_path, .{
+        const fd = eb.openLock(lock_path, .{
             .ACCMODE = .RDWR,
             .CREAT = true,
             .EXCL = true,

@@ -693,7 +693,7 @@ const Reservation = struct {
 };
 
 fn admissionLock(a: Allocator, path: []const u8, posix: bool) !union(enum) { ok: zc.sys.fd_t, err: []u8 } {
-    const fd = zc.sys.openat(zc.fsx.cwd, path, .{
+    const fd = eb.openLock(path, .{
         .ACCMODE = .RDWR,
         .CREAT = true,
         .NOFOLLOW = true,
@@ -792,7 +792,7 @@ fn holdRotateLock(a: Allocator, st: *State, path: []const u8) !union(enum) { ok:
             };
         }
     }
-    const fd = zc.sys.openat(zc.fsx.cwd, path, .{
+    const fd = eb.openLock(path, .{
         .ACCMODE = .RDWR,
         .CREAT = true,
         .NOFOLLOW = true,

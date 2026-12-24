@@ -275,3 +275,8 @@ The model checker reports that `AbsentWithoutCreate` is violated, and the finish
 `formal/LockOpen-broken-join.cfg` joins a FIFO peer.
 The model checker reports that `FifoPeerStays` is violated.
 `zig build formal` runs these lock checks with `-noGenerateSpecTE`.
+
+`hold`, `saveLocked` and `lockWatchState` in `zig/watch.zig` use `openLock`.
+`admissionLock` and `holdRotateLock` in `zig/run.zig`, `lock` in `zig/install.zig`, `apply` in `zig/easyblocks_pins.zig`, `MetricsGuard.init` in `zig/eb_cvmfs.zig` and `commitPinsStepInner` in `zig/exec.zig` use `openLock`.
+`collect` in `zig/staging.zig` opens a reaped staging lock with `openLock`.
+`Staging.open` creates its lock through `openLock` and keeps `O_EXCL`, so an existing name returns errno 17 without being opened.

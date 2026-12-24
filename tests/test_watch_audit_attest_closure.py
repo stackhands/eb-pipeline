@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import signal
+import stat
 import subprocess
 import threading
 import time
@@ -1257,6 +1258,20 @@ def test_vanished_dependency_without_a_robot_tree_writes_the_plan(site_factory) 
     assert baz["action"] == "rebuild"
     assert baz["changes"][0]["change"] == "vanished"
     assert t.calls("eb") == builds
+
+
+def test_watch_refuses_a_fifo_watch_lock_promptly(site_factory) -> None:
+    t = site_factory(WATCH)
+    stack(t)
+    env = eessi_vars(t, "2023.06")
+    state_dir = t.root / "install/.eb-pipeline-watch"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    lock = state_dir / "cpu.watch.lock"
+    os.mkfifo(lock, 0o600)
+    result = watch(t, LATER, [], env, timeout=10.0)
+    assert result.returncode != 0, result.stderr
+    assert f"{lock}: not a regular file" in result.stderr, result.stderr
+    assert stat.S_ISFIFO(lock.lstat().st_mode)
 
 
 def test_watch_refuses_without_its_table_and_on_lock_contention(site_factory) -> None:
