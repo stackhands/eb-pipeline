@@ -5433,6 +5433,196 @@ def test_status_refuses_an_unknown_target_and_no_runs(
     assert "invalid value '0' for '--last <LAST>'" in out.stderr, out.stderr
 
 
+def _package_lines(stdout: str) -> list[str]:
+    return [line for line in stdout.splitlines() if line.startswith("    ")]
+
+
+def _unfinished(summary: dict[str, Any]) -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = []
+    for target in summary["targets"]:
+        for package in target["packages"]:
+            if package["status"] != "success":
+                found.append(package)
+    return found
+
+
+def test_status_help_names_lines() -> None:
+    out = run_bin("eb-pipeline", ["status", "--help"])
+    assert out.returncode == 0, out.stderr
+    assert "--lines" in out.stdout
+    assert "Under each target, list packages whose status is not success" in out.stdout
+
+
+def test_status_without_lines_keeps_the_run_and_target_lines(
+    site_factory: Callable[[str], SiteFixture],
+) -> None:
+    t = _three_runs(site_factory)
+    plain = _run_status(t, ["--last", "2"])
+    lined = _run_status(t, ["--lines", "--last", "2"])
+    assert plain.returncode == 0, plain.stderr
+    assert lined.returncode == 0, lined.stderr
+    assert _package_lines(plain.stdout) == []
+    kept = [line for line in lined.stdout.splitlines() if not line.startswith("    ")]
+    assert kept == plain.stdout.splitlines()
+
+
+def test_status_lines_count_matches_the_unfinished_packages(
+    site_factory: Callable[[str], SiteFixture],
+) -> None:
+    t = _three_runs(site_factory)
+    text = _run_status(t, ["--lines"])
+    assert text.returncode == 0, text.stderr
+    summary = json.loads((t.run_dir(STATUS_B) / "summary.json").read_text(encoding="utf-8"))
+    unfinished = _unfinished(summary)
+    package_lines = _package_lines(text.stdout)
+    assert len(unfinished) == 1
+    assert len(package_lines) == 1
+    line = package_lines[0]
+    package = unfinished[0]
+    assert package["status"] != "success"
+    assert line == f"    {package['easyconfig']}  {package['status']}  {package['log']}"
+    assert "  success  " not in line
+    for target in summary["targets"]:
+        success = target["counts"].get("success", 0)
+        total = sum(target["counts"].values())
+        listed = [p for p in target["packages"] if p["status"] != "success"]
+        assert len(listed) == total - success
+
+
+def test_status_lines_json_uses_the_same_count(
+    site_factory: Callable[[str], SiteFixture],
+) -> None:
+    t = _three_runs(site_factory)
+    text = _run_status(t, ["--lines", "--last", "3"])
+    doc = _run_status(t, ["--format", "json", "--lines", "--last", "3"])
+    plain = _run_status(t, ["--format", "json", "--last", "3"])
+    assert text.returncode == 0, text.stderr
+    assert doc.returncode == 0, doc.stderr
+    assert plain.returncode == 0, plain.stderr
+    assert '"lines"' not in plain.stdout
+    val = json.loads(doc.stdout)
+    assert val["kind"] == "status"
+    assert val["schema_version"] == 1
+    json_count = 0
+    for run in val["runs"]:
+        if "error" in run:
+            assert "lines" not in run
+            assert "summary" not in run
+            continue
+        for target in run["summary"]["targets"]:
+            listed = [p for p in target["packages"] if p["status"] != "success"]
+            assert target["lines"] == listed
+            success = target["counts"].get("success", 0)
+            total = sum(target["counts"].values())
+            assert len(target["lines"]) == total - success
+            json_count += len(target["lines"])
+    assert json_count == len(_package_lines(text.stdout))
+    assert json_count == 1
+
+
+def test_status_lines_keeps_an_unreadable_summary_line(
+    site_factory: Callable[[str], SiteFixture],
+) -> None:
+    t = _three_runs(site_factory)
+    out = _run_status(t, ["--lines", "--last", "1"])
+    assert out.returncode == 0, out.stderr
+    expected = (
+        f"{STATUS_C}  no summary.json: the run is still going, or ended before writing one\n"
+    )
+    assert out.stdout == expected
+    assert _package_lines(out.stdout) == []
+
+
+def test_status_lines_combines_with_target_last_and_problems_only(
+    site_factory: Callable[[str], SiteFixture],
+) -> None:
+    t = _three_runs(site_factory)
+    cpu = _run_status(t, ["--lines", "--target", "cpu", "--problems-only", "--last", "2"])
+    assert cpu.returncode == 0, cpu.stderr
+    assert STATUS_C in cpu.stdout
+    assert STATUS_B in cpu.stdout
+    assert STATUS_A not in cpu.stdout
+    assert len(_package_lines(cpu.stdout)) == 1
+    gpu = _run_status(t, ["--lines", "--target", "gpu", "--problems-only"])
+    assert gpu.returncode == 0, gpu.stderr
+    assert gpu.stdout == ""
+    assert "no problematic runs under" in gpu.stderr
+    js = _run_status(
+        t,
+        ["--format", "json", "--lines", "--target", "cpu", "--problems-only", "--last", "1"],
+    )
+    assert js.returncode == 0, js.stderr
+    val = json.loads(js.stdout)
+    assert len(val["runs"]) == 1
+    assert val["runs"][0]["run"] == STATUS_C
+    assert "lines" not in val["runs"][0]
+    assert val["runs"][0]["error"].startswith("no summary.json")
+
+
+def test_status_lines_on_an_empty_log_root_stays_a_json_document(
+    site_factory: Callable[[str], SiteFixture],
+) -> None:
+    t = site_factory("")
+    out = _run_status(t, ["--lines", "--format", "json"])
+    assert out.returncode == 0, out.stderr
+    doc = json.loads(out.stdout)
+    assert doc["kind"] == "status"
+    assert doc["runs"] == []
+    assert f"no runs under {t.root / 'logs'}" in out.stderr
+
+
+def test_status_json_lines_changes_only_the_target_lines(
+    site_factory: Callable[[str], SiteFixture],
+) -> None:
+    t = _three_runs(site_factory)
+    plain = json.loads(_run_status(t, ["--format", "json"]).stdout)
+    out = _run_status(t, ["--format", "json", "--lines"])
+    assert out.returncode == 0, out.stderr
+    val = json.loads(out.stdout)
+    assert [r["run"] for r in val["runs"]] == [STATUS_C, STATUS_B, STATUS_A]
+    assert val["runs"][0] == plain["runs"][0]
+    for run in val["runs"][1:]:
+        assert list(run) == ["dir", "run", "summary"]
+        for target in run["summary"]["targets"]:
+            keys = list(target)
+            assert keys.index("lines") + 1 == keys.index("list")
+            assert target["lines"] == [pk for pk in target["packages"] if pk["status"] != "success"]
+            del target["lines"]
+    assert val == plain
+
+
+def test_status_lines_keeps_the_target_line_above_its_packages(
+    site_factory: Callable[[str], SiteFixture],
+) -> None:
+    t = _three_runs(site_factory)
+    out = _run_status(t, ["--last", "2", "--lines"])
+    assert out.returncode == 0, out.stderr
+    lines = out.stdout.splitlines()
+    assert len(lines) == 5, out.stdout
+    assert lines[0] == (
+        f"{STATUS_C}  no summary.json: the run is still going, or ended before writing one"
+    )
+    assert lines[1] == f"{STATUS_B}  failed (exit 1)  {t.run_dir(STATUS_B) / 'summary.html'}"
+    assert lines[2].startswith("  cpu  run  failed   exit 1 "), out.stdout
+    bar = t.run_dir(STATUS_B) / "cpu" / "Bar-2.0-foss-2025a.stdout.log"
+    assert lines[3] == f"    Bar-2.0-foss-2025a.eb  failed  {bar}", out.stdout
+    assert lines[4].startswith("  gpu  run  success  exit 0 "), out.stdout
+    assert "Foo-1.0-foss-2025a.eb" not in out.stdout
+
+
+def test_status_rejects_a_value_on_lines(
+    site_factory: Callable[[str], SiteFixture],
+) -> None:
+    out = run_bin("eb-pipeline", ["status", "--lines=1"])
+    assert out.returncode == 2, out.stderr
+    assert "unexpected argument `--lines=1`" in out.stderr
+    t = site_factory("")
+    accepted = _run_status(t, ["--lines"])
+    assert accepted.returncode == 0, accepted.stderr
+    assert "unexpected argument" not in accepted.stderr
+    assert accepted.stdout == ""
+
+
 # =============================================================================
 # Section 6: eb-pipeline metrics (ports tests/metrics.rs)
 # =============================================================================

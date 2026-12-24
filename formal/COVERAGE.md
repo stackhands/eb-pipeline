@@ -664,3 +664,140 @@ The model checker reports that `QueuedSliceIsSafe` is violated, and the finished
 The model checker reports that `ValidJobIsKept` is violated, and the finished state has `line.name = "digit"`, `line.len = 44` and `outcome = "none"`.
 `formal/WorkerQueuedId-broken-accept.cfg` accepts a job id whose first byte is `0`.
 The model checker reports that `InvalidJobIsDropped` is violated, and the finished state has `line.name = "zero"`, `line.len = 44` and `outcome = "job"`.
+
+`formal/StatusLines.lean` checks `unfinishedStatus`, `selectedRuns`, `statusTextWith` and `statusJsonWith` in `zig/summary.zig`.
+A package status is unfinished exactly when it is not `success`.
+`failed`, `pending`, `refused`, `skipped` and `interrupted` are unfinished.
+`statusTextWith` with the lines flag keeps those packages in the order of the summary, and each listed triple is the easyconfig, the status and the log.
+`statusTextWith` without the lines flag prints no package line.
+A run without a readable summary prints no package line.
+`statusJsonWith` with the lines flag stays one JSON document.
+The `lines` array is the unfinished packages, in the same order as the text.
+Without the lines flag, `statusJsonWith` keeps every package and adds no `lines` array.
+`selectedRuns` treats an unreadable summary as a problem and a zero exit as clean.
+The lines flag does not change which runs `selectedRuns` keeps, including with `--problems-only` and `--last`.
+`linesFor` keeps the unfinished packages of the named target.
+`formal/StatusLines-broken-success.lean` treats `success` as unfinished, and Lean rejects `success_is_not_a_line`.
+`formal/StatusLines-broken-other.lean` keeps only `pending`, and Lean rejects `other_statuses_are_lines`.
+`formal/StatusLines-broken-order.lean` reverses the unfinished packages, and Lean rejects `lines_keep_package_order`.
+`formal/StatusLines-broken-plain.lean` prints package lines without the lines flag, and Lean rejects `plain_text_has_no_package_lines`.
+`formal/StatusLines-broken-unreadable.lean` prints package lines for a missing summary, and Lean rejects `unreadable_summary_has_no_package_lines`.
+`formal/StatusLines-broken-json-doc.lean` emits a second JSON document when the lines flag is set, and Lean rejects `json_stays_one_document`.
+`formal/StatusLines-broken-json-lines.lean` puts every package in `lines`, and Lean rejects `json_lines_are_the_unfinished_packages`.
+`formal/StatusLines-broken-json-keep.lean` drops the packages when the lines flag is absent, and Lean rejects `json_without_lines_keeps_every_package`.
+`formal/StatusLines-broken-problem.lean` treats an unreadable run as clean, and Lean rejects `unreadable_run_is_a_problem`.
+`formal/StatusLines-broken-selection.lean` shortens `--last` when the lines flag is set, and Lean rejects `selection_ignores_lines`.
+`formal/StatusLines-broken-target.lean` lists every target when one target is named, and Lean rejects `target_lines_stay_on_that_target`.
+`formal/StatusLines.tla` models `statusTextWith` and `statusJsonWith` in `zig/summary.zig`.
+`cmdStatus` in `zig/eb_pipeline.zig` passes `--lines` to `statusTextWith` and `statusJsonWith`.
+The package list in that model is `failed`, then `success`, then `pending`.
+`SuccessIsOmitted` says a success package is not listed.
+`UnfinishedIsListed` says a readable run with the lines flag lists both unfinished packages.
+`UnreadableHasNoLines` says an unreadable run lists none.
+`RunBeforeTarget` says the target step follows the run step.
+`TargetBeforeLines` says a package line follows the target step.
+`PlainOmitsLines` says a run without the lines flag lists none.
+`JsonStaysDocument` says the finished status is one JSON document.
+`formal/StatusLines.cfg` sets every mutant constant to false.
+The model checker finds 4 initial states, generates 22 states, finds 18 distinct states, and reaches depth 7.
+The average outdegree is 1, the minimum is 0, the maximum is 1, and the 95th percentile is 1.
+The fingerprint estimate is 3.9E-18.
+`formal/StatusLines-broken-success.cfg` lists the success package.
+The model checker reports that `SuccessIsOmitted` is violated, with `successListed = TRUE`, `lines = TRUE` and `phase = "pkg"`.
+`formal/StatusLines-broken-unfinished.cfg` drops both unfinished packages.
+The model checker reports that `UnfinishedIsListed` is violated, with `phase = "done"`, `lines = TRUE` and `unfinishedListed = 0`.
+`formal/StatusLines-broken-unreadable.cfg` lists packages for an unreadable run.
+The model checker reports that `UnreadableHasNoLines` is violated, with `readable = FALSE`, `phase = "done"` and `unfinishedListed = 2`.
+`formal/StatusLines-broken-run.cfg` emits the target step before the run step.
+The model checker reports that `RunBeforeTarget` is violated, with `sawRun = FALSE` and `sawTarget = TRUE`.
+`formal/StatusLines-broken-order.cfg` emits a package line before the target step.
+The model checker reports that `TargetBeforeLines` is violated, with `sawTarget = FALSE` and `unfinishedListed = 1`.
+`formal/StatusLines-broken-plain.cfg` lists unfinished packages when the lines flag is false.
+The model checker reports that `PlainOmitsLines` is violated, with `lines = FALSE`, `phase = "done"` and `unfinishedListed = 2`.
+`formal/StatusLines-broken-json.cfg` writes two JSON documents when the lines flag is set.
+The model checker reports that `JsonStaysDocument` is violated, with `lines = TRUE`, `phase = "done"` and `docs = 2`.
+
+`formal/StatusLineCount.lean` checks `unfinishedCount`, `statusTextWith` and `statusJsonWith` in `zig/summary.zig`.
+`statusJsonWith` in `zig/summary.zig` uses the same count.
+`other` is every package status other than `success` and `failed`.
+A package whose status is `success` adds nothing to the unfinished count.
+Any other status adds one.
+When `statusTextWith` is asked for lines and the summary is readable, the listed count equals that unfinished count.
+Without that request, the listed count is 0.
+An unreadable summary lists 0 packages.
+The text count and the JSON count are the same number.
+The unfinished count plus the success count equals the number of packages.
+`formal/StatusLineCount-broken-lines.lean` makes the listed count one larger than the unfinished count.
+Lean rejects that count.
+`formal/StatusLineCount-broken-flag.lean` lists packages when lines were not requested.
+Lean rejects that listing.
+`formal/StatusLineCount-broken-unreadable.lean` lists packages from an unreadable summary.
+Lean rejects that listing.
+`formal/StatusLineCount-broken-success.lean` counts a following `success` package.
+Lean rejects that count.
+`formal/StatusLineCount-broken-other.lean` leaves out a package whose status is `other`.
+Lean rejects that omission.
+`formal/StatusLineCount-broken-partition.lean` counts a `failed` package as a success.
+Lean rejects that partition.
+`formal/StatusLineCount-broken-json.lean` makes the JSON count one larger than the text count.
+Lean rejects that split, and `rfl` fails.
+`formal/StatusLineCount-broken-bound.lean` adds two to the unfinished count for each `success` package.
+Lean rejects that bound.
+`formal/StatusLineCount-broken-all.lean` adds two to the success count for each `success` package.
+Lean rejects that partition for every list, and `omega` fails.
+`formal/StatusLineCount.tla` is the Temporal Logic of Actions model of `unfinishedCount` and `statusTextWith` in `zig/summary.zig`.
+`statusJsonWith` in `zig/summary.zig` uses the same count.
+`LinesMatchUnfinished` says a finished listing that was asked for lines, of a readable summary, has a text count equal to the number of packages whose status is not `success`.
+`NoLinesWithoutFlag` says a finished listing that was not asked for lines has a text count of 0.
+`NoLinesWhenUnreadable` says a finished listing of an unreadable summary has a text count of 0.
+`TextMatchesJson` says the text count and the JSON count are equal.
+`Partition` says the unfinished count plus the success count equals the number of packages.
+`formal/StatusLineCount.cfg` sets every mutant constant to false.
+The model checker finds 108 initial states, 540 generated states and 432 distinct states.
+The depth of that search is 4.
+`formal/StatusLineCount-broken-success.cfg` counts a success package as a line.
+The model checker reports that `LinesMatchUnfinished` is violated.
+`formal/StatusLineCount-broken-other.cfg` drops a package whose status is neither `success` nor `failed`.
+The model checker reports that `LinesMatchUnfinished` is violated.
+`formal/StatusLineCount-broken-lie.cfg` counts an unfinished package twice.
+The model checker reports that `LinesMatchUnfinished` is violated.
+`formal/StatusLineCount-broken-hidden.cfg` lists packages when lines were not requested.
+The model checker reports that `NoLinesWithoutFlag` is violated.
+`formal/StatusLineCount-broken-unreadable.cfg` lists packages for an unreadable summary.
+The model checker reports that `NoLinesWhenUnreadable` is violated.
+`formal/StatusLineCount-broken-json.cfg` leaves the JSON count at 0 while the text count moves.
+The model checker reports that `TextMatchesJson` is violated.
+`formal/StatusLineCount-broken-partition.cfg` counts a success package in the unfinished count and in the success count.
+The model checker reports that `Partition` is violated.
+
+`formal/StatusLineOrder.tla` models `statusTextWith` in `zig/summary.zig`.
+`selectedRuns` has already chosen this run.
+Package 1 failed on target 1, package 2 succeeded on target 1, and package 3 is pending on target 2.
+`SuccessStaysOut` says a success package is not printed.
+`UnfinishedPresent` says a readable run with `--lines` prints the failed package and the pending package.
+`SummaryOrder` says those packages stay in the order of the summary.
+`QuietWithoutLines` says no package is printed when `--lines` is absent.
+`ErrorOmitsPackages` says an unreadable summary prints no package.
+`TargetPrecedesPackage` says a package line follows its target line.
+`RunLineStays` says a readable run keeps its run line.
+`ErrorLineStays` says an unreadable summary keeps its error line and does not gain a run line.
+`formal/StatusLineOrder.cfg` sets every mutant constant to false.
+The model checker finds 4 initial states, 18 generated states and 14 distinct states.
+The depth of that search is 5.
+`formal/StatusLineOrder-broken-success.cfg` sets `AdmitSuccess`.
+The model checker reports that `SuccessStaysOut` is violated after 14 generated states and 12 distinct states at depth 4.
+`formal/StatusLineOrder-broken-failed.cfg` sets `SkipFailed`.
+The model checker reports that `UnfinishedPresent` is violated after 16 generated states and 14 distinct states at depth 5.
+`formal/StatusLineOrder-broken-order.cfg` sets `Reverse`.
+The model checker reports that `SummaryOrder` is violated after 14 generated states and 12 distinct states at depth 4.
+`formal/StatusLineOrder-broken-off.cfg` sets `PrintWhenOff`.
+The model checker reports that `QuietWithoutLines` is violated after 10 generated states and 9 distinct states at depth 3.
+`formal/StatusLineOrder-broken-error.cfg` sets `ListOnError`.
+The model checker reports that `ErrorOmitsPackages` is violated after 11 generated states and 11 distinct states at depth 3.
+`formal/StatusLineOrder-broken-target.cfg` sets `LinesBeforeTarget`.
+The model checker reports that `TargetPrecedesPackage` is violated after 12 generated states and 10 distinct states at depth 3.
+`formal/StatusLineOrder-broken-run.cfg` sets `DropRun`.
+The model checker reports that `RunLineStays` is violated after 16 generated states and 14 distinct states at depth 5.
+`formal/StatusLineOrder-broken-errline.cfg` sets `ErrorBecomesRun`.
+The model checker reports that `ErrorLineStays` is violated after 5 generated states and 5 distinct states at depth 2.
+Each model-checker invocation passes `-noGenerateSpecTE`.
