@@ -530,3 +530,137 @@ The model checker reports that `ResumeDisabledStops` is violated, and the finish
 The model checker reports that `ResumeReadsPrior` is violated, and the finished state has `phase = "opened"` and `prior = FALSE`.
 Each model-checker invocation passes `-noGenerateSpecTE`.
 `zig build formal -Dtla2tools=/path/to/tla2tools.jar --summary all` runs these checks.
+## Slurm worker status
+
+`formal/WorkerStatus.lean` covers `wraps`, `Watch.poll` and `Watch.reminderDue` in `zig/worker_status.zig`, and `Scope.launchRouted` in `zig/resolve.zig`.
+The Lean definition `launchLine` models `wraps`.
+`launch_line_only_for_live_slurm` says a launch line is printed only for a live Slurm launch.
+`reminder_repeats_a_queued_allocation` says a queued allocation that has waited and is due is reminded.
+`reminder_waits_fifteen_minutes` says a queued allocation that has not waited out the interval is not reminded.
+`started_worker_ends_reminders` says a started worker is not reminded.
+`unqueued_allocation_has_no_reminder` says an allocation that was not queued has no reminder.
+`queued_allocation_is_reported` says a queued Slurm allocation is reported.
+`started_worker_is_reported` says a started Slurm worker is reported.
+`local_run_keeps_its_console` says a local run prints none of these lines.
+`nsPerMin` is `60000000000`, and `remindEvery` is `15 * nsPerMin`, the same interval as `remind_every` in `zig/worker_status.zig`.
+`reminder_interval_is_fifteen_minutes` says that product is the interval.
+`first_reminder_reports_fifteen_minutes` says a clock at `1 + remindEvery`, with the queue marked at `1`, reports 15 minutes.
+`reminder_is_quiet_before_fifteen_minutes` says one nanosecond earlier reports nothing.
+`second_reminder_reports_thirty_minutes` says `1 + 2 * remindEvery` reports 30 minutes, and `2 + remindEvery` reports nothing while the next reminder is still `1 + 2 * remindEvery`.
+`pollReminder` reads a start line before it asks whether a reminder is due, which is the order in `Watch.poll`.
+`scan_before_reminder` says a due queue prints no reminder when that read sees a start.
+`queued_reminder_survives_a_scan_without_a_start` says the same due queue still reports 15 minutes when the read does not see a start.
+Each of those theorems has a broken Lean file `formal/WorkerStatus-broken-*.lean`.
+Lean rejects each broken file because `decide` proves the theorem false.
+`formal/WorkerStatus.tla` models the same functions.
+The model checker counts whole minutes on the monotonic clock, and each tick advances one minute.
+`LaunchLineOnlyForLiveSlurm` requires the launch line only for a live Slurm launch.
+`ReminderRepeatsQueuedAllocation` requires a queued allocation to be reminded once `now` reaches `queuedAt + 15`.
+`ReminderWaitsFifteenMinutes` requires no reminder while `now` is still below that mark.
+`StartedWorkerEndsReminders` requires the reminder count to stay put once a worker has started.
+`UnqueuedAllocationHasNoReminder` requires no reminder before a queue is seen.
+`QueuedAllocationIsReported` requires a queued Slurm allocation to be reported.
+`StartedWorkerIsReported` requires a started Slurm worker to be reported.
+`LocalRunKeepsItsConsole` requires a local run to keep its console.
+`ScanBeforeReminder` requires the step that first sees a started worker to leave the reminder count unchanged.
+`formal/WorkerStatus.cfg` keeps those properties.
+The model checker finds 4 initial states, 7004 states in all, and 4768 distinct states.
+The depth of that search is 34.
+`formal/WorkerStatus-broken-launch.cfg` prints a launch line for a live run that is not Slurm.
+The model checker reports that `LaunchLineOnlyForLiveSlurm` is violated, and the finished state has `slurm = FALSE`, `live = TRUE` and `launch = "shown"`.
+`formal/WorkerStatus-broken-repeat.cfg` never reminds.
+The model checker reports that `ReminderRepeatsQueuedAllocation` is violated, and the finished state has `seen = "queued"`, `now = 15` and `reminded = 0`.
+`formal/WorkerStatus-broken-early.cfg` reminds a queued allocation before 15 minutes.
+The model checker reports that `ReminderWaitsFifteenMinutes` is violated, and the finished state has `seen = "queued"`, `now = 1` and `reminded = 1`.
+`formal/WorkerStatus-broken-started.cfg` reminds a worker that has already started.
+The model checker reports that `StartedWorkerEndsReminders` is violated, and the finished state has `seen = "started"` and `reminded = 1`.
+`formal/WorkerStatus-broken-unqueued.cfg` reminds before a queue is seen.
+The model checker reports that `UnqueuedAllocationHasNoReminder` is violated, and the finished state has `seen = "none"` and `reminded = 1`.
+`formal/WorkerStatus-broken-queued.cfg` hides a queued allocation.
+The model checker reports that `QueuedAllocationIsReported` is violated, and the finished state has `slurm = TRUE`, `seen = "queued"` and `console = "silent"`.
+`formal/WorkerStatus-broken-worker.cfg` hides a started worker.
+The model checker reports that `StartedWorkerIsReported` is violated, and the finished state has `slurm = TRUE`, `seen = "started"` and `console = "silent"`.
+`formal/WorkerStatus-broken-local.cfg` copies a worker line onto a local run.
+The model checker reports that `LocalRunKeepsItsConsole` is violated, and the finished state has `slurm = FALSE` and `console = "queued"`.
+`formal/WorkerStatus-broken-scan.cfg` counts a reminder on the step that first sees a started worker.
+The model checker reports that `ScanBeforeReminder` is violated, and the finished state has `seen = "started"` and `reminded = 1`.
+`StartedWorkerEndsReminders` and `ScanBeforeReminder` are action properties, and the model checker exits 13 when either is violated.
+Each broken invariant exits 12.
+`formal/WorkerLines.lean` covers `jobId`, `stepId`, `parse`, `wraps` and `Watch.reminderDue` in `zig/worker_status.zig`, and the reminder decision in `Watch.poll`.
+`reminder_minutes_follow_the_monotonic_clock` states that the interval is 15 times 60 times 1000000000 nanoseconds.
+That theorem also states that the first reminder reports 15 minutes and the second reports 30.
+A queued allocation reports nothing at `remindEvery` while the next reminder is `1 + remindEvery`.
+A started worker reports nothing, and so does an allocation that was not queued.
+`parse_keeps_the_worker_and_drops_the_anchor` accepts job `104`, step `0`, and the step words `batch`, `extern`, `interactive` and `-`.
+It rejects a leading zero, an empty id, a 21-digit id, a trailing extra field, and the anchor sentence.
+`wraps_is_the_live_slurm_handshake` accepts `__worker-status` only when `--` is the next argument.
+`started_line_suppresses_a_due_reminder` states that a start line already in the log suppresses a due reminder, and a quiet log does not.
+`formal/WorkerLines-broken-clock.lean` uses a 14-minute interval.
+`formal/WorkerLines-broken-anchor.lean` reports the anchor sentence as a started worker.
+`formal/WorkerLines-broken-wraps.lean` treats `__worker-status` without `--` as a handshake.
+`formal/WorkerLines-broken-scan.lean` decides the reminder before it applies the start line.
+Lean rejects each of those files because `decide` proves the theorem false.
+`formal/WorkerScan.tla` models `Watch.poll` in `zig/worker_status.zig`.
+`StartLineSuppressesReminder` requires a polled start line to get no reminder.
+`DueQueuedLineIsReminded` requires a due queued allocation with an empty log to be reminded.
+`formal/WorkerScan.cfg` keeps those invariants.
+The model checker finds 8 initial states, 24 states in all, and 16 distinct states.
+The depth of that search is 2.
+`formal/WorkerScan-broken-before.cfg` reminds before it applies the start line.
+The model checker reports that `StartLineSuppressesReminder` is violated, and the finished state has `line = "start"` and `reminded = TRUE`.
+`formal/WorkerScan-broken-never.cfg` never reminds.
+The model checker reports that `DueQueuedLineIsReminded` is violated, and the finished state has `line = "empty"` and `reminded = FALSE`.
+`zig build formal -Dtla2tools=/path/to/tla2tools.jar --summary all` runs these checks with `-noGenerateSpecTE`.
+`queuedSlice` in `formal/WorkerLines.lean` covers the queued branch of `parse` in `zig/worker_status.zig`.
+`waitingLen` is 10 and `reasonLen` is 33.
+`sliceEnd` is the line length minus `reasonLen`, which is the end index of `line[waitingLen .. line.len - reasonLen]`.
+`queued_line_without_a_job_is_ignored` says a line of 42 or 43 bytes that starts with `srun: job ` and ends with ` queued and waiting for resources` is ignored, and a line of 44 bytes with both markers yields a job.
+`formal/WorkerLines-broken-queued.lean` slices that line without the length guard, and Lean rejects it because `decide` proves the theorem false.
+`queued_slice_starts_before_it_ends` says the 42-byte overlap of the two markers ends at index 9, so start index 10 is past that end.
+The 43-byte line ends at index 10, and the 44-byte line ends at index 11.
+That theorem also says `lineLen > waitingLen + reasonLen` matches a start index strictly before the end index for every length from 0 through 79.
+`formal/WorkerLines-broken-slice.lean` moves that end index one byte later, and Lean rejects it because `decide` proves the theorem false.
+`acceptQueued` applies `jobId` after `queuedSlice` takes a slice.
+`queued_slice_still_needs_a_job_id` says a one-byte slice holding digit 1 is a queued job, and a one-byte slice holding digit 0 is ignored.
+A 42-byte line and a 43-byte line stay ignored.
+A two-byte slice holding digits 1 then 0 is a queued job, and a leading zero is ignored.
+`formal/WorkerLines-broken-job.lean` accepts that slice without `jobId`, and Lean rejects it because `decide` proves the theorem false.
+`formal/WorkerQueued.tla` models the same queued branch of `parse`.
+`QueuedLineIsSafe` requires that a queued line is never sliced past its start.
+`QueuedJobIsKept` requires a line longer than both markers, with both markers present, to yield a job.
+`EmptyQueuedLineIsIgnored` requires a line of 43 bytes with both markers to yield no job.
+`formal/WorkerQueued.cfg` keeps those invariants.
+Both markers fit on a line of 42 bytes or more.
+A line shorter than 42 bytes cannot start with the 10-byte marker and end with the 33-byte marker, so `Init` keeps only feasible marker combinations.
+The model checker finds 26 initial states, 78 states in all, and 52 distinct states.
+The depth of that search is 2.
+`formal/WorkerQueued-broken-unguarded.cfg` slices a queued line whose start index is past its end.
+The model checker reports that `QueuedLineIsSafe` is violated, and the finished state has `lineLen = 42`, `starts = TRUE`, `ends = TRUE` and `outcome = "panic"`.
+`formal/WorkerQueued-broken-drop.cfg` ignores a queued line that carries a job.
+The model checker reports that `QueuedJobIsKept` is violated, and the finished state has `lineLen = 44`, `starts = TRUE`, `ends = TRUE` and `outcome = "none"`.
+`formal/WorkerQueued-broken-empty.cfg` reports the 43-byte line as a job.
+The model checker reports that `EmptyQueuedLineIsIgnored` is violated, and the finished state has `lineLen = 43`, `starts = TRUE`, `ends = TRUE` and `outcome = "job"`.
+Each of those broken invariants exits 12.
+`bare_queued_line_is_ignored` in `formal/WorkerLines.lean` uses the bytes of `waiting` and `reason` in `zig/worker_status.zig`.
+`srun: job queued and waiting for resources` is 42 bytes and carries both markers, and `line[10 .. 42 - 33]` is `line[10 .. 9]`.
+The guarded queued branch of `parse` ignores that line.
+The same branch ignores the 43-byte line whose slice would be empty.
+Lengths 33 through 41 put a byte of `srun: job ` and a different byte of ` queued and waiting for resources` on the same index, so no line of that length has both markers.
+`formal/WorkerLines-broken-bare.lean` slices the 42-byte line, and Lean rejects it because `decide` proves the theorem false.
+`queued_id_follows_job_id` says the bytes between the markers are a queued job only when they are a job id.
+A one-byte `1`, job `104` and a 20-digit id are kept.
+A one-byte `0`, a one-byte `a`, job `0104`, a 21-digit id and the empty slice are ignored.
+`formal/WorkerLines-broken-id.lean` treats every non-empty slice as a job, and Lean rejects it because `decide` proves the theorem false.
+`formal/WorkerQueuedId.tla` models the same queued branch of `parse` on those witness lines.
+`QueuedSliceIsSafe` requires that the 42-byte line is not sliced backwards.
+`ValidJobIsKept` requires the one-byte `1`, job `104` and a 20-digit id to be jobs.
+`InvalidJobIsDropped` requires the 42-byte line, the empty slice, `0`, `a`, `0104` and the 21-digit id to be ignored.
+`formal/WorkerQueuedId.cfg` keeps those invariants.
+The Temporal Logic of Actions model checker finds 9 initial states, 27 states in all, and 18 distinct states.
+The depth of that search is 2.
+`formal/WorkerQueuedId-broken-unguarded.cfg` slices the 42-byte line.
+The model checker reports that `QueuedSliceIsSafe` is violated, and the finished state has `line.name = "bare"`, `line.len = 42` and `outcome = "panic"`.
+`formal/WorkerQueuedId-broken-drop.cfg` ignores a valid job id.
+The model checker reports that `ValidJobIsKept` is violated, and the finished state has `line.name = "digit"`, `line.len = 44` and `outcome = "none"`.
+`formal/WorkerQueuedId-broken-accept.cfg` accepts a job id whose first byte is `0`.
+The model checker reports that `InvalidJobIsDropped` is violated, and the finished state has `line.name = "zero"`, `line.len = 44` and `outcome = "job"`.

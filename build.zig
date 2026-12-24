@@ -365,6 +365,41 @@ pub fn build(b: *std.Build) void {
         formal.dependOn(&lean_pull.step);
     }
     addListingLean(b, formal, &lean_install.step, "ResumePreview.lean", false);
+    addListingLean(b, formal, &lean_install.step, "WorkerStatus.lean", false);
+    addListingLean(b, formal, &lean_install.step, "WorkerLines.lean", false);
+    for ([_][]const u8{
+        "WorkerStatus-broken-launch.lean",
+        "WorkerStatus-broken-repeat.lean",
+        "WorkerStatus-broken-early.lean",
+        "WorkerStatus-broken-started.lean",
+        "WorkerStatus-broken-unqueued.lean",
+        "WorkerStatus-broken-queued.lean",
+        "WorkerStatus-broken-worker.lean",
+        "WorkerStatus-broken-local.lean",
+        "WorkerStatus-broken-interval.lean",
+        "WorkerStatus-broken-first.lean",
+        "WorkerStatus-broken-quiet.lean",
+        "WorkerStatus-broken-second.lean",
+        "WorkerStatus-broken-scan.lean",
+        "WorkerStatus-broken-keep.lean",
+        "WorkerLines-broken-clock.lean",
+        "WorkerLines-broken-anchor.lean",
+        "WorkerLines-broken-wraps.lean",
+        "WorkerLines-broken-scan.lean",
+        "WorkerLines-broken-queued.lean",
+        "WorkerLines-broken-slice.lean",
+        "WorkerLines-broken-job.lean",
+        "WorkerLines-broken-bare.lean",
+        "WorkerLines-broken-id.lean",
+    }) |file| {
+        const lean_worker = b.addSystemCommand(&.{ "lean", file });
+        lean_worker.setCwd(b.path("formal"));
+        lean_worker.has_side_effects = true;
+        lean_worker.step.dependOn(&lean_install.step);
+        lean_worker.expectExitCode(1);
+        lean_worker.expectStdOutMatch("Tactic `decide` proved");
+        formal.dependOn(&lean_worker.step);
+    }
     const lean_order_signal = b.addSystemCommand(&.{ "lean", "CheckOrder-broken-signal.lean" });
     lean_order_signal.setCwd(b.path("formal"));
     lean_order_signal.has_side_effects = true;
@@ -588,6 +623,27 @@ pub fn build(b: *std.Build) void {
     addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-worker.cfg", ".zig-cache/tlc-run-pull-worker", 12, "Invariant RewrittenRunIdIsRefused is violated");
     addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-footprint.cfg", ".zig-cache/tlc-run-pull-footprint", 12, "Invariant PulledFootprintIsTheSum is violated");
     addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-mask.cfg", ".zig-cache/tlc-run-pull-mask", 12, "Invariant FullAffinityMaskIsCounted is violated");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerStatus.tla", "formal/WorkerStatus.cfg", ".zig-cache/tlc-worker-status", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerStatus.tla", "formal/WorkerStatus-broken-launch.cfg", ".zig-cache/tlc-worker-status-launch", 12, "Invariant LaunchLineOnlyForLiveSlurm is violated");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerStatus.tla", "formal/WorkerStatus-broken-repeat.cfg", ".zig-cache/tlc-worker-status-repeat", 12, "Invariant ReminderRepeatsQueuedAllocation is violated");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerStatus.tla", "formal/WorkerStatus-broken-early.cfg", ".zig-cache/tlc-worker-status-early", 12, "Invariant ReminderWaitsFifteenMinutes is violated");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerStatus.tla", "formal/WorkerStatus-broken-started.cfg", ".zig-cache/tlc-worker-status-started", 13, "Action property StartedWorkerEndsReminders is violated");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerStatus.tla", "formal/WorkerStatus-broken-unqueued.cfg", ".zig-cache/tlc-worker-status-unqueued", 12, "Invariant UnqueuedAllocationHasNoReminder is violated");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerStatus.tla", "formal/WorkerStatus-broken-queued.cfg", ".zig-cache/tlc-worker-status-queued", 12, "Invariant QueuedAllocationIsReported is violated");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerStatus.tla", "formal/WorkerStatus-broken-worker.cfg", ".zig-cache/tlc-worker-status-worker", 12, "Invariant StartedWorkerIsReported is violated");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerStatus.tla", "formal/WorkerStatus-broken-local.cfg", ".zig-cache/tlc-worker-status-local", 12, "Invariant LocalRunKeepsItsConsole is violated");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerStatus.tla", "formal/WorkerStatus-broken-scan.cfg", ".zig-cache/tlc-worker-status-scan", 13, "Action property ScanBeforeReminder is violated");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerScan.tla", "formal/WorkerScan.cfg", ".zig-cache/tlc-worker-scan", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerScan.tla", "formal/WorkerScan-broken-before.cfg", ".zig-cache/tlc-worker-scan-before", 12, "Invariant StartLineSuppressesReminder is violated");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerScan.tla", "formal/WorkerScan-broken-never.cfg", ".zig-cache/tlc-worker-scan-never", 12, "Invariant DueQueuedLineIsReminded is violated");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerQueued.tla", "formal/WorkerQueued.cfg", ".zig-cache/tlc-worker-queued", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerQueued.tla", "formal/WorkerQueued-broken-unguarded.cfg", ".zig-cache/tlc-worker-queued-unguarded", 12, "Invariant QueuedLineIsSafe is violated");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerQueued.tla", "formal/WorkerQueued-broken-drop.cfg", ".zig-cache/tlc-worker-queued-drop", 12, "Invariant QueuedJobIsKept is violated");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerQueued.tla", "formal/WorkerQueued-broken-empty.cfg", ".zig-cache/tlc-worker-queued-empty", 12, "Invariant EmptyQueuedLineIsIgnored is violated");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerQueuedId.tla", "formal/WorkerQueuedId.cfg", ".zig-cache/tlc-worker-queued-id", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerQueuedId.tla", "formal/WorkerQueuedId-broken-unguarded.cfg", ".zig-cache/tlc-worker-queued-id-unguarded", 12, "Invariant QueuedSliceIsSafe is violated");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerQueuedId.tla", "formal/WorkerQueuedId-broken-drop.cfg", ".zig-cache/tlc-worker-queued-id-drop", 12, "Invariant ValidJobIsKept is violated");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerQueuedId.tla", "formal/WorkerQueuedId-broken-accept.cfg", ".zig-cache/tlc-worker-queued-id-accept", 12, "Invariant InvalidJobIsDropped is violated");
     addListingTlc(b, formal, tla_jar, "formal/StampType.tla", "formal/StampType.cfg", ".zig-cache/tlc-listing", 0, "");
     addListingTlc(b, formal, tla_jar, "formal/StampType.tla", "formal/StampType-broken-dir.cfg", ".zig-cache/tlc-listing-dir", 12, "Invariant ListedDirectoryStays is violated");
     addListingTlc(b, formal, tla_jar, "formal/StampType.tla", "formal/StampType-broken-other.cfg", ".zig-cache/tlc-listing-other", 12, "Invariant ListedOtherLeaves is violated");

@@ -310,6 +310,7 @@ pub fn hold(
     const id_src = parsableId(cap.stdout) orelse {
         return .{ .err = try refused(gpa, try gpa.dupe(u8, "sbatch printed no job id")) };
     };
+    eb.logPrint("INFO [admission] {s}: anchor job {s} submitted; waiting for the reservation holder, not a build worker", .{ name, id_src });
     var anchor = Anchor{
         .id = try gpa.dupe(u8, id_src),
         .scancel = try gpa.dupe(u8, slurm.scancel),
