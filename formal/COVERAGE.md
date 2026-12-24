@@ -800,3 +800,76 @@ The model checker reports that `RunLineStays` is violated after 16 generated sta
 `formal/StatusLineOrder-broken-errline.cfg` sets `ErrorBecomesRun`.
 The model checker reports that `ErrorLineStays` is violated after 5 generated states and 5 distinct states at depth 2.
 Each model-checker invocation passes `-noGenerateSpecTE`.
+
+`formal/IntegrationSmoke.lean` covers `run` in `examples/integration-smoke.zig`.
+`stepMayFollow` returns true when the earlier step's rank is below the later step's rank.
+`load_follows_download` says download stays ahead of loading EESSI.
+`done_follows_cvmfs` says the cvmfs step stays ahead of the done step.
+`download_does_not_follow_done` says a finished run stays past download.
+`steps_increase` says each step in the run follows the one before it.
+`installAllowed` in `formal/IntegrationSmoke.lean` models the check in `verifyChecksum`, which `installTool` runs before it installs a release.
+A release is installed only when a checksum entry was found and the digest matched.
+`checksumFor` is the checksum-file scan of the same name in `examples/integration-smoke.zig`.
+A plain entry and a starred entry for `SmokeStamp` both yield `abc`.
+An entry for another name yields nothing.
+`shardAccepted` accepts a shard exit of 0 or 3 and refuses 1 and 2.
+`stubRecorded` accepts `list`, `transaction`, `publish` and `abort`, and refuses any other operation.
+`stubTrace` is the call log a passing `eb-cvmfs` run writes, and that log ends in `publish`.
+`formal/IntegrationSmoke-broken-order.lean` swaps the ranks of download and loading EESSI.
+Lean rejects that order because `decide` proves `load_follows_download` false.
+`formal/IntegrationSmoke-broken-checksum.lean` installs a release when either flag is set.
+Lean rejects that gate because `decide` proves `unchecked_release_is_not_installed` false.
+`formal/IntegrationSmoke-broken-shard.lean` accepts a shard exit of 1.
+Lean rejects that exit because `decide` proves `shard_one_is_refused` false.
+`formal/IntegrationSmoke-broken-stub.lean` records the operation `nope`.
+Lean rejects that record because `decide` proves `stub_unknown_is_refused` false.
+`formal/IntegrationSmoke-broken-star.lean` keeps the star on a checksum name.
+Lean rejects that scan because `decide` proves `starred_name_matches` false.
+`formal/IntegrationSmoke-broken-trace.lean` drops `publish` from the stub log.
+Lean rejects that log because `decide` proves `stub_trace_publishes` false.
+`formal/IntegrationSmoke.tla` is the Temporal Logic of Actions model of the same run.
+`StepsInOrder` says a step stays, advances by one, or stops at the refused state.
+`InstallNeedsChecksum` says a step past download has a checksum that matched.
+`ShardAccepted` says a step at the stub or at done saw a shard exit of 0 or 3.
+`StubPublishes` says the done step has published.
+`formal/IntegrationSmoke.cfg` sets every mutant constant to false.
+The model checker finds 1 initial state, 27 generated states and 24 distinct states.
+The depth of that search is 16.
+`formal/IntegrationSmoke-broken-order.cfg` sets `SkipStep`, so the stamp step jumps to rotate.
+The model checker reports that `StepsInOrder` is violated after 10 generated states and 9 distinct states at depth 7.
+That violation is an action property, so the model checker exits 13.
+`formal/IntegrationSmoke-broken-checksum.cfg` sets `InstallUnchecked`.
+The model checker reports that `InstallNeedsChecksum` is violated after 4 generated states and 4 distinct states at depth 2.
+`formal/IntegrationSmoke-broken-stub.cfg` sets `StubSkipsPublish`.
+The model checker reports that `StubPublishes` is violated after 22 generated states and 21 distinct states at depth 15.
+`formal/IntegrationSmoke-broken-shard.cfg` sets `AcceptBadShard`.
+The model checker reports that `ShardAccepted` is violated after 15 generated states and 14 distinct states at depth 11.
+
+`machineName` in `formal/IntegrationSmoke.lean` models `machine` in `examples/integration-smoke.zig`.
+`machine` copies the architecture that `machineOf` accepts into the arena, so the name the caller reads after `machine` returns is that architecture.
+`machine_returns_accepted_architecture` says the returned machine name is the accepted architecture for `x86_64`, `aarch64` and `arm64`.
+`failed_uname_is_refused` says a failed `uname` stops `machine`.
+`workDir` in `formal/IntegrationSmoke.lean` models `workDir` in `examples/integration-smoke.zig`, which `makeWork` uses for both of its return paths.
+`relative_work_is_resolved` says a relative work directory is resolved against the current working directory and becomes absolute.
+`absolute_work_stays` says an absolute work directory stays as it is.
+`formal/IntegrationSmoke-broken-machine.lean` returns the reused stack memory as the machine name.
+Lean rejects that name because `decide` proves `machine_returns_accepted_architecture` false.
+`formal/IntegrationSmoke-broken-uname.lean` ignores a failed `uname`.
+Lean rejects that because `decide` proves `failed_uname_is_refused` false.
+`formal/IntegrationSmoke-broken-work.lean` returns a relative work directory unchanged.
+Lean rejects that directory because `decide` proves `relative_work_is_resolved` false.
+`formal/IntegrationSmokeInputs.tla` is the Temporal Logic of Actions model of `machine`, `machineOf` and `makeWork`.
+`MachineIsAccepted` says the machine name the caller reads after the stack is reused is the accepted architecture.
+`FailedUnameFails` says a failed `uname` does not return a machine name.
+`WorkIsAbsolute` says the work directory is absolute.
+`RelativeWorkIsResolved` says a relative work directory is resolved against the current working directory.
+`AbsoluteWorkStays` says an absolute work directory stays as it is.
+`formal/IntegrationSmokeInputs.cfg` sets every mutant constant to false.
+The model checker finds 48 initial states, 210 generated states and 162 distinct states.
+The depth of that search is 4.
+`formal/IntegrationSmokeInputs-broken-machine.cfg` sets `DangleStack`, so the caller reads the reused stack.
+The model checker reports that `MachineIsAccepted` is violated after 169 generated states and 145 distinct states at depth 4.
+`formal/IntegrationSmokeInputs-broken-uname.cfg` sets `IgnoreUnameFailure`.
+The model checker reports that `FailedUnameFails` is violated after 97 generated states and 97 distinct states at depth 3.
+`formal/IntegrationSmokeInputs-broken-work.cfg` sets `KeepRelativeWork`.
+The model checker reports that `WorkIsAbsolute` is violated after 49 generated states and 49 distinct states at depth 2.

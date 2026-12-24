@@ -302,6 +302,26 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(pipeline_exe);
 
+    const smoke_name = "integration-smoke";
+    const smoke_mod = b.createModule(.{
+        .root_source_file = b.path("examples/integration-smoke.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+    });
+    const smoke_exe = b.addExecutable(.{
+        .name = smoke_name,
+        .root_module = smoke_mod,
+        .linkage = linkage,
+    });
+    const smoke_install = b.addInstallArtifact(smoke_exe, .{});
+    b.step("smoke", "Build the integration smoke of the published stackhands tools").dependOn(&smoke_install.step);
+    const smoke_assets_mod = b.createModule(.{
+        .root_source_file = b.path("zig/integration_smoke_assets.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
     b.installFile("share/completions/eb-pipeline.bash", "share/completions/eb-pipeline.bash");
     b.installFile("share/completions/_eb-pipeline", "share/completions/_eb-pipeline");
     b.installFile("share/completions/eb-pipeline.fish", "share/completions/eb-pipeline.fish");
@@ -763,6 +783,28 @@ pub fn build(b: *std.Build) void {
     addListingTlc(b, formal, tla_jar, "formal/StatusLineOrder.tla", "formal/StatusLineOrder-broken-run.cfg", ".zig-cache/tlc-status-line-order-run", 12, "Invariant RunLineStays is violated");
     addListingTlc(b, formal, tla_jar, "formal/StatusLineOrder.tla", "formal/StatusLineOrder-broken-errline.cfg", ".zig-cache/tlc-status-line-order-errline", 12, "Invariant ErrorLineStays is violated");
 
+    addListingLean(b, formal, &lean_install.step, "IntegrationSmoke.lean", false);
+    for ([_][]const u8{
+        "IntegrationSmoke-broken-order.lean",
+        "IntegrationSmoke-broken-checksum.lean",
+        "IntegrationSmoke-broken-shard.lean",
+        "IntegrationSmoke-broken-stub.lean",
+        "IntegrationSmoke-broken-star.lean",
+        "IntegrationSmoke-broken-trace.lean",
+        "IntegrationSmoke-broken-machine.lean",
+        "IntegrationSmoke-broken-uname.lean",
+        "IntegrationSmoke-broken-work.lean",
+    }) |file| addDecideLean(b, formal, &lean_install.step, file);
+    addListingTlc(b, formal, tla_jar, "formal/IntegrationSmoke.tla", "formal/IntegrationSmoke.cfg", ".zig-cache/tlc-integration-smoke", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/IntegrationSmoke.tla", "formal/IntegrationSmoke-broken-order.cfg", ".zig-cache/tlc-integration-smoke-order", 13, "Action property StepsInOrder is violated");
+    addListingTlc(b, formal, tla_jar, "formal/IntegrationSmoke.tla", "formal/IntegrationSmoke-broken-checksum.cfg", ".zig-cache/tlc-integration-smoke-checksum", 12, "Invariant InstallNeedsChecksum is violated");
+    addListingTlc(b, formal, tla_jar, "formal/IntegrationSmoke.tla", "formal/IntegrationSmoke-broken-stub.cfg", ".zig-cache/tlc-integration-smoke-stub", 12, "Invariant StubPublishes is violated");
+    addListingTlc(b, formal, tla_jar, "formal/IntegrationSmoke.tla", "formal/IntegrationSmoke-broken-shard.cfg", ".zig-cache/tlc-integration-smoke-shard", 12, "Invariant ShardAccepted is violated");
+    addListingTlc(b, formal, tla_jar, "formal/IntegrationSmokeInputs.tla", "formal/IntegrationSmokeInputs.cfg", ".zig-cache/tlc-integration-smoke-inputs", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/IntegrationSmokeInputs.tla", "formal/IntegrationSmokeInputs-broken-machine.cfg", ".zig-cache/tlc-integration-smoke-inputs-machine", 12, "Invariant MachineIsAccepted is violated");
+    addListingTlc(b, formal, tla_jar, "formal/IntegrationSmokeInputs.tla", "formal/IntegrationSmokeInputs-broken-uname.cfg", ".zig-cache/tlc-integration-smoke-inputs-uname", 12, "Invariant FailedUnameFails is violated");
+    addListingTlc(b, formal, tla_jar, "formal/IntegrationSmokeInputs.tla", "formal/IntegrationSmokeInputs-broken-work.cfg", ".zig-cache/tlc-integration-smoke-inputs-work", 12, "Invariant WorkIsAbsolute is violated");
+
     const test_step = b.step("test", "Run Zig unit tests for eb-pipeline modules");
     for ([_]*std.Build.Module{
         shared_mod,
@@ -777,6 +819,8 @@ pub fn build(b: *std.Build) void {
         test_map_mod,
         retry_list_mod,
         pipeline_mod,
+        smoke_mod,
+        smoke_assets_mod,
     }) |m| {
         const unit = b.addTest(.{ .root_module = m });
         test_step.dependOn(&b.addRunArtifact(unit).step);
