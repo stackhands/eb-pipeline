@@ -10,7 +10,7 @@ The rebuild of =eb-pipeline watch= adds its target in the same way.
 =run --dry-run= writes no summary, and neither does a run that an error in its input stops before it starts, which writes no result file either.
 With a =[sbom]= table, a clean run also stores =sbom.cdx.json= in that directory: the CycloneDX document =eb-stack stack sbom --lock= writes from the lock the table names.
 A build that did not exit 0 stores none.
-[[file:../howto/follow-runs.org][Follow runs through their summaries]] puts the summary to use, with =status=, jq and a webhook.
+[[file:../howto/follow-runs.org][Follow runs through their summaries]] puts the summary to use, with =status --lines= and a webhook.
 The examples on this page come from =docs/examples/summary.sh=, which runs both targets of the site file of [[file:../howto/build-from-ci.org][Build a list on every target from continuous integration]] with the =local= scheduler, no modules, its paths under a work directory, and the stand-in for =eb= of the tutorial, which fails the lines whose easyconfig starts with =Broken-=.
 
 ** Targets that share a log stamp
@@ -200,6 +200,7 @@ cat site/logs/20261117_090000/summary.json
 | =ended_at=         | string  | When the run ended, as in the result file.                                                                                    |
 | =exit_code=        | integer | The exit status of the run.                                                                                                   |
 | =interrupted_by=   | string  | =SIGINT= or =SIGTERM=, when a signal stopped the run.                                                                         |
+| =lines=            | array   | With =status --format json --lines=, the packages whose status is not =success=, in the order of =packages=; only then.       |
 | =list=             | string  | The build list, as =--list= names it; =LOG_DIR/watch.list= for the rebuild of a watch.                                        |
 | =log_dir=          | string  | =LOG_ROOT/LOG_STAMP/TARGET=, where the run wrote its logs.                                                                    |
 | =message=          | string  | The error that stopped the run, when one did.                                                                                 |
@@ -292,6 +293,9 @@ A directory the listing already typed stays in the list without another stat.
 A known file or symbolic link stays out of the list without a stat.
 
 Each run is a line with its status, its exit status and its page, then a line for each target with its command, status, exit status and duration, the number of packages with each status, and the phases that came to neither =ok= nor =not configured=, such as =logs skipped (exit 75)= for a rotation left to another.
+With =--lines=, under each target, =status= also prints each package whose status is not =success=, with the easyconfig, the status and the log.
+An empty log is shown as =-=.
+A target whose packages all succeeded gains no extra line.
 A run directory without =summary.json=, of a run that is still going or that ended before it wrote one, is the line =LOG_STAMP  no summary.json: the run is still going, or ended before writing one=, and one whose summary cannot be read names the error: that it is not JSON, that its =kind= is not =summary=, or that its =schema_version= is not 1.
 The same line names an =exit_code= outside a 32-bit signed integer.
 It names a =duration_seconds= outside a finite non-negative 64-bit count.
@@ -356,7 +360,7 @@ eb-pipeline status --site site.toml --target zen4 --format json
 | =dir=     | string | The run directory.                                                                     |
 | =error=   | string | Why the run has no summary to show, in place of =summary=.                             |
 | =run=     | string | The name of the run directory, its =LOG_STAMP=.                                        |
-| =summary= | object | The run's =summary.json=, with only the entry of the target when =--target= names one. |
+| =summary= | object | The run's =summary.json=, narrowed by =--target= and given =lines= by =--lines=.       |
 
 ** Sending it to a webhook
 

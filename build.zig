@@ -596,6 +596,39 @@ pub fn build(b: *std.Build) void {
         "ResumePreview-broken-suffixed-run.lean",
         "ResumePreview-broken-count.lean",
     }) |file| addDecideLean(b, formal, &lean_install.step, file);
+    addListingLean(b, formal, &lean_install.step, "StatusLines.lean", false);
+    for ([_][]const u8{
+        "StatusLines-broken-success.lean",
+        "StatusLines-broken-other.lean",
+        "StatusLines-broken-order.lean",
+        "StatusLines-broken-plain.lean",
+        "StatusLines-broken-unreadable.lean",
+        "StatusLines-broken-json-doc.lean",
+        "StatusLines-broken-json-lines.lean",
+        "StatusLines-broken-json-keep.lean",
+        "StatusLines-broken-problem.lean",
+        "StatusLines-broken-selection.lean",
+        "StatusLines-broken-target.lean",
+    }) |file| addDecideLean(b, formal, &lean_install.step, file);
+    addListingLean(b, formal, &lean_install.step, "StatusLineCount.lean", false);
+    for ([_][]const u8{
+        "StatusLineCount-broken-lines.lean",
+        "StatusLineCount-broken-flag.lean",
+        "StatusLineCount-broken-unreadable.lean",
+        "StatusLineCount-broken-success.lean",
+        "StatusLineCount-broken-other.lean",
+        "StatusLineCount-broken-partition.lean",
+        "StatusLineCount-broken-bound.lean",
+    }) |file| addDecideLean(b, formal, &lean_install.step, file);
+    addListingLean(b, formal, &lean_install.step, "StatusLineCount-broken-json.lean", true);
+    // StatusLineCount-broken-all.lean fails in omega, so this step does not use addListingLean.
+    const lean_count_all = b.addSystemCommand(&.{ "lean", "StatusLineCount-broken-all.lean" });
+    lean_count_all.setCwd(b.path("formal"));
+    lean_count_all.has_side_effects = true;
+    lean_count_all.step.dependOn(&lean_install.step);
+    lean_count_all.expectExitCode(1);
+    lean_count_all.expectStdOutMatch("omega could not prove the goal");
+    formal.dependOn(&lean_count_all.step);
     const tla_jar = b.option([]const u8, "tla2tools", "Path to tla2tools.jar") orelse "tla2tools.jar";
     const tla_run = b.addSystemCommand(&.{
         "java",                   "-cp",     tla_jar,                  "tlc2.TLC",
@@ -704,6 +737,31 @@ pub fn build(b: *std.Build) void {
     addListingTlc(b, formal, tla_jar, "formal/ResumePreviewCount.tla", "formal/ResumePreviewCount.cfg", ".zig-cache/tlc-resume-preview-count", 0, "");
     addListingTlc(b, formal, tla_jar, "formal/ResumePreviewCount.tla", "formal/ResumePreviewCount-broken-sum.cfg", ".zig-cache/tlc-resume-preview-count-sum", 12, "Invariant LinesMatchUnits is violated");
     addListingTlc(b, formal, tla_jar, "formal/ResumePreviewCount.tla", "formal/ResumePreviewCount-broken-agree.cfg", ".zig-cache/tlc-resume-preview-count-agree", 12, "Invariant FinishedAgrees is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLines.tla", "formal/StatusLines.cfg", ".zig-cache/tlc-status-lines", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLines.tla", "formal/StatusLines-broken-success.cfg", ".zig-cache/tlc-status-lines-success", 12, "Invariant SuccessIsOmitted is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLines.tla", "formal/StatusLines-broken-unfinished.cfg", ".zig-cache/tlc-status-lines-unfinished", 12, "Invariant UnfinishedIsListed is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLines.tla", "formal/StatusLines-broken-unreadable.cfg", ".zig-cache/tlc-status-lines-unreadable", 12, "Invariant UnreadableHasNoLines is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLines.tla", "formal/StatusLines-broken-run.cfg", ".zig-cache/tlc-status-lines-run", 12, "Invariant RunBeforeTarget is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLines.tla", "formal/StatusLines-broken-order.cfg", ".zig-cache/tlc-status-lines-order", 12, "Invariant TargetBeforeLines is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLines.tla", "formal/StatusLines-broken-plain.cfg", ".zig-cache/tlc-status-lines-plain", 12, "Invariant PlainOmitsLines is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLines.tla", "formal/StatusLines-broken-json.cfg", ".zig-cache/tlc-status-lines-json", 12, "Invariant JsonStaysDocument is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLineCount.tla", "formal/StatusLineCount.cfg", ".zig-cache/tlc-status-line-count", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLineCount.tla", "formal/StatusLineCount-broken-success.cfg", ".zig-cache/tlc-status-line-count-success", 12, "Invariant LinesMatchUnfinished is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLineCount.tla", "formal/StatusLineCount-broken-other.cfg", ".zig-cache/tlc-status-line-count-other", 12, "Invariant LinesMatchUnfinished is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLineCount.tla", "formal/StatusLineCount-broken-lie.cfg", ".zig-cache/tlc-status-line-count-lie", 12, "Invariant LinesMatchUnfinished is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLineCount.tla", "formal/StatusLineCount-broken-hidden.cfg", ".zig-cache/tlc-status-line-count-hidden", 12, "Invariant NoLinesWithoutFlag is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLineCount.tla", "formal/StatusLineCount-broken-unreadable.cfg", ".zig-cache/tlc-status-line-count-unreadable", 12, "Invariant NoLinesWhenUnreadable is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLineCount.tla", "formal/StatusLineCount-broken-json.cfg", ".zig-cache/tlc-status-line-count-json", 12, "Invariant TextMatchesJson is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLineCount.tla", "formal/StatusLineCount-broken-partition.cfg", ".zig-cache/tlc-status-line-count-partition", 12, "Invariant Partition is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLineOrder.tla", "formal/StatusLineOrder.cfg", ".zig-cache/tlc-status-line-order", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLineOrder.tla", "formal/StatusLineOrder-broken-success.cfg", ".zig-cache/tlc-status-line-order-success", 12, "Invariant SuccessStaysOut is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLineOrder.tla", "formal/StatusLineOrder-broken-failed.cfg", ".zig-cache/tlc-status-line-order-failed", 12, "Invariant UnfinishedPresent is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLineOrder.tla", "formal/StatusLineOrder-broken-order.cfg", ".zig-cache/tlc-status-line-order-order", 12, "Invariant SummaryOrder is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLineOrder.tla", "formal/StatusLineOrder-broken-off.cfg", ".zig-cache/tlc-status-line-order-off", 12, "Invariant QuietWithoutLines is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLineOrder.tla", "formal/StatusLineOrder-broken-error.cfg", ".zig-cache/tlc-status-line-order-error", 12, "Invariant ErrorOmitsPackages is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLineOrder.tla", "formal/StatusLineOrder-broken-target.cfg", ".zig-cache/tlc-status-line-order-target", 12, "Invariant TargetPrecedesPackage is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLineOrder.tla", "formal/StatusLineOrder-broken-run.cfg", ".zig-cache/tlc-status-line-order-run", 12, "Invariant RunLineStays is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLineOrder.tla", "formal/StatusLineOrder-broken-errline.cfg", ".zig-cache/tlc-status-line-order-errline", 12, "Invariant ErrorLineStays is violated");
 
     const test_step = b.step("test", "Run Zig unit tests for eb-pipeline modules");
     for ([_]*std.Build.Module{

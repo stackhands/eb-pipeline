@@ -1538,13 +1538,14 @@ fn cmdStatus(a: Allocator, args: []const []const u8, env_map: zc.env.Env) !u8 {
     var target: ?[]const u8 = env_map.get("EB_PIPELINE_TARGET");
     var last: u16 = 10;
     var problems_only = false;
+    var lines = false;
     var json_fmt = false;
 
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
         if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
-            _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline status [OPTIONS] --site <SITE>\n\nOptions:\n      --site <SITE>      Site file [env: EB_PIPELINE_SITE=]\n      --target <TARGET>  Limit to one target [env: EB_PIPELINE_TARGET=]\n      --last <N>         Show the last N runs [default: 10]\n      --problems-only    Only show runs that were not clean\n      --format <FORMAT>  Output format: text or json [default: text]\n  -h, --help             Print help\n");
+            _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline status [OPTIONS] --site <SITE>\n\nOptions:\n      --site <SITE>      Site file [env: EB_PIPELINE_SITE=]\n      --target <TARGET>  Limit to one target [env: EB_PIPELINE_TARGET=]\n      --last <N>         Show the last N runs [default: 10]\n      --problems-only    Only show runs that were not clean\n      --lines            Under each target, list packages whose status is not success\n      --format <FORMAT>  Output format: text or json [default: text]\n  -h, --help             Print help\n");
             return eb.Exit.ok;
         } else if (matchFlagName(arg, "--site")) {
             site_path = takeFlagVal(args, &i, "--site") orelse return failUsage("--site requires a value");
@@ -1559,6 +1560,8 @@ fn cmdStatus(a: Allocator, args: []const []const u8, env_map: zc.env.Env) !u8 {
             last = parsed;
         } else if (std.mem.eql(u8, arg, "--problems-only")) {
             problems_only = true;
+        } else if (std.mem.eql(u8, arg, "--lines")) {
+            lines = true;
         } else if (matchFlagName(arg, "--format")) {
             const raw = takeFlagVal(args, &i, "--format") orelse return failUsage("--format requires a value");
             if (std.mem.eql(u8, raw, "text")) {
@@ -1596,9 +1599,9 @@ fn cmdStatus(a: Allocator, args: []const []const u8, env_map: zc.env.Env) !u8 {
     }
 
     const output = if (json_fmt)
-        try summary_mod.statusJson(a, root, runs)
+        try summary_mod.statusJsonWith(a, root, runs, lines)
     else
-        try summary_mod.statusText(a, runs);
+        try summary_mod.statusTextWith(a, runs, lines);
     if (try eb.writeStdoutChecked(a, output)) |e| return failWith(eb.Exit.failed, e);
     return eb.Exit.ok;
 }

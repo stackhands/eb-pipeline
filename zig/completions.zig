@@ -151,7 +151,7 @@ const BASH_COMPLETION =
     \\            return 0
     \\            ;;
     \\        eb__pipeline__status)
-    \\            opts="-h --help --site --last --target --problems-only --format"
+    \\            opts="-h --help --site --last --target --problems-only --lines --format"
     \\            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
     \\            return 0
     \\            ;;
