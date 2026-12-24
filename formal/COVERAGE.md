@@ -142,3 +142,136 @@ Lean rejects `duration_accepts_zero_and_below_limit` on that file.
 `formal/ResultDuration-broken-refuse.cfg` refuses every duration.
 The model checker reports that `SummaryKeeps` is violated, and the finished state refuses the `zero` sample.
 `zig build formal` runs these duration checks with `-noGenerateSpecTE`.
+
+`formal/LockOpen.lean` checks `openLock` in `zig/common.zig`.
+`classifyLock` classifies an existing node with `O_PATH` and `O_NOFOLLOW`, so that open leaves a FIFO peer alone.
+`formal/LockOpen-broken-join.lean` joins a FIFO peer during that classification.
+Lean rejects `classify_leaves_fifo_peer` on that file because `decide` proves it false.
+`record` in `zig/summary.zig` uses that function.
+`openLock` forces `O_NONBLOCK`, `O_NOFOLLOW` and `O_CLOEXEC`.
+`sys.openat` also sets `O_CLOEXEC` on the descriptor it returns.
+An idle FIFO is refused when the open is non-blocking, including when the type check is off, because `ENXIO` becomes `error.NotRegularFile`.
+A FIFO whose open returned a descriptor is refused by the type check and does not wait.
+A socket is refused with `error.NotRegularFile` even when the type check is off.
+A device is refused with `error.NotRegularFile` when the type check is on.
+A directory is `error.IsDir`.
+A symlink is `error.SymLink` and is not followed.
+Any other non-regular lock is refused.
+An absent lock and a regular lock are taken when the open creates.
+Without create, an absent name is not taken.
+`pathOpen` models an `O_PATH` open.
+That descriptor is not a taken lock.
+`flock` on an `O_PATH` descriptor fails with `EBADF`, so `O_PATH` does not replace the non-blocking lock open.
+Replacing a FIFO takes the name.
+The contract refuses that name and leaves the FIFO in place.
+`formal/LockOpen-broken-wait.lean` lets an idle FIFO wait even when non-blocking is requested.
+Lean rejects `fifo_lock_returns` on that file because `decide` proves it false.
+`formal/LockOpen-broken-fifo.lean` replaces a FIFO with a taken lock.
+Lean rejects `fifo_lock_is_refused` on that file because `decide` proves it false.
+`formal/LockOpen-broken-enxio.lean` takes an idle FIFO after a non-blocking open.
+Lean rejects `idle_fifo_is_refused` on that file because `decide` proves it false.
+`formal/LockOpen-broken-opened.lean` takes a FIFO whose open returned a descriptor.
+Lean rejects `opened_fifo_is_refused` on that file because `decide` proves it false.
+`formal/LockOpen-broken-opened-wait.lean` lets that FIFO wait.
+Lean rejects `opened_fifo_does_not_wait` on that file because `decide` proves it false.
+`formal/LockOpen-broken-other.lean` takes another non-regular lock.
+Lean rejects `other_lock_is_refused` on that file because `decide` proves it false.
+`formal/LockOpen-broken-regular.lean` refuses a regular lock.
+Lean rejects `regular_lock_is_taken` on that file because `decide` proves it false.
+`formal/LockOpen-broken-absent.lean` refuses an absent lock.
+Lean rejects `absent_lock_is_taken` on that file because `decide` proves it false.
+`formal/LockOpen-broken-symlink.lean` follows a symlink and takes it.
+Lean rejects `symlink_is_not_followed` on that file because `decide` proves it false.
+`formal/LockOpen-broken-dir.lean` takes a directory.
+Lean rejects `directory_lock_is_dir` on that file because `decide` proves it false.
+`formal/LockOpen-broken-socket.lean` takes a socket.
+Lean rejects `socket_lock_is_refused` on that file because `decide` proves it false.
+`formal/LockOpen-broken-socket-open.lean` takes a socket when the type check is off.
+Lean rejects `socket_refused_without_type_check` on that file because `decide` proves it false.
+`formal/LockOpen-broken-device.lean` takes a device.
+Lean rejects `device_lock_is_refused` on that file because `decide` proves it false.
+`formal/LockOpen-broken-path.lean` treats an `O_PATH` descriptor as a taken lock.
+Lean rejects `path_open_is_not_a_lock` on that file because `decide` proves it false.
+`formal/LockOpen-broken-nocreat.lean` takes an absent name when the open does not create.
+Lean rejects `absent_without_creat_is_not_taken` on that file because `decide` proves it false.
+`formal/LockOpen-broken-nonblock.lean` leaves `O_NONBLOCK` unset.
+Lean rejects `open_lock_forces_nonblock` on that file because `decide` proves it false.
+`formal/LockOpen-broken-nofollow.lean` leaves `O_NOFOLLOW` unset.
+Lean rejects `open_lock_forces_nofollow` on that file because `decide` proves it false.
+`formal/LockOpen-broken-cloexec.lean` leaves `O_CLOEXEC` unset.
+Lean rejects `open_lock_forces_cloexec` on that file because `decide` proves it false.
+On x86_64 the bits `openLock` adds are 657408.
+That word is `O_NONBLOCK` 2048, `O_NOFOLLOW` 131072, and `O_CLOEXEC` 524288.
+`O_PATH` is 2097152, and that bit stays clear.
+A write-only create has the word 657473.
+A read-write create has the word 657474.
+A read-write open of an existing lock has the word 657410.
+A read-write exclusive create has the word 657602.
+`S_IFMT` is 61440.
+A FIFO mode of 4480 has type bits 4096.
+A regular mode of 33188 has type bits 32768.
+`openLock` refuses mode 4480 and takes mode 33188.
+Errno 6 is `ENXIO`, and `openLock` treats that errno as a refusal.
+Errno 9 is `EBADF`, which is what `flock` returns on an `O_PATH` descriptor.
+`formal/LockOpen-broken-numbers.lean` clears the `O_NONBLOCK` bit.
+Lean rejects `lock_open_numbers` on that file.
+`formal/LockOpen.tla` models `openLock` in `zig/common.zig`.
+`FifoLockReturns` says a FIFO lock does not wait.
+`OtherLockIsRefused` says a FIFO or other non-regular lock is refused.
+`RegularLockIsTaken` says an absent or regular lock is taken.
+`IdleFifoIsRefused` says a non-blocking open of an idle FIFO is refused.
+`OpenedFifoIsRefused` says a FIFO whose open returned a descriptor is refused.
+`OpenedFifoDoesNotWait` says that FIFO does not wait.
+`SymlinkIsNotFollowed` says a symlink stays a symlink.
+`DirectoryIsDir` says a directory stays a directory.
+`SocketIsRefused` says a socket is refused.
+`DeviceIsRefused` says a device is refused.
+`PathOpenIsNotALock` says an `O_PATH` open is not taken.
+`AbsentWithoutCreate` says an absent name is missing when the open does not create.
+`NonblockIsForced`, `NofollowIsForced` and `CloexecIsForced` say the open forces those three flags.
+`formal/LockOpen.cfg` keeps those lock properties.
+It generated 72 initial states, 153 states in all, and 81 distinct states.
+The depth of that search is 2.
+`formal/LockOpen-enxio.cfg` turns the type check off and still refuses an idle FIFO and a socket.
+That search has the same 72 initial states, 153 states, 81 distinct states and depth 2.
+`formal/LockOpen-path.cfg` checks an `O_PATH` open and does not take it.
+It generated 72 initial states, 153 states in all, and 81 distinct states.
+The depth of that search is 2.
+`formal/LockOpen-nocreat.cfg` leaves an absent name missing.
+It generated 72 initial states, 153 states in all, and 81 distinct states.
+The depth of that search is 2.
+`formal/LockOpen-broken-wait.cfg` lets an idle FIFO wait.
+The model checker reports that `FifoLockReturns` is violated, and the finished state has `kind = "fifo"` and `outcome = "waiting"`.
+`formal/LockOpen-broken-other.cfg` takes another non-regular lock.
+The model checker reports that `OtherLockIsRefused` is violated, and the finished state has `kind = "other"` and `outcome = "taken"`.
+An idle FIFO stays refused in that config.
+`formal/LockOpen-broken-regular.cfg` refuses an absent or regular lock.
+The model checker reports that `RegularLockIsTaken` is violated, and the finished state has `kind = "absent"` and `outcome = "refused"`.
+`formal/LockOpen-broken-symlink.cfg` follows a symlink.
+The model checker reports that `SymlinkIsNotFollowed` is violated, and the finished state has `kind = "symlink"` and `outcome = "taken"`.
+`formal/LockOpen-broken-nofollow.cfg` leaves `O_NOFOLLOW` unset.
+The model checker reports that `NofollowIsForced` is violated, and the finished state has `nofollow = FALSE`.
+`formal/LockOpen-broken-nonblock.cfg` leaves `O_NONBLOCK` unset.
+The model checker reports that `NonblockIsForced` is violated, and the finished state has `nonblock = FALSE`.
+`formal/LockOpen-broken-cloexec.cfg` leaves `O_CLOEXEC` unset.
+The model checker reports that `CloexecIsForced` is violated, and the finished state has `cloexec = FALSE`.
+`formal/LockOpen-broken-dir.cfg` takes a directory.
+The model checker reports that `DirectoryIsDir` is violated, and the finished state has `kind = "dir"` and `outcome = "taken"`.
+`formal/LockOpen-broken-socket.cfg` takes a socket.
+The model checker reports that `SocketIsRefused` is violated, and the finished state has `kind = "socket"` and `outcome = "taken"`.
+`formal/LockOpen-broken-device.cfg` takes a device.
+The model checker reports that `DeviceIsRefused` is violated, and the finished state has `kind = "device"` and `outcome = "taken"`.
+`formal/LockOpen-broken-opened.cfg` takes a FIFO whose open returned a descriptor.
+The model checker reports that `OpenedFifoIsRefused` is violated, and the finished state has `kind = "openedFifo"` and `outcome = "taken"`.
+`formal/LockOpen-broken-opened-wait.cfg` lets that FIFO wait.
+The model checker reports that `OpenedFifoDoesNotWait` is violated, and the finished state has `kind = "openedFifo"` and `outcome = "waiting"`.
+`formal/LockOpen-broken-replace.cfg` replaces an idle FIFO.
+The model checker reports that `IdleFifoIsRefused` is violated, and the finished state has `kind = "fifo"` and `outcome = "taken"`.
+`formal/LockOpen-broken-path.cfg` treats an `O_PATH` open as a taken lock.
+The model checker reports that `PathOpenIsNotALock` is violated, and the finished state has `outcome = "taken"`.
+`formal/LockOpen-broken-nocreat.cfg` creates an absent name when create is off.
+The model checker reports that `AbsentWithoutCreate` is violated, and the finished state has `kind = "absent"` and `outcome = "taken"`.
+`FifoPeerStays` says a FIFO peer stays alone.
+`formal/LockOpen-broken-join.cfg` joins a FIFO peer.
+The model checker reports that `FifoPeerStays` is violated.
+`zig build formal` runs these lock checks with `-noGenerateSpecTE`.

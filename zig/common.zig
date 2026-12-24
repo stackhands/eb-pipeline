@@ -2,6 +2,7 @@
 //! `zig-common` while matching the exact CLI contracts verified by
 //! `tests/*.rs`.
 const std = @import("std");
+const builtin = @import("builtin");
 const linux = std.os.linux;
 const zc = @import("zig_common");
 pub const sys = zc.sys;
@@ -142,6 +143,96 @@ pub fn readTextFile(gpa: Allocator, path: []const u8, limit: usize) (sys.Error |
     errdefer gpa.free(bytes);
     if (!std.unicode.utf8ValidateSlice(bytes)) return error.InvalidUtf8;
     return bytes;
+}
+
+/// `flock` on an `O_PATH` descriptor returns `EBADF`, so the access-mode open leaves `O_PATH` clear.
+fn lockOpenFlags(flags: linux.O) linux.O {
+    var f = flags;
+    f.NONBLOCK = true;
+    f.NOFOLLOW = true;
+    f.CLOEXEC = true;
+    return f;
+}
+
+const LockKind = union(enum) {
+    regular: void,
+    absent: void,
+    refused: sys.Error,
+};
+
+/// Linux `open(2)` ignores `O_CREAT` when `O_PATH` is set.
+fn classifyLock(path: []const u8) sys.Error!LockKind {
+    sys.last_errno = .SUCCESS;
+    const pfd = sys.openat(fsx.cwd, path, .{
+        .PATH = true,
+        .NOFOLLOW = true,
+        .CLOEXEC = true,
+    }, 0) catch |err| switch (err) {
+        error.NotFound => return .absent,
+        else => return err,
+    };
+    defer sys.close(pfd);
+    const st = try fsx.fstat(pfd);
+    if (st.isReg()) return .regular;
+    sys.last_errno = .SUCCESS;
+    if (st.isDir()) return .{ .refused = error.IsDir };
+    if (st.isLink()) return .{ .refused = error.SymLink };
+    return .{ .refused = error.NotRegularFile };
+}
+
+fn finishLock(path: []const u8, flags: linux.O, mode: linux.mode_t) sys.Error!sys.fd_t {
+    sys.last_errno = .SUCCESS;
+    const fd = sys.openat(fsx.cwd, path, flags, mode) catch |err| {
+        if (sys.last_errno == .NXIO) return error.NotRegularFile;
+        return err;
+    };
+    const st = fsx.fstat(fd) catch |err| {
+        sys.close(fd);
+        return err;
+    };
+    if (st.isReg()) return fd;
+    sys.close(fd);
+    sys.last_errno = .SUCCESS;
+    if (st.isDir()) return error.IsDir;
+    if (st.isLink()) return error.SymLink;
+    return error.NotRegularFile;
+}
+
+fn openExistingLock(path: []const u8, flags: linux.O, mode: linux.mode_t) sys.Error!sys.fd_t {
+    return finishLock(path, lockOpenFlags(flags), mode);
+}
+
+/// Open or create the lock file at `path` for `flock(2)`.
+/// `flags` supplies the access mode and `O_CREAT`.
+/// An existing node is classified with `O_PATH` and `O_NOFOLLOW`, so that open does not join a FIFO.
+/// A FIFO, socket or device at `path` returns `error.NotRegularFile`.
+pub fn openLock(path: []const u8, flags: linux.O, mode: linux.mode_t) sys.Error!sys.fd_t {
+    var attempt: u8 = 0;
+    while (attempt < 2) : (attempt += 1) {
+        switch (try classifyLock(path)) {
+            .regular => return openExistingLock(path, flags, mode),
+            .refused => |err| return err,
+            .absent => {
+                if (!flags.CREAT) return error.NotFound;
+                var f = lockOpenFlags(flags);
+                f.CREAT = true;
+                f.EXCL = true;
+                const fd = finishLock(path, f, mode) catch |err| switch (err) {
+                    error.Exists => {
+                        if (flags.EXCL) return error.Exists;
+                        continue;
+                    },
+                    else => return err,
+                };
+                return fd;
+            },
+        }
+    }
+    return switch (try classifyLock(path)) {
+        .regular => openExistingLock(path, flags, mode),
+        .refused => |err| err,
+        .absent => if (flags.CREAT) error.Exists else error.NotFound,
+    };
 }
 
 /// Atomically replace `path` with `bytes`.
@@ -1171,4 +1262,232 @@ test "osToString formats non-UTF-8 with replacement character" {
 test "roundMillisSeconds matches millisecond rounding" {
     try std.testing.expectEqual(@as(f64, 0.0), roundMillisSeconds(0));
     try std.testing.expectEqual(@as(f64, 1.235), roundMillisSeconds(1_234_600_000));
+}
+
+fn lockChild(path: []const u8, wr: sys.fd_t) noreturn {
+    var code: u8 = 3;
+    if (openLock(path, .{ .ACCMODE = .WRONLY, .CREAT = true }, 0o600)) |fd| {
+        sys.close(fd);
+        code = 0;
+    } else |err| {
+        code = if (err == error.NotRegularFile) 1 else 2;
+    }
+    _ = linux.write(wr, @ptrCast(&code), 1);
+    linux.exit_group(0);
+}
+
+fn probeLock(path: []const u8) !u8 {
+    var pipes: [2]sys.fd_t = undefined;
+    if (linux.errno(linux.pipe2(&pipes, .{ .CLOEXEC = true })) != .SUCCESS) return error.TestUnexpectedResult;
+    const rd = pipes[0];
+    const wr = pipes[1];
+    defer sys.close(rd);
+    const pid_rc = linux.fork();
+    if (linux.errno(pid_rc) != .SUCCESS) {
+        sys.close(wr);
+        return error.TestUnexpectedResult;
+    }
+    if (pid_rc == 0) {
+        sys.close(rd);
+        lockChild(path, wr);
+    }
+    sys.close(wr);
+    const pid: linux.pid_t = @intCast(pid_rc);
+    var status: i32 = 0;
+    var waited: u32 = 0;
+    while (waited < 100) : (waited += 1) {
+        const w = linux.wait4(pid, &status, linux.W.NOHANG, null);
+        if (linux.errno(w) == .SUCCESS and w != 0) break;
+        const ts: linux.timespec = .{ .sec = 0, .nsec = 20 * 1_000_000 };
+        _ = linux.nanosleep(&ts, null);
+    } else {
+        _ = linux.kill(pid, linux.SIG.KILL);
+        var reaped: i32 = 0;
+        _ = linux.wait4(pid, &reaped, 0, null);
+        return error.TestUnexpectedResult;
+    }
+    var code: [1]u8 = .{9};
+    const n = linux.read(rd, &code, 1);
+    if (linux.errno(n) != .SUCCESS or n != 1) return error.TestUnexpectedResult;
+    return code[0];
+}
+
+test "openLock flag word keeps nonblock and a clear path bit" {
+    const write_creat = lockOpenFlags(.{ .ACCMODE = .WRONLY, .CREAT = true });
+    const read_creat = lockOpenFlags(.{ .ACCMODE = .RDWR, .CREAT = true });
+    const read_keep = lockOpenFlags(.{ .ACCMODE = .RDWR });
+    const exclusive = lockOpenFlags(.{ .ACCMODE = .RDWR, .CREAT = true, .EXCL = true });
+    try std.testing.expect(write_creat.NONBLOCK);
+    try std.testing.expect(write_creat.NOFOLLOW);
+    try std.testing.expect(write_creat.CLOEXEC);
+    try std.testing.expect(!write_creat.PATH);
+    try std.testing.expect(write_creat.ACCMODE == .WRONLY);
+    try std.testing.expect(write_creat.CREAT);
+    try std.testing.expect(!write_creat.EXCL);
+    try std.testing.expect(read_creat.ACCMODE == .RDWR);
+    try std.testing.expect(exclusive.EXCL);
+    try std.testing.expect(!read_keep.CREAT);
+    if (builtin.cpu.arch == .x86_64) {
+        try std.testing.expectEqual(@as(u32, 657473), @as(u32, @bitCast(write_creat)));
+        try std.testing.expectEqual(@as(u32, 657474), @as(u32, @bitCast(read_creat)));
+        try std.testing.expectEqual(@as(u32, 657410), @as(u32, @bitCast(read_keep)));
+        try std.testing.expectEqual(@as(u32, 657602), @as(u32, @bitCast(exclusive)));
+        try std.testing.expectEqual(@as(u32, 2048), @as(u32, @bitCast(write_creat)) & 2048);
+        try std.testing.expectEqual(@as(u32, 0), @as(u32, @bitCast(write_creat)) & 2097152);
+    }
+    const fifo_mode: u32 = linux.S.IFIFO | 0o600;
+    const regular_mode: u32 = linux.S.IFREG | 0o644;
+    try std.testing.expectEqual(@as(u32, 4480), fifo_mode);
+    try std.testing.expectEqual(@as(u32, 4096), fifo_mode & linux.S.IFMT);
+    try std.testing.expectEqual(@as(u32, 33188), regular_mode);
+    try std.testing.expectEqual(@as(u32, 32768), regular_mode & linux.S.IFMT);
+    try std.testing.expect(!linux.S.ISREG(fifo_mode));
+    try std.testing.expect(linux.S.ISFIFO(fifo_mode));
+    try std.testing.expect(linux.S.ISREG(regular_mode));
+    try std.testing.expect(!linux.S.ISREG(linux.S.IFSOCK | @as(u32, 0o600)));
+    try std.testing.expect(!linux.S.ISREG(linux.S.IFCHR | @as(u32, 0o600)));
+    try std.testing.expect(!linux.S.ISREG(linux.S.IFBLK | @as(u32, 0o600)));
+    try std.testing.expectEqual(@as(u16, 6), @backingInt(linux.E.NXIO));
+    try std.testing.expectEqual(@as(u16, 9), @backingInt(linux.E.BADF));
+}
+
+test "openLock refuses a FIFO lock without waiting" {
+    const gpa = std.testing.allocator;
+    const dir = switch (try privateDirIn(gpa, "/tmp", "lockfifo")) {
+        .ok => |p| p,
+        .err => |e| {
+            gpa.free(e);
+            return error.TestUnexpectedResult;
+        },
+    };
+    defer {
+        removeTree(gpa, dir);
+        gpa.free(dir);
+    }
+    const fifo = try std.fmt.allocPrint(gpa, "{s}/.summary.lock", .{dir});
+    defer gpa.free(fifo);
+    var zb: [sys.path_max:0]u8 = undefined;
+    const z = try sys.z(&zb, fifo);
+    try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(linux.mknod(z.ptr, linux.S.IFIFO | 0o600, 0)));
+    try std.testing.expectEqual(@as(u8, 1), try probeLock(fifo));
+
+    const reader = try sys.openat(fsx.cwd, fifo, .{ .ACCMODE = .RDWR, .NONBLOCK = true, .CLOEXEC = true }, 0);
+    defer sys.close(reader);
+    try std.testing.expectEqual(@as(u8, 1), try probeLock(fifo));
+
+    const regular = try std.fmt.allocPrint(gpa, "{s}/regular.lock", .{dir});
+    defer gpa.free(regular);
+    try std.testing.expectEqual(@as(u8, 0), try probeLock(regular));
+    try std.testing.expectEqual(@as(u8, 0), try probeLock(regular));
+}
+
+fn fifoReader(path: []const u8, wr: sys.fd_t) noreturn {
+    const fd = sys.openat(fsx.cwd, path, .{ .ACCMODE = .RDONLY, .NONBLOCK = true, .CLOEXEC = true }, 0) catch {
+        const code: u8 = 2;
+        _ = linux.write(wr, @ptrCast(&code), 1);
+        linux.exit_group(0);
+    };
+    const ready: u8 = 1;
+    if (linux.write(wr, @ptrCast(&ready), 1) != 1) linux.exit_group(0);
+    var pfd = [1]linux.pollfd{.{
+        .fd = fd,
+        .events = linux.POLL.IN | linux.POLL.HUP,
+        .revents = 0,
+    }};
+    const pr = linux.poll(&pfd, 1, 300);
+    const saw: u8 = if (linux.errno(pr) == .SUCCESS and pr > 0) 1 else 0;
+    _ = linux.write(wr, @ptrCast(&saw), 1);
+    linux.exit_group(0);
+}
+
+test "openLock does not join a FIFO lock" {
+    const gpa = std.testing.allocator;
+    const dir = switch (try privateDirIn(gpa, "/tmp", "lockjoin")) {
+        .ok => |p| p,
+        .err => |e| {
+            gpa.free(e);
+            return error.TestUnexpectedResult;
+        },
+    };
+    defer {
+        removeTree(gpa, dir);
+        gpa.free(dir);
+    }
+    const fifo = try std.fmt.allocPrint(gpa, "{s}/join.lock", .{dir});
+    defer gpa.free(fifo);
+    var zb: [sys.path_max:0]u8 = undefined;
+    const z = try sys.z(&zb, fifo);
+    try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(linux.mknod(z.ptr, linux.S.IFIFO | 0o600, 0)));
+
+    var pipes: [2]sys.fd_t = undefined;
+    if (linux.errno(linux.pipe2(&pipes, .{ .CLOEXEC = true })) != .SUCCESS) return error.TestUnexpectedResult;
+    const rd = pipes[0];
+    const wr = pipes[1];
+    defer sys.close(rd);
+    const pid_rc = linux.fork();
+    if (linux.errno(pid_rc) != .SUCCESS) {
+        sys.close(wr);
+        return error.TestUnexpectedResult;
+    }
+    if (pid_rc == 0) {
+        sys.close(rd);
+        fifoReader(fifo, wr);
+    }
+    sys.close(wr);
+    const pid: linux.pid_t = @intCast(pid_rc);
+    var ready: [1]u8 = .{0};
+    if (linux.read(rd, &ready, 1) != 1 or ready[0] != 1) {
+        _ = linux.kill(pid, linux.SIG.KILL);
+        var reaped: i32 = 0;
+        _ = linux.wait4(pid, &reaped, 0, null);
+        return error.TestUnexpectedResult;
+    }
+
+    try std.testing.expectError(error.NotRegularFile, openLock(fifo, .{ .ACCMODE = .WRONLY, .CREAT = true }, 0o600));
+    try std.testing.expectError(error.NotRegularFile, openLock(fifo, .{ .ACCMODE = .RDWR, .CREAT = true }, 0o600));
+    const st = try fsx.statAt(fsx.cwd, fifo, false);
+    try std.testing.expect(!st.isReg());
+
+    var saw: [1]u8 = .{9};
+    const n = linux.read(rd, &saw, 1);
+    var status: i32 = 0;
+    _ = linux.wait4(pid, &status, 0, null);
+    try std.testing.expectEqual(@as(usize, 1), n);
+    try std.testing.expectEqual(@as(u8, 0), saw[0]);
+}
+
+test "openLock refuses a symlink and a directory" {
+    const gpa = std.testing.allocator;
+    const dir = switch (try privateDirIn(gpa, "/tmp", "lockkind")) {
+        .ok => |p| p,
+        .err => |e| {
+            gpa.free(e);
+            return error.TestUnexpectedResult;
+        },
+    };
+    defer {
+        removeTree(gpa, dir);
+        gpa.free(dir);
+    }
+    const target = try std.fmt.allocPrint(gpa, "{s}/target.lock", .{dir});
+    defer gpa.free(target);
+    const opened = try openLock(target, .{ .ACCMODE = .RDWR, .CREAT = true }, 0o600);
+    sys.close(opened);
+
+    const link = try std.fmt.allocPrint(gpa, "{s}/link.lock", .{dir});
+    defer gpa.free(link);
+    var target_z: [sys.path_max:0]u8 = undefined;
+    var link_z: [sys.path_max:0]u8 = undefined;
+    _ = try sys.call(linux.symlinkat, .{ (try sys.z(&target_z, target)).ptr, fsx.cwd, (try sys.z(&link_z, link)).ptr });
+    try std.testing.expectError(error.SymLink, openLock(link, .{ .ACCMODE = .RDWR, .CREAT = true }, 0o600));
+    const linked = try fsx.statAt(fsx.cwd, link, false);
+    try std.testing.expect(linked.isLink());
+    const followed = try fsx.statAt(fsx.cwd, target, false);
+    try std.testing.expect(followed.isReg());
+
+    const sub = try std.fmt.allocPrint(gpa, "{s}/dir.lock", .{dir});
+    defer gpa.free(sub);
+    var sub_z: [sys.path_max:0]u8 = undefined;
+    _ = try sys.call(linux.mkdirat, .{ fsx.cwd, (try sys.z(&sub_z, sub)).ptr, @as(linux.mode_t, 0o700) });
+    try std.testing.expectError(error.IsDir, openLock(sub, .{ .ACCMODE = .RDWR, .CREAT = true }, 0o600));
 }

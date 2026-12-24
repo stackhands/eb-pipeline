@@ -463,7 +463,7 @@ pub fn record(a: Allocator, site_name: []const u8, entry: TargetSummary, run_dir
     };
 
     const lock_path = try std.fs.path.join(a, &.{ run_dir, LOCK });
-    const lock_fd = zc.sys.openat(zc.fsx.cwd, lock_path, .{
+    const lock_fd = eb.openLock(lock_path, .{
         .ACCMODE = .WRONLY,
         .CREAT = true,
         .NOFOLLOW = true,
@@ -1834,4 +1834,86 @@ test "status keeps run directories from the listing type" {
         },
     };
     try std.testing.expectEqual(@as(usize, 0), none.len);
+}
+
+fn summaryLockChild(a: Allocator, run_dir: []const u8, wr: zc.sys.fd_t) noreturn {
+    var code: u8 = 2;
+    const got = record(a, "example", laterEntry(), run_dir) catch {
+        code = 2;
+        _ = linux.write(wr, @ptrCast(&code), 1);
+        linux.exit_group(0);
+    };
+    switch (got) {
+        .ok => code = 0,
+        .err => |e| code = if (std.mem.indexOf(u8, e, "not a regular file") != null) 1 else 2,
+    }
+    _ = linux.write(wr, @ptrCast(&code), 1);
+    linux.exit_group(0);
+}
+
+fn probeSummaryLock(a: Allocator, run_dir: []const u8) !u8 {
+    var pipes: [2]zc.sys.fd_t = undefined;
+    if (linux.errno(linux.pipe2(&pipes, .{ .CLOEXEC = true })) != .SUCCESS) return error.TestUnexpectedResult;
+    const rd = pipes[0];
+    const wr = pipes[1];
+    defer zc.sys.close(rd);
+    const pid_rc = linux.fork();
+    if (linux.errno(pid_rc) != .SUCCESS) {
+        zc.sys.close(wr);
+        return error.TestUnexpectedResult;
+    }
+    if (pid_rc == 0) {
+        zc.sys.close(rd);
+        summaryLockChild(a, run_dir, wr);
+    }
+    zc.sys.close(wr);
+    const pid: linux.pid_t = @intCast(pid_rc);
+    var status: i32 = 0;
+    var waited: u32 = 0;
+    while (waited < 100) : (waited += 1) {
+        const w = linux.wait4(pid, &status, linux.W.NOHANG, null);
+        if (linux.errno(w) == .SUCCESS and w != 0) break;
+        const ts: linux.timespec = .{ .sec = 0, .nsec = 20 * 1_000_000 };
+        _ = linux.nanosleep(&ts, null);
+    } else {
+        _ = linux.kill(pid, linux.SIG.KILL);
+        var reaped: i32 = 0;
+        _ = linux.wait4(pid, &reaped, 0, null);
+        return error.TestUnexpectedResult;
+    }
+    var code: [1]u8 = .{9};
+    const n = linux.read(rd, &code, 1);
+    if (linux.errno(n) != .SUCCESS or n != 1) return error.TestUnexpectedResult;
+    return code[0];
+}
+
+test "record refuses a FIFO summary lock without waiting" {
+    const gpa = std.testing.allocator;
+    const root = try testingScratch(gpa, "sumlock");
+    defer {
+        eb.removeTree(gpa, root);
+        gpa.free(root);
+    }
+    const run_dir = try joinName(gpa, root, "20261117_090000");
+    defer gpa.free(run_dir);
+    try mkdirOne(run_dir);
+    const lock = try joinName(gpa, run_dir, LOCK);
+    defer gpa.free(lock);
+    try makeFifo(lock);
+
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqual(@as(u8, 1), try probeSummaryLock(a, run_dir));
+
+    const reader = try zc.sys.openat(zc.fsx.cwd, lock, .{ .ACCMODE = .RDWR, .NONBLOCK = true, .CLOEXEC = true }, 0);
+    defer zc.sys.close(reader);
+    try std.testing.expectEqual(@as(u8, 1), try probeSummaryLock(a, run_dir));
+    const st = try zc.fsx.statAt(zc.fsx.cwd, lock, false);
+    try std.testing.expect(!st.isReg());
+
+    const regular_dir = try joinName(gpa, root, "20261117_100000");
+    defer gpa.free(regular_dir);
+    try mkdirOne(regular_dir);
+    try std.testing.expectEqual(@as(u8, 0), try probeSummaryLock(a, regular_dir));
 }

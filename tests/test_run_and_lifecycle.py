@@ -26,6 +26,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -4948,6 +4949,21 @@ def test_summary_record_refuses_a_symbolic_link_output_path(
     assert "ERROR [main] -: cannot write run summary: " in out3.stderr
     assert (run_dir3 / "summary.json").is_symlink()
     assert not dangling_json.exists()
+
+
+def test_summary_record_refuses_a_fifo_summary_lock_promptly(
+    site_factory: Callable[[str], SiteFixture],
+) -> None:
+    t = site_factory("")
+    run_dir = t.run_dir(STAMP)
+    run_dir.mkdir(parents=True)
+    lock = run_dir / ".summary.lock"
+    os.mkfifo(lock, 0o600)
+
+    out = t.run("cpu", STAMP, SUMMARY_LIST, timeout=10.0)
+    assert out.returncode == 1, out.stderr
+    assert f"{lock}: not a regular file" in out.stderr, out.stderr
+    assert stat.S_ISFIFO(lock.lstat().st_mode)
 
 
 def test_summary_record_refuses_a_fifo_summary_promptly(

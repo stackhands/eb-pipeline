@@ -325,6 +325,7 @@ pub fn build(b: *std.Build) void {
     addListingLean(b, formal, &lean_install.step, "LeanInstall.lean", false);
     addListingLean(b, formal, &lean_install.step, "CheckOrder.lean", false);
     addListingLean(b, formal, &lean_install.step, "ResultDuration.lean", false);
+    addListingLean(b, formal, &lean_install.step, "LockOpen.lean", false);
     const lean_order_signal = b.addSystemCommand(&.{ "lean", "CheckOrder-broken-signal.lean" });
     lean_order_signal.setCwd(b.path("formal"));
     lean_order_signal.has_side_effects = true;
@@ -416,6 +417,66 @@ pub fn build(b: *std.Build) void {
     lean_duration_below.expectExitCode(1);
     lean_duration_below.expectStdOutMatch("Tactic `decide` proved");
     formal.dependOn(&lean_duration_below.step);
+    const lean_lock_wait = b.addSystemCommand(&.{ "lean", "LockOpen-broken-wait.lean" });
+    lean_lock_wait.setCwd(b.path("formal"));
+    lean_lock_wait.has_side_effects = true;
+    lean_lock_wait.step.dependOn(&lean_install.step);
+    lean_lock_wait.expectExitCode(1);
+    lean_lock_wait.expectStdOutMatch("Tactic `decide` proved");
+    formal.dependOn(&lean_lock_wait.step);
+    const lean_lock_fifo = b.addSystemCommand(&.{ "lean", "LockOpen-broken-fifo.lean" });
+    lean_lock_fifo.setCwd(b.path("formal"));
+    lean_lock_fifo.has_side_effects = true;
+    lean_lock_fifo.step.dependOn(&lean_install.step);
+    lean_lock_fifo.expectExitCode(1);
+    lean_lock_fifo.expectStdOutMatch("Tactic `decide` proved");
+    formal.dependOn(&lean_lock_fifo.step);
+    const lean_lock_other = b.addSystemCommand(&.{ "lean", "LockOpen-broken-other.lean" });
+    lean_lock_other.setCwd(b.path("formal"));
+    lean_lock_other.has_side_effects = true;
+    lean_lock_other.step.dependOn(&lean_install.step);
+    lean_lock_other.expectExitCode(1);
+    lean_lock_other.expectStdOutMatch("Tactic `decide` proved");
+    formal.dependOn(&lean_lock_other.step);
+    const lean_lock_regular = b.addSystemCommand(&.{ "lean", "LockOpen-broken-regular.lean" });
+    lean_lock_regular.setCwd(b.path("formal"));
+    lean_lock_regular.has_side_effects = true;
+    lean_lock_regular.step.dependOn(&lean_install.step);
+    lean_lock_regular.expectExitCode(1);
+    lean_lock_regular.expectStdOutMatch("Tactic `decide` proved");
+    formal.dependOn(&lean_lock_regular.step);
+    const lean_lock_absent = b.addSystemCommand(&.{ "lean", "LockOpen-broken-absent.lean" });
+    lean_lock_absent.setCwd(b.path("formal"));
+    lean_lock_absent.has_side_effects = true;
+    lean_lock_absent.step.dependOn(&lean_install.step);
+    lean_lock_absent.expectExitCode(1);
+    lean_lock_absent.expectStdOutMatch("Tactic `decide` proved");
+    formal.dependOn(&lean_lock_absent.step);
+    for ([_][]const u8{
+        "LockOpen-broken-enxio.lean",
+        "LockOpen-broken-opened.lean",
+        "LockOpen-broken-opened-wait.lean",
+        "LockOpen-broken-symlink.lean",
+        "LockOpen-broken-dir.lean",
+        "LockOpen-broken-socket.lean",
+        "LockOpen-broken-socket-open.lean",
+        "LockOpen-broken-device.lean",
+        "LockOpen-broken-path.lean",
+        "LockOpen-broken-nocreat.lean",
+        "LockOpen-broken-nonblock.lean",
+        "LockOpen-broken-nofollow.lean",
+        "LockOpen-broken-cloexec.lean",
+        "LockOpen-broken-numbers.lean",
+        "LockOpen-broken-join.lean",
+    }) |file| {
+        const lean_lock = b.addSystemCommand(&.{ "lean", file });
+        lean_lock.setCwd(b.path("formal"));
+        lean_lock.has_side_effects = true;
+        lean_lock.step.dependOn(&lean_install.step);
+        lean_lock.expectExitCode(1);
+        lean_lock.expectStdOutMatch("Tactic `decide` proved");
+        formal.dependOn(&lean_lock.step);
+    }
     for ([_][]const u8{
         "broken/DirStays.lean",
         "broken/FileLeaves.lean",
@@ -455,6 +516,26 @@ pub fn build(b: *std.Build) void {
     addListingTlc(b, formal, tla_jar, "formal/ResultDuration.tla", "formal/ResultDuration-broken-finite.cfg", ".zig-cache/tlc-result-duration-finite", 12, "Invariant SummaryKeeps is violated");
     addListingTlc(b, formal, tla_jar, "formal/ResultDuration.tla", "formal/ResultDuration-broken-sign.cfg", ".zig-cache/tlc-result-duration-sign", 12, "Invariant SummaryKeeps is violated");
     addListingTlc(b, formal, tla_jar, "formal/ResultDuration.tla", "formal/ResultDuration-broken-refuse.cfg", ".zig-cache/tlc-result-duration-refuse", 12, "Invariant SummaryKeeps is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen.cfg", ".zig-cache/tlc-lock-open", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-enxio.cfg", ".zig-cache/tlc-lock-open-enxio", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-path.cfg", ".zig-cache/tlc-lock-open-path", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-nocreat.cfg", ".zig-cache/tlc-lock-open-nocreat", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-broken-wait.cfg", ".zig-cache/tlc-lock-open-wait", 12, "Invariant FifoLockReturns is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-broken-other.cfg", ".zig-cache/tlc-lock-open-other", 12, "Invariant OtherLockIsRefused is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-broken-regular.cfg", ".zig-cache/tlc-lock-open-regular", 12, "Invariant RegularLockIsTaken is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-broken-symlink.cfg", ".zig-cache/tlc-lock-open-symlink", 12, "Invariant SymlinkIsNotFollowed is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-broken-nofollow.cfg", ".zig-cache/tlc-lock-open-nofollow", 12, "Invariant NofollowIsForced is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-broken-nonblock.cfg", ".zig-cache/tlc-lock-open-nonblock", 12, "Invariant NonblockIsForced is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-broken-cloexec.cfg", ".zig-cache/tlc-lock-open-cloexec", 12, "Invariant CloexecIsForced is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-broken-dir.cfg", ".zig-cache/tlc-lock-open-dir", 12, "Invariant DirectoryIsDir is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-broken-socket.cfg", ".zig-cache/tlc-lock-open-socket", 12, "Invariant SocketIsRefused is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-broken-device.cfg", ".zig-cache/tlc-lock-open-device", 12, "Invariant DeviceIsRefused is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-broken-opened.cfg", ".zig-cache/tlc-lock-open-opened", 12, "Invariant OpenedFifoIsRefused is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-broken-opened-wait.cfg", ".zig-cache/tlc-lock-open-opened-wait", 12, "Invariant OpenedFifoDoesNotWait is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-broken-replace.cfg", ".zig-cache/tlc-lock-open-replace", 12, "Invariant IdleFifoIsRefused is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-broken-path.cfg", ".zig-cache/tlc-lock-open-path-taken", 12, "Invariant PathOpenIsNotALock is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-broken-nocreat.cfg", ".zig-cache/tlc-lock-open-nocreat-taken", 12, "Invariant AbsentWithoutCreate is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-broken-join.cfg", ".zig-cache/tlc-lock-open-join", 12, "Invariant FifoPeerStays is violated");
 
     const test_step = b.step("test", "Run Zig unit tests for eb-pipeline modules");
     for ([_]*std.Build.Module{
