@@ -9,6 +9,8 @@
 //! The default, and SMOKE_EESSI_VIA=apptainer, take that path when the init file is not readable.
 //! A SMOKE_EESSI_VIA value other than host or apptainer fails when the init file is not readable.
 //! CVMFS_HTTP_PROXY is bind-mounted into the client configuration when it is set.
+//! That file is a single-quoted assignment, because CernVM-FS sources it with /bin/sh.
+//! A newline in the value fails the run.
 //! Otherwise, http_proxy or HTTP_PROXY is bind-mounted when one of those is set.
 //! A host with none of those variables keeps the image configuration.
 //!
@@ -996,8 +998,25 @@ pub const ProxyPick = union(enum) {
 
 fn classifyProxy(value: []const u8) ProxyPick {
     if (value.len == 0) return .none;
-    if (std.mem.indexOfAny(u8, value, "\n\r\"") != null) return .rejected;
+    if (std.mem.indexOfAny(u8, value, "\n\r") != null) return .rejected;
     return .{ .ok = value };
+}
+
+/// CernVM-FS sources the client configuration with /bin/sh.
+/// Single quotes keep `$`, backticks, backslashes, `;`, and `|` literal.
+fn proxyConfText(a: Allocator, value: []const u8) Allocator.Error![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(a);
+    try out.appendSlice(a, "CVMFS_HTTP_PROXY='");
+    var rest = value;
+    while (std.mem.indexOfScalar(u8, rest, '\'')) |at| {
+        try out.appendSlice(a, rest[0..at]);
+        try out.appendSlice(a, "'\\''");
+        rest = rest[at + 1 ..];
+    }
+    try out.appendSlice(a, rest);
+    try out.appendSlice(a, "'\n");
+    return out.toOwnedSlice(a);
 }
 
 /// CernVM-FS does not read http_proxy. Prefer an explicit CVMFS_HTTP_PROXY.
@@ -1055,12 +1074,13 @@ fn maybeReexec(s: *Smoke, init: []const u8, eessi_version: []const u8) void {
     const proxy: ?ProxyBind = switch (hostCvmfsProxy(s.get("CVMFS_HTTP_PROXY"), s.get("http_proxy"), s.get("HTTP_PROXY"))) {
         .none => null,
         .rejected => {
-            s.err("CVMFS_HTTP_PROXY, http_proxy, or HTTP_PROXY contains a newline or a double quote.\n", .{});
+            s.err("CVMFS_HTTP_PROXY, http_proxy, or HTTP_PROXY contains a newline.\n", .{});
             s.fail(1);
         },
         .ok => |value| blk: {
             const conf = s.path("cvmfs-proxy.conf");
-            s.writeFile(conf, s.format("CVMFS_HTTP_PROXY=\"{s}\"\n", .{value}));
+            const text = proxyConfText(s.a, value) catch s.fail(1);
+            s.writeFile(conf, text);
             break :blk .{ .value = value, .conf = conf };
         },
     };
@@ -1718,7 +1738,10 @@ test "reexec bind-mounts a host CernVM-FS proxy" {
     try std.testing.expect(from_upper == .ok);
     try std.testing.expectEqualStrings("http://upper.example:8080", from_upper.ok);
     try std.testing.expect(hostCvmfsProxy("http://bad.example:3128\n", "http://ok:3128", null) == .rejected);
-    try std.testing.expect(hostCvmfsProxy(null, "http://bad\"example:3128", null) == .rejected);
+    try std.testing.expect(hostCvmfsProxy(null, "http://bad\rexample:3128", null) == .rejected);
+    const dollar = hostCvmfsProxy(null, "http://user:p$ass@proxy.example:3128", null);
+    try std.testing.expect(dollar == .ok);
+    try std.testing.expectEqualStrings("http://user:p$ass@proxy.example:3128", dollar.ok);
 
     const argv = try reexecArgv(a, "/usr/bin/apptainer", "/tmp/work", "/tmp/work/cvmfs-run", "/tmp/work/cvmfs-lib", "2026.06", "/tmp/home", "/tmp/work/integration-smoke", .{
         .value = "http://proxy.example:3128",
@@ -1738,4 +1761,31 @@ test "reexec bind-mounts a host CernVM-FS proxy" {
     try std.testing.expect(fuse_at < image_at);
     try std.testing.expectEqualStrings(client_image, argv[argv.len - 2]);
     try std.testing.expectEqualStrings("/tmp/work/integration-smoke", argv[argv.len - 1]);
+}
+
+test "proxy assignment keeps shell metacharacters when sourced" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const values = [_][]const u8{
+        "http://user:p$ass@proxy.example:3128;DIRECT",
+        "http://proxy.example/o'brien:3128|http://other:1",
+        "http://proxy.example/`id`:9",
+        "http://proxy.example/a\\b",
+        "http://proxy.example/\"quoted\":3128",
+        "DIRECT",
+    };
+    for (values, 0..) |value, i| {
+        const text = try proxyConfText(a, value);
+        const path = try std.fmt.allocPrint(a, "/tmp/eb-pipeline-proxy-{d}-{d}.conf", .{ linux.getpid(), i });
+        try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = path, .data = text });
+        const script = try std.fmt.allocPrint(a, ". '{s}'; printf %s \"$CVMFS_HTTP_PROXY\"", .{path});
+        const ran = try std.process.run(std.testing.allocator, std.testing.io, .{
+            .argv = &.{ "sh", "-c", script },
+        });
+        defer std.testing.allocator.free(ran.stdout);
+        defer std.testing.allocator.free(ran.stderr);
+        try std.testing.expectEqual(@as(u8, 0), codeOf(ran.term));
+        try std.testing.expectEqualStrings(value, ran.stdout);
+    }
 }
