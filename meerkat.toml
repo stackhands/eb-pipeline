@@ -1,0 +1,8 @@
+[version]
+files = [
+  "docs/orgmode/howto/install.org",
+  "docs/orgmode/reference/cli.org",
+  "docs/orgmode/reference/run-summary.org",
+  "docs/orgmode/tutorials/first-build-list.org",
+  "share/man/eb-pipeline.1",
+]
