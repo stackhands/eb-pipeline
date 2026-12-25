@@ -342,6 +342,15 @@ fn claim(a: Allocator, lines: []const list_mod.ListLine, prior: *const Prior, us
     return try idxs.toOwnedSlice(a);
 }
 
+pub fn previewWord(skipped: bool) []const u8 {
+    return if (skipped) "skip" else "rebuild";
+}
+
+test "previewWord names a skipped unit and a rebuilt unit" {
+    try std.testing.expectEqualStrings("skip", previewWord(true));
+    try std.testing.expectEqualStrings("rebuild", previewWord(false));
+}
+
 test "workspaceKey encodes safely" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

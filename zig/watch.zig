@@ -617,7 +617,7 @@ pub fn hold(a: Allocator, dir: []const u8, target: []const u8) !union(enum) { ok
         return .{ .err = Fail.failed(try std.fmt.allocPrint(a, "cannot create {s}: {s}", .{ dir, detail })) };
     };
     const p = try std.fs.path.join(a, &.{ dir, try std.fmt.allocPrint(a, "{s}.watch.lock", .{target}) });
-    const fd = zc.sys.openat(zc.fsx.cwd, p, .{
+    const fd = eb.openLock(p, .{
         .ACCMODE = .WRONLY,
         .CREAT = true,
         .NOFOLLOW = true,
@@ -996,7 +996,7 @@ fn saveLocked(a: Allocator, dir: []const u8, target: []const u8, st: *const Stat
         return try std.fmt.allocPrint(a, "cannot create {s}: {s}", .{ dir, detail });
     };
     const lpath = try stateLockPath(a, dir, target);
-    const fd = zc.sys.openat(zc.fsx.cwd, lpath, .{
+    const fd = eb.openLock(lpath, .{
         .ACCMODE = .WRONLY,
         .CREAT = true,
         .NOFOLLOW = true,
@@ -1395,9 +1395,8 @@ fn lockWatchState(a: Allocator, dir: []const u8, target: []const u8) !union(enum
         return .{ .err = Fail.failed(try std.fmt.allocPrint(a, "cannot create {s}: {s}", .{ dir, detail })) };
     };
     const lock_path = try std.fs.path.join(a, &.{ dir, try std.fmt.allocPrint(a, "{s}.lock", .{target}) });
-    // O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW. CLOEXEC keeps the fd off eb-stack children.
-    const fd = zc.sys.openat(
-        zc.fsx.cwd,
+    // CLOEXEC keeps the fd off eb-stack children.
+    const fd = eb.openLock(
         lock_path,
         .{ .ACCMODE = .RDWR, .CREAT = true, .CLOEXEC = true, .NOFOLLOW = true },
         0o644,

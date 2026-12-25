@@ -160,7 +160,7 @@ fn optI32(v: std.json.Value) OptI32 {
     };
 }
 
-fn durationFits(secs: f64) bool {
+pub fn durationFits(secs: f64) bool {
     if (!std.math.isFinite(secs) or secs < 0.0 or secs >= max_counted_seconds) return false;
     const rounded = @round(secs);
     return std.math.isFinite(rounded) and rounded >= 0.0 and rounded < max_counted_seconds;
@@ -463,7 +463,7 @@ pub fn record(a: Allocator, site_name: []const u8, entry: TargetSummary, run_dir
     };
 
     const lock_path = try std.fs.path.join(a, &.{ run_dir, LOCK });
-    const lock_fd = zc.sys.openat(zc.fsx.cwd, lock_path, .{
+    const lock_fd = eb.openLock(lock_path, .{
         .ACCMODE = .WRONLY,
         .CREAT = true,
         .NOFOLLOW = true,
@@ -544,6 +544,15 @@ pub fn record(a: Allocator, site_name: []const u8, entry: TargetSummary, run_dir
     return .{ .ok = summary };
 }
 
+fn listingKeeps(a: Allocator, parent: []const u8, name: []const u8, dtype: u8) Allocator.Error!bool {
+    if (dtype == linux.DT.DIR) return true;
+    if (dtype != linux.DT.UNKNOWN) return false;
+    const dir = try std.fs.path.join(a, &.{ parent, name });
+    defer a.free(dir);
+    const st = zc.fsx.statAt(zc.fsx.cwd, dir, false) catch return false;
+    return st.isDir();
+}
+
 pub fn selectedRuns(
     a: Allocator,
     log_root: []const u8,
@@ -551,18 +560,17 @@ pub fn selectedRuns(
     last: usize,
     problems_only: bool,
 ) !union(enum) { ok: []RunEntry, err: []u8 } {
-    const raw_names = eb.listDirNames(a, log_root) catch |err| {
+    const raw_entries = eb.listDirEntries(a, log_root) catch |err| {
         if (err == error.NotFound) return .{ .ok = &.{} };
         const detail = if (zc.sys.asError(err)) |se| try eb.formatOsError(a, se) else @errorName(err);
         return .{ .err = try std.fmt.allocPrint(a, "{s}: {s}", .{ log_root, detail }) };
     };
-
+    defer a.free(raw_entries);
     var names: std.ArrayList([]const u8) = .empty;
-    for (raw_names) |name| {
+    for (raw_entries) |entry| {
+        const name = entry.name;
         if (!eb.isLogStamp(name)) continue;
-        const dir = try std.fs.path.join(a, &.{ log_root, name });
-        const st = zc.fsx.statAt(zc.fsx.cwd, dir, false) catch continue;
-        if (!st.isDir()) continue;
+        if (!(try listingKeeps(a, log_root, name, entry.dtype))) continue;
         try names.append(a, name);
     }
     std.mem.sort([]const u8, names.items, {}, struct {
@@ -663,16 +671,41 @@ fn appendPaddedRight(out: *std.ArrayList(u8), a: Allocator, s: []const u8, width
     try out.appendSlice(a, s);
 }
 
+pub fn unfinishedStatus(status: []const u8) bool {
+    return !std.mem.eql(u8, status, "success");
+}
+
+pub fn unfinishedCount(packages: []const PackageSummary) usize {
+    var n: usize = 0;
+    for (packages) |pk| {
+        if (unfinishedStatus(pk.status)) n += 1;
+    }
+    return n;
+}
+
 pub fn statusText(a: Allocator, run_list: []const RunEntry) Allocator.Error![]u8 {
+    return statusTextWith(a, run_list, false);
+}
+
+pub fn statusTextWith(a: Allocator, run_list: []const RunEntry, lines: bool) Allocator.Error![]u8 {
     var name_w: usize = 0;
     var cmd_w: usize = 0;
     var status_w: usize = 0;
+    var easy_w: usize = 0;
+    var pkg_status_w: usize = 0;
     for (run_list) |r| {
         if (r.summary == .ok) {
             for (r.summary.ok.targets) |t| {
                 name_w = @max(name_w, t.name.len);
                 cmd_w = @max(cmd_w, t.command.len);
                 status_w = @max(status_w, t.status.len);
+                if (lines) {
+                    for (t.packages) |pk| {
+                        if (!unfinishedStatus(pk.status)) continue;
+                        easy_w = @max(easy_w, pk.easyconfig.len);
+                        pkg_status_w = @max(pkg_status_w, pk.status.len);
+                    }
+                }
             }
         }
     }
@@ -730,6 +763,18 @@ pub fn statusText(a: Allocator, run_list: []const RunEntry) Allocator.Error![]u8
                         try out.appendSlice(a, phases_buf.items);
                     }
                     try out.append(a, '\n');
+                    if (lines) {
+                        for (t.packages) |pk| {
+                            if (!unfinishedStatus(pk.status)) continue;
+                            try out.appendSlice(a, "    ");
+                            try appendPaddedLeft(&out, a, pk.easyconfig, easy_w);
+                            try out.appendSlice(a, "  ");
+                            try appendPaddedLeft(&out, a, pk.status, pkg_status_w);
+                            try out.appendSlice(a, "  ");
+                            try out.appendSlice(a, if (pk.log.len == 0) "-" else pk.log);
+                            try out.append(a, '\n');
+                        }
+                    }
                 }
             },
         }
@@ -738,6 +783,10 @@ pub fn statusText(a: Allocator, run_list: []const RunEntry) Allocator.Error![]u8
 }
 
 pub fn statusJson(a: Allocator, log_root: []const u8, run_list: []const RunEntry) Allocator.Error![]u8 {
+    return statusJsonWith(a, log_root, run_list, false);
+}
+
+pub fn statusJsonWith(a: Allocator, log_root: []const u8, run_list: []const RunEntry, lines: bool) Allocator.Error![]u8 {
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(a, "{\n  \"kind\": \"status\",\n  \"log_root\": ");
     try eb.writeJsonString(&out, a, log_root);
@@ -761,7 +810,7 @@ pub fn statusJson(a: Allocator, log_root: []const u8, run_list: []const RunEntry
                     try out.appendSlice(a, ",\n      \"run\": ");
                     try eb.writeJsonString(&out, a, r.run);
                     try out.appendSlice(a, ",\n      \"summary\": ");
-                    try writeSummaryJson(&out, a, &s, 3);
+                    try writeSummaryJsonWith(&out, a, &s, 3, lines);
                 },
             }
             try out.appendSlice(a, "\n    }");
@@ -789,6 +838,10 @@ fn writeJsonFloat(out: *std.ArrayList(u8), a: Allocator, v: f64) Allocator.Error
 }
 
 pub fn writeSummaryJson(out: *std.ArrayList(u8), a: Allocator, s: *const Summary, depth: usize) Allocator.Error!void {
+    return writeSummaryJsonWith(out, a, s, depth, false);
+}
+
+fn writeSummaryJsonWith(out: *std.ArrayList(u8), a: Allocator, s: *const Summary, depth: usize, lines: bool) Allocator.Error!void {
     try out.appendSlice(a, "{\n");
     try indent(out, a, depth + 1);
     try out.print(a, "\"exit_code\": {d},\n", .{s.exit_code});
@@ -819,7 +872,7 @@ pub fn writeSummaryJson(out: *std.ArrayList(u8), a: Allocator, s: *const Summary
         for (s.targets, 0..) |t, idx| {
             if (idx > 0) try out.appendSlice(a, ",\n");
             try indent(out, a, depth + 2);
-            try writeTargetSummaryJson(out, a, &t, depth + 2);
+            try writeTargetSummaryJson(out, a, &t, depth + 2, lines);
         }
         try out.append(a, '\n');
         try indent(out, a, depth + 1);
@@ -838,7 +891,33 @@ pub fn writeSummaryJson(out: *std.ArrayList(u8), a: Allocator, s: *const Summary
     try out.append(a, '}');
 }
 
-fn writeTargetSummaryJson(out: *std.ArrayList(u8), a: Allocator, t: *const TargetSummary, depth: usize) Allocator.Error!void {
+fn writePackageArray(
+    out: *std.ArrayList(u8),
+    a: Allocator,
+    packages: []const PackageSummary,
+    depth: usize,
+    unfinished_only: bool,
+) Allocator.Error!void {
+    const count = if (unfinished_only) unfinishedCount(packages) else packages.len;
+    if (count == 0) {
+        try out.appendSlice(a, "[]");
+        return;
+    }
+    try out.appendSlice(a, "[\n");
+    var wrote: usize = 0;
+    for (packages) |pk| {
+        if (unfinished_only and !unfinishedStatus(pk.status)) continue;
+        if (wrote > 0) try out.appendSlice(a, ",\n");
+        try indent(out, a, depth + 2);
+        try writePackageJson(out, a, &pk, depth + 2);
+        wrote += 1;
+    }
+    try out.append(a, '\n');
+    try indent(out, a, depth + 1);
+    try out.append(a, ']');
+}
+
+fn writeTargetSummaryJson(out: *std.ArrayList(u8), a: Allocator, t: *const TargetSummary, depth: usize, lines: bool) Allocator.Error!void {
     // Keys written in alphabetical order to match `serde_json::to_value` + sorted pretty print.
     try out.appendSlice(a, "{\n");
     try indent(out, a, depth + 1);
@@ -896,6 +975,12 @@ fn writeTargetSummaryJson(out: *std.ArrayList(u8), a: Allocator, t: *const Targe
         try eb.writeJsonString(out, a, ib);
     }
     try out.appendSlice(a, ",\n");
+    if (lines) {
+        try indent(out, a, depth + 1);
+        try out.appendSlice(a, "\"lines\": ");
+        try writePackageArray(out, a, t.packages, depth, true);
+        try out.appendSlice(a, ",\n");
+    }
     try indent(out, a, depth + 1);
     try out.appendSlice(a, "\"list\": ");
     try eb.writeJsonString(out, a, t.list);
@@ -916,19 +1001,7 @@ fn writeTargetSummaryJson(out: *std.ArrayList(u8), a: Allocator, t: *const Targe
     try out.appendSlice(a, ",\n");
     try indent(out, a, depth + 1);
     try out.appendSlice(a, "\"packages\": ");
-    if (t.packages.len == 0) {
-        try out.appendSlice(a, "[]");
-    } else {
-        try out.appendSlice(a, "[\n");
-        for (t.packages, 0..) |p, idx| {
-            if (idx > 0) try out.appendSlice(a, ",\n");
-            try indent(out, a, depth + 2);
-            try writePackageJson(out, a, &p, depth + 2);
-        }
-        try out.append(a, '\n');
-        try indent(out, a, depth + 1);
-        try out.append(a, ']');
-    }
+    try writePackageArray(out, a, t.packages, depth, false);
     try out.appendSlice(a, ",\n");
     try indent(out, a, depth + 1);
     try out.appendSlice(a, "\"phases\": ");
@@ -1744,4 +1817,295 @@ test "status lists a regular summary and a later run still records it" {
         .ok => |s| try std.testing.expectEqual(@as(usize, 2), s.targets.len),
         .err => return error.TestUnexpectedResult,
     }
+}
+
+test "status keeps run directories from the listing type" {
+    const gpa = std.testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+
+    const root = try zc.fsx.mkdtemp(gpa, "/tmp", "ebp-stamp-");
+    defer gpa.free(root);
+    defer zc.fsx.deleteTree(gpa, zc.fsx.cwd, root) catch {};
+
+    const older = try std.fs.path.join(a, &.{ root, "20260101_000000" });
+    const newer = try std.fs.path.join(a, &.{ root, "20260102_000000" });
+    const stamp_file = try std.fs.path.join(a, &.{ root, "20260101_000001" });
+    const stamp_link = try std.fs.path.join(a, &.{ root, "20260101_000002" });
+    const bad_day = try std.fs.path.join(a, &.{ root, "20260230_000000" });
+    const notes = try std.fs.path.join(a, &.{ root, "notes" });
+    try mkdirOne(older);
+    try mkdirOne(newer);
+    try writeBytes(stamp_file, "x");
+    try symlinkTo(older, stamp_link);
+    try mkdirOne(bad_day);
+    try mkdirOne(notes);
+
+    const entries = try eb.listDirEntries(a, root);
+    const listed = try eb.listDirNames(a, root);
+    try std.testing.expectEqual(entries.len, listed.len);
+    var seen_dir = false;
+    var seen_file = false;
+    var seen_link = false;
+    for (entries) |entry| {
+        if (std.mem.eql(u8, entry.name, "20260101_000000")) {
+            try std.testing.expect(entry.dtype == linux.DT.DIR or entry.dtype == linux.DT.UNKNOWN);
+            seen_dir = true;
+        } else if (std.mem.eql(u8, entry.name, "20260101_000001")) {
+            try std.testing.expect(entry.dtype == linux.DT.REG or entry.dtype == linux.DT.UNKNOWN);
+            seen_file = true;
+        } else if (std.mem.eql(u8, entry.name, "20260101_000002")) {
+            try std.testing.expect(entry.dtype == linux.DT.LNK or entry.dtype == linux.DT.UNKNOWN);
+            seen_link = true;
+        }
+    }
+    try std.testing.expect(seen_dir and seen_file and seen_link);
+
+    try std.testing.expect(try listingKeeps(a, root, "20260101_000001", linux.DT.DIR));
+    try std.testing.expect(try listingKeeps(a, root, "20260103_000000", linux.DT.DIR));
+    try std.testing.expect(!try listingKeeps(a, root, "20260102_000000", linux.DT.REG));
+    try std.testing.expect(!try listingKeeps(a, root, "20260101_000002", linux.DT.LNK));
+    try std.testing.expect(!try listingKeeps(a, root, "20260102_000000", linux.DT.FIFO));
+    try std.testing.expect(try listingKeeps(a, root, "20260102_000000", linux.DT.UNKNOWN));
+    try std.testing.expect(!try listingKeeps(a, root, "20260101_000001", linux.DT.UNKNOWN));
+    try std.testing.expect(!try listingKeeps(a, root, "20260101_000002", linux.DT.UNKNOWN));
+    try std.testing.expect(!try listingKeeps(a, root, "20260103_000000", linux.DT.UNKNOWN));
+
+    const runs = switch (try selectedRuns(a, root, null, 10, false)) {
+        .ok => |r| r,
+        .err => |e| {
+            std.debug.print("{s}\n", .{e});
+            return error.TestUnexpectedResult;
+        },
+    };
+    try std.testing.expectEqual(@as(usize, 2), runs.len);
+    try std.testing.expectEqualStrings("20260102_000000", runs[0].run);
+    try std.testing.expectEqualStrings("20260101_000000", runs[1].run);
+    try std.testing.expect(runs[0].summary == .err);
+    const text = try statusText(a, runs);
+    try std.testing.expectEqualStrings(
+        "20260102_000000  no summary.json: the run is still going, or ended before writing one\n" ++
+            "20260101_000000  no summary.json: the run is still going, or ended before writing one\n",
+        text,
+    );
+
+    const missing = try std.fs.path.join(a, &.{ root, "absent" });
+    const none = switch (try selectedRuns(a, missing, null, 10, false)) {
+        .ok => |r| r,
+        .err => |e| {
+            std.debug.print("{s}\n", .{e});
+            return error.TestUnexpectedResult;
+        },
+    };
+    try std.testing.expectEqual(@as(usize, 0), none.len);
+}
+
+fn summaryLockChild(a: Allocator, run_dir: []const u8, wr: zc.sys.fd_t) noreturn {
+    var code: u8 = 2;
+    const got = record(a, "example", laterEntry(), run_dir) catch {
+        code = 2;
+        _ = linux.write(wr, @ptrCast(&code), 1);
+        linux.exit_group(0);
+    };
+    switch (got) {
+        .ok => code = 0,
+        .err => |e| code = if (std.mem.indexOf(u8, e, "not a regular file") != null) 1 else 2,
+    }
+    _ = linux.write(wr, @ptrCast(&code), 1);
+    linux.exit_group(0);
+}
+
+fn probeSummaryLock(a: Allocator, run_dir: []const u8) !u8 {
+    var pipes: [2]zc.sys.fd_t = undefined;
+    if (linux.errno(linux.pipe2(&pipes, .{ .CLOEXEC = true })) != .SUCCESS) return error.TestUnexpectedResult;
+    const rd = pipes[0];
+    const wr = pipes[1];
+    defer zc.sys.close(rd);
+    const pid_rc = linux.fork();
+    if (linux.errno(pid_rc) != .SUCCESS) {
+        zc.sys.close(wr);
+        return error.TestUnexpectedResult;
+    }
+    if (pid_rc == 0) {
+        zc.sys.close(rd);
+        summaryLockChild(a, run_dir, wr);
+    }
+    zc.sys.close(wr);
+    const pid: linux.pid_t = @intCast(pid_rc);
+    var status: i32 = 0;
+    var waited: u32 = 0;
+    while (waited < 100) : (waited += 1) {
+        const w = linux.wait4(pid, &status, linux.W.NOHANG, null);
+        if (linux.errno(w) == .SUCCESS and w != 0) break;
+        const ts: linux.timespec = .{ .sec = 0, .nsec = 20 * 1_000_000 };
+        _ = linux.nanosleep(&ts, null);
+    } else {
+        _ = linux.kill(pid, linux.SIG.KILL);
+        var reaped: i32 = 0;
+        _ = linux.wait4(pid, &reaped, 0, null);
+        return error.TestUnexpectedResult;
+    }
+    var code: [1]u8 = .{9};
+    const n = linux.read(rd, &code, 1);
+    if (linux.errno(n) != .SUCCESS or n != 1) return error.TestUnexpectedResult;
+    return code[0];
+}
+
+test "record refuses a FIFO summary lock without waiting" {
+    const gpa = std.testing.allocator;
+    const root = try testingScratch(gpa, "sumlock");
+    defer {
+        eb.removeTree(gpa, root);
+        gpa.free(root);
+    }
+    const run_dir = try joinName(gpa, root, "20261117_090000");
+    defer gpa.free(run_dir);
+    try mkdirOne(run_dir);
+    const lock = try joinName(gpa, run_dir, LOCK);
+    defer gpa.free(lock);
+    try makeFifo(lock);
+
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqual(@as(u8, 1), try probeSummaryLock(a, run_dir));
+
+    const reader = try zc.sys.openat(zc.fsx.cwd, lock, .{ .ACCMODE = .RDWR, .NONBLOCK = true, .CLOEXEC = true }, 0);
+    defer zc.sys.close(reader);
+    try std.testing.expectEqual(@as(u8, 1), try probeSummaryLock(a, run_dir));
+    const st = try zc.fsx.statAt(zc.fsx.cwd, lock, false);
+    try std.testing.expect(!st.isReg());
+
+    const regular_dir = try joinName(gpa, root, "20261117_100000");
+    defer gpa.free(regular_dir);
+    try mkdirOne(regular_dir);
+    try std.testing.expectEqual(@as(u8, 0), try probeSummaryLock(a, regular_dir));
+}
+
+fn linesPackage(easyconfig: []const u8, status: []const u8, log: []const u8) PackageSummary {
+    return .{ .easyconfig = easyconfig, .unit = "all", .phase = "build", .status = status, .log = log };
+}
+
+fn linesTarget(name: []const u8, status: []const u8, code: i32, counts: []const CountPair, packages: []const PackageSummary) TargetSummary {
+    return .{
+        .name = name,
+        .command = "run",
+        .build_type = "production",
+        .run_id = "r",
+        .list = "list.txt",
+        .log_dir = "logs",
+        .started_at = "2026-01-01T00:00:00Z",
+        .ended_at = "2026-01-01T00:00:01Z",
+        .duration_seconds = 1.5,
+        .exit_code = code,
+        .status = status,
+        .counts = counts,
+        .phases = &.{},
+        .packages = packages,
+    };
+}
+
+test "status --lines lists unfinished packages under each target and keeps the run and target lines" {
+    const gpa = std.testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+
+    const cpu_packages = [_]PackageSummary{
+        linesPackage("Foo-1.0.eb", "success", "foo.log"),
+        linesPackage("Bar-2.0.eb", "failed", "bar.log"),
+        linesPackage("B-3.eb", "pending", ""),
+    };
+    const gpu_packages = [_]PackageSummary{
+        linesPackage("Qux-4.0.eb", "success", "qux.log"),
+    };
+    const cpu_counts = [_]CountPair{
+        .{ .status = "failed", .count = 1 },
+        .{ .status = "pending", .count = 1 },
+        .{ .status = "success", .count = 1 },
+    };
+    const gpu_counts = [_]CountPair{
+        .{ .status = "success", .count = 1 },
+    };
+    try std.testing.expectEqual(@as(usize, 2), unfinishedCount(&cpu_packages));
+    try std.testing.expectEqual(@as(usize, 0), unfinishedCount(&gpu_packages));
+    try std.testing.expect(!unfinishedStatus("success"));
+    try std.testing.expect(unfinishedStatus("failed"));
+    try std.testing.expect(unfinishedStatus("skipped"));
+    try std.testing.expect(unfinishedStatus("pending"));
+    try std.testing.expect(unfinishedStatus("refused"));
+
+    const summary: Summary = .{
+        .schema_version = SCHEMA_VERSION,
+        .kind = "summary",
+        .tool = "eb-pipeline test",
+        .site = "example",
+        .run = "20260102_000000",
+        .updated_at = "2026-01-02T00:00:00Z",
+        .exit_code = 1,
+        .status = "failed",
+        .targets = &.{
+            linesTarget("cpu", "failed", 1, &cpu_counts, &cpu_packages),
+            linesTarget("gpu", "success", 0, &gpu_counts, &gpu_packages),
+        },
+    };
+    const runs = [_]RunEntry{
+        .{ .run = "20260103_000000", .dir = "logs/20260103_000000", .summary = .{ .err = "no summary.json: the run is still going, or ended before writing one" } },
+        .{ .run = "20260102_000000", .dir = "logs/20260102_000000", .summary = .{ .ok = summary } },
+    };
+
+    const plain = try statusText(a, &runs);
+    const shown = try statusTextWith(a, &runs, true);
+    try std.testing.expectEqualStrings(plain, try statusTextWith(a, &runs, false));
+    try std.testing.expect(std.mem.indexOf(u8, plain, "Bar-2.0.eb") == null);
+    try std.testing.expect(std.mem.startsWith(u8, shown, "20260103_000000  no summary.json: the run is still going, or ended before writing one\n"));
+    const bar_line = "    Bar-2.0.eb  failed   bar.log\n";
+    const b_line = "    B-3.eb      pending  -\n";
+    const cpu_at = std.mem.indexOf(u8, shown, "  cpu  ").?;
+    const bar_at = std.mem.indexOf(u8, shown, bar_line).?;
+    const b_at = std.mem.indexOf(u8, shown, b_line).?;
+    const gpu_at = std.mem.indexOf(u8, shown, "  gpu  ").?;
+    try std.testing.expect(cpu_at < bar_at and bar_at < b_at and b_at < gpu_at);
+    try std.testing.expect(std.mem.indexOf(u8, shown, "Foo-1.0.eb") == null);
+    try std.testing.expect(std.mem.indexOf(u8, shown, "Qux-4.0.eb") == null);
+
+    var kept: std.ArrayList(u8) = .empty;
+    var it = std.mem.splitScalar(u8, shown, '\n');
+    while (it.next()) |line| {
+        if (std.mem.startsWith(u8, line, "    ")) continue;
+        try kept.appendSlice(a, line);
+        if (it.index != null) try kept.append(a, '\n');
+    }
+    try std.testing.expectEqualStrings(plain, kept.items);
+
+    const plain_json = try statusJson(a, "logs", &runs);
+    try std.testing.expectEqualStrings(plain_json, try statusJsonWith(a, "logs", &runs, false));
+    try std.testing.expect(std.mem.indexOf(u8, plain_json, "\"lines\"") == null);
+    const js = try statusJsonWith(a, "logs", &runs, true);
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, a, js, .{});
+    const doc = parsed.object;
+    try std.testing.expectEqualStrings("status", doc.get("kind").?.string);
+    const listed = doc.get("runs").?.array.items;
+    try std.testing.expectEqual(@as(usize, 2), listed.len);
+    try std.testing.expect(listed[0].object.get("lines") == null);
+    try std.testing.expect(listed[0].object.get("error") != null);
+    try std.testing.expect(listed[1].object.get("lines") == null);
+    const targets = listed[1].object.get("summary").?.object.get("targets").?.array.items;
+    const cpu_lines = targets[0].object.get("lines").?.array.items;
+    const gpu_lines = targets[1].object.get("lines").?.array.items;
+    try std.testing.expectEqual(@as(usize, 2), cpu_lines.len);
+    try std.testing.expectEqual(@as(usize, 0), gpu_lines.len);
+    try std.testing.expectEqualStrings("Bar-2.0.eb", cpu_lines[0].object.get("easyconfig").?.string);
+    try std.testing.expectEqualStrings("failed", cpu_lines[0].object.get("status").?.string);
+    try std.testing.expectEqualStrings("bar.log", cpu_lines[0].object.get("log").?.string);
+    try std.testing.expectEqualStrings("pending", cpu_lines[1].object.get("status").?.string);
+    try std.testing.expectEqualStrings("", cpu_lines[1].object.get("log").?.string);
+    const cpu_pkgs = targets[0].object.get("packages").?.array.items;
+    try std.testing.expectEqual(@as(usize, 3), cpu_pkgs.len);
+    try std.testing.expectEqualStrings("Foo-1.0.eb", cpu_pkgs[0].object.get("easyconfig").?.string);
+    const lines_at = std.mem.indexOf(u8, js, "\"lines\":").?;
+    const list_at = std.mem.indexOf(u8, js, "\"list\":").?;
+    try std.testing.expect(lines_at < list_at);
+    try std.testing.expectEqual(unfinishedCount(&cpu_packages), cpu_lines.len);
 }

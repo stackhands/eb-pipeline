@@ -1538,13 +1538,14 @@ fn cmdStatus(a: Allocator, args: []const []const u8, env_map: zc.env.Env) !u8 {
     var target: ?[]const u8 = env_map.get("EB_PIPELINE_TARGET");
     var last: u16 = 10;
     var problems_only = false;
+    var lines = false;
     var json_fmt = false;
 
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
         if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
-            _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline status [OPTIONS] --site <SITE>\n\nOptions:\n      --site <SITE>      Site file [env: EB_PIPELINE_SITE=]\n      --target <TARGET>  Limit to one target [env: EB_PIPELINE_TARGET=]\n      --last <N>         Show the last N runs [default: 10]\n      --problems-only    Only show runs that were not clean\n      --format <FORMAT>  Output format: text or json [default: text]\n  -h, --help             Print help\n");
+            _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline status [OPTIONS] --site <SITE>\n\nOptions:\n      --site <SITE>      Site file [env: EB_PIPELINE_SITE=]\n      --target <TARGET>  Limit to one target [env: EB_PIPELINE_TARGET=]\n      --last <N>         Show the last N runs [default: 10]\n      --problems-only    Only show runs that were not clean\n      --lines            Under each target, list packages whose status is not success\n      --format <FORMAT>  Output format: text or json [default: text]\n  -h, --help             Print help\n");
             return eb.Exit.ok;
         } else if (matchFlagName(arg, "--site")) {
             site_path = takeFlagVal(args, &i, "--site") orelse return failUsage("--site requires a value");
@@ -1559,6 +1560,8 @@ fn cmdStatus(a: Allocator, args: []const []const u8, env_map: zc.env.Env) !u8 {
             last = parsed;
         } else if (std.mem.eql(u8, arg, "--problems-only")) {
             problems_only = true;
+        } else if (std.mem.eql(u8, arg, "--lines")) {
+            lines = true;
         } else if (matchFlagName(arg, "--format")) {
             const raw = takeFlagVal(args, &i, "--format") orelse return failUsage("--format requires a value");
             if (std.mem.eql(u8, raw, "text")) {
@@ -1596,9 +1599,9 @@ fn cmdStatus(a: Allocator, args: []const []const u8, env_map: zc.env.Env) !u8 {
     }
 
     const output = if (json_fmt)
-        try summary_mod.statusJson(a, root, runs)
+        try summary_mod.statusJsonWith(a, root, runs, lines)
     else
-        try summary_mod.statusText(a, runs);
+        try summary_mod.statusTextWith(a, runs, lines);
     if (try eb.writeStdoutChecked(a, output)) |e| return failWith(eb.Exit.failed, e);
     return eb.Exit.ok;
 }
@@ -1722,6 +1725,7 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
     var plan_out: ?[]const u8 = null;
     var metrics_file: ?[]const u8 = null;
     var shard_plan: ?[]const u8 = null;
+    var pull = false;
     var dry_run = false;
     var oom_preflight = false;
     var oom_node: ?[]const u8 = null;
@@ -1736,7 +1740,7 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
     while (i < args.len) : (i += 1) {
         const arg = args[i];
         if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
-            _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline run [OPTIONS] --site <SITE> --target <TARGET> --build-type <BUILD_TYPE>\n\nOptions:\n      --site <SITE>              Site file [env: EB_PIPELINE_SITE=]\n      --list <LIST>              Build list or easystack [env: EB_PIPELINE_LIST=]\n      --package-plan <DIR>       Package plan directory\n      --verify-package-plan      Verify package plan checksums\n      --target <TARGET>          Target name [env: EB_PIPELINE_TARGET=]\n      --build-type <BUILD_TYPE>  Build type [env: EB_PIPELINE_BUILD_TYPE=]\n      --run-id <RUN_ID>          Run identifier [env: EB_PIPELINE_RUN_ID=]\n      --log-stamp <LOG_STAMP>    Log directory stamp [env: EB_PIPELINE_LOG_STAMP=]\n      --result <FILE>            Write run result JSON to FILE\n      --plan-out <FILE>          Write plan JSON to FILE before running\n      --metrics-file <FILE>      Write Prometheus metrics textfile to FILE\n      --shard-plan <DIR>         Precomputed shard plan directory\n      --dry-run                  Print planned commands without executing\n      --oom-preflight            Check for known OOM recipes before building\n      --node <SPEC>              Node memory spec for --oom-preflight\n      --summary <FILE>           Append one row per line of the result to FILE\n      --resume-result <FILE>     Resume from a previous run result JSON\n      --verify-install           Verify installed binaries before starting\n      --check-licences           Run check --licences before starting\n      --check-built-sources      Run check --built-sources before starting\n      --offline-bundle <DIR>     Offline bundle directory\n      --require-offline          Refuse to run without an offline bundle\n      --force <EASYCONFIG>       Add -f to lines starting with this easyconfig name\n  -h, --help                     Print help\n");
+            _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline run [OPTIONS] --site <SITE> --target <TARGET> --build-type <BUILD_TYPE>\n\nOptions:\n      --site <SITE>              Site file [env: EB_PIPELINE_SITE=]\n      --list <LIST>              Build list or easystack [env: EB_PIPELINE_LIST=]\n      --package-plan <DIR>       Package plan directory\n      --verify-package-plan      Verify package plan checksums\n      --target <TARGET>          Target name [env: EB_PIPELINE_TARGET=]\n      --build-type <BUILD_TYPE>  Build type [env: EB_PIPELINE_BUILD_TYPE=]\n      --run-id <RUN_ID>          Run identifier [env: EB_PIPELINE_RUN_ID=]\n      --log-stamp <LOG_STAMP>    Log directory stamp [env: EB_PIPELINE_LOG_STAMP=]\n      --result <FILE>            Write run result JSON to FILE\n      --plan-out <FILE>          Write plan JSON to FILE before running\n      --metrics-file <FILE>      Write Prometheus metrics textfile to FILE\n      --shard-plan <DIR>         Precomputed shard plan directory\n      --pull                     Build the --shard-plan through a node agent that pulls tasks\n      --dry-run                  Print planned commands without executing; with --resume-result, print a resume preview\n      --oom-preflight            Check for known OOM recipes before building\n      --node <SPEC>              Node memory spec for --oom-preflight\n      --summary <FILE>           Append one row per line of the result to FILE\n      --resume-result <FILE>     Resume from a previous run result JSON; with --dry-run, print a resume preview\n      --verify-install           Verify installed binaries before starting\n      --check-licences           Run check --licences before starting\n      --check-built-sources      Run check --built-sources before starting\n      --offline-bundle <DIR>     Offline bundle directory\n      --require-offline          Refuse to run without an offline bundle\n      --force <EASYCONFIG>       Add -f to lines starting with this easyconfig name\n  -h, --help                     Print help\n");
             return eb.Exit.ok;
         } else if (matchFlagName(arg, "--site")) {
             site_path = takeFlagVal(args, &i, "--site") orelse return failUsage("--site requires a value");
@@ -1768,6 +1772,8 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
             metrics_file = takeFlagVal(args, &i, "--metrics-file") orelse return failUsage("--metrics-file requires a value");
         } else if (matchFlagName(arg, "--shard-plan")) {
             shard_plan = takeFlagVal(args, &i, "--shard-plan") orelse return failUsage("--shard-plan requires a value");
+        } else if (std.mem.eql(u8, arg, "--pull")) {
+            pull = true;
         } else if (std.mem.eql(u8, arg, "--dry-run")) {
             dry_run = true;
         } else if (std.mem.eql(u8, arg, "--oom-preflight")) {
@@ -1792,7 +1798,6 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
         }
     }
 
-    if (dry_run and resume_result != null) return failUsage("the argument '--dry-run' cannot be used with '--resume-result <FILE>'");
     if (oom_preflight and oom_node == null) return failUsage("--oom-preflight requires --node");
     if (oom_node != null and !oom_preflight) return failUsage("--node requires --oom-preflight");
     if (summary_path != null and result_path == null) return failUsage("--summary requires --result");
@@ -1842,6 +1847,7 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
         plan_out,
         metrics_file,
         shard_plan,
+        pull,
         dry_run,
         oom_node,
         resume_result,
@@ -1875,6 +1881,7 @@ fn cmdRunInner(
     plan_out: ?[]const u8,
     metrics_file: ?[]const u8,
     shard_plan: ?[]const u8,
+    pull: bool,
     dry_run: bool,
     oom_node: ?[]const u8,
     resume_result: ?[]const u8,
@@ -2091,8 +2098,10 @@ fn cmdRunInner(
         .package_plan_input = pkg_input,
         .verify_package_plan = verify_pkg_plan,
     };
+    const resume_preview = dry_run and resume_result != null;
+    planner.scope.resume_preview = resume_preview;
 
-    if (!dry_run) {
+    if (!dry_run or resume_preview) {
         if (try tools.checkVersions(a, &s, false, env_map, envp)) |prob| {
             return failUsage(prob);
         }
@@ -2103,13 +2112,19 @@ fn cmdRunInner(
         }
     }
 
-    if (resume_result != null and !dry_run and s.resumeOn() == null) {
+    if (resume_result != null and s.resumeOn() == null) {
         return failUsage("--resume-result needs [resume] enabled = true");
     }
-    const saved_units: ?[]const plan_mod.Unit = if (shard_plan) |spd| switch (try plan_mod.readUnits(a, spd)) {
+    if (pull and shard_plan == null) return failUsage("--pull needs --shard-plan");
+    if (pull and !std.mem.eql(u8, try fill_mod.workerName(a, eff_run_id), eff_run_id)) return failUsage("--pull needs a --run-id of at most 64 letters, digits, '.', '_' and '-'");
+    const read_units: ?[]const plan_mod.Unit = if (shard_plan) |spd| switch (try plan_mod.readUnits(a, spd)) {
         .ok => |u| u,
         .err => |f| return failWith(f.code, f.msg),
     } else null;
+    const saved_units: ?[]const plan_mod.Unit = if (pull) switch (try pullUnit(a, read_units.?)) {
+        .ok => |u| u,
+        .err => |msg| return failUsage(msg),
+    } else read_units;
 
     run_mod.installHandlers();
 
@@ -2155,17 +2170,15 @@ fn cmdRunInner(
     var prior_val: ?resume_mod.Prior = null;
     var resume_refused: ?[]const u8 = null;
     if (resume_result) |rp| {
-        if (!dry_run) {
-            switch (try resume_mod.load(a, rp)) {
-                .ok => |p| prior_val = p,
-                .err => |e| {
-                    if (e.code == eb.Exit.refused) {
-                        resume_refused = e.msg;
-                    } else {
-                        return failWith(e.code, e.msg);
-                    }
-                },
-            }
+        switch (try resume_mod.load(a, rp)) {
+            .ok => |p| prior_val = p,
+            .err => |e| {
+                if (e.code == eb.Exit.refused) {
+                    resume_refused = e.msg;
+                } else {
+                    return failWith(e.code, e.msg);
+                }
+            },
         }
     }
 
@@ -2174,6 +2187,7 @@ fn cmdRunInner(
     var res = try run_mod.run(a, &planner, lines, &.{
         .dry_run = dry_run,
         .shard_units = saved_units,
+        .pull_plan = if (pull) shard_plan else null,
         .oom_node = oom_node,
         .resume_prior = if (prior_val) |*pv| pv else null,
         .resume_refused = resume_refused,
@@ -3561,6 +3575,112 @@ fn cmdRunBatch(a: Allocator, args: []const []const u8, env_map: zc.env.Env) !u8 
     };
 }
 
+const PullUnit = union(enum) { ok: []const plan_mod.Unit, err: []const u8 };
+
+/// The units of a shard plan as one unit named `pull`.
+/// `schedule.json` orders the builds, so the units are not separate allocations.
+/// Units that do not share one role are refused.
+fn pullUnit(a: Allocator, units: []const plan_mod.Unit) Allocator.Error!PullUnit {
+    if (units.len == 0) return .{ .ok = units };
+    var lines: std.ArrayList(list_mod.ListLine) = .empty;
+    var exec_lines: std.ArrayList(list_mod.ListLine) = .empty;
+    var materialized = false;
+    var footprint: ?u64 = null;
+    var missing: u32 = 0;
+    for (units) |u| {
+        if (u.role != units[0].role) {
+            return .{ .err = "--pull needs a shard plan whose units build on one kind of node; this plan has CPU prerequisites" };
+        }
+        if (u.exec_lines != null) materialized = true;
+        if (u.footprint) |f| {
+            footprint = (footprint orelse 0) +| f;
+        } else {
+            missing +|= 1;
+        }
+        for (u.lines, 0..) |line, i| {
+            try lines.append(a, line);
+            try exec_lines.append(a, u.execLine(i));
+        }
+    }
+    const one = try a.alloc(plan_mod.Unit, 1);
+    one[0] = .{
+        .name = "pull",
+        .kind = .shard,
+        .role = units[0].role,
+        .lines = try lines.toOwnedSlice(a),
+        .footprint = footprint,
+        .missing_footprints = missing,
+        .exec_lines = if (materialized) try exec_lines.toOwnedSlice(a) else null,
+    };
+    return .{ .ok = one };
+}
+
+fn bareUnit(name: []const u8, kind: plan_mod.UnitKind, role: resolve.Role) plan_mod.Unit {
+    return .{ .name = name, .kind = kind, .role = role, .lines = &.{} };
+}
+
+test "pull refuses a plan whose units do not share a role" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const units = [_]plan_mod.Unit{
+        bareUnit("cpu-prerequisites", .cpu_prerequisites, .cpu),
+        bareUnit("saved-01", .shard, .build),
+    };
+    const got = try pullUnit(arena.allocator(), &units);
+    try std.testing.expect(got == .err);
+    try std.testing.expect(std.mem.indexOf(u8, got.err, "CPU prerequisites") != null);
+}
+
+test "pull reserves the sum of present footprints and one default for each missing one" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var first = bareUnit("saved-01", .shard, .build);
+    var second = bareUnit("saved-02", .shard, .build);
+    first.footprint = 111;
+    second.footprint = 222;
+    const units = [_]plan_mod.Unit{ first, second };
+    const got = try pullUnit(arena.allocator(), &units);
+    try std.testing.expect(got == .ok);
+    try std.testing.expectEqual(@as(u64, 333), got.ok[0].admittedFootprint(10));
+    second.footprint = null;
+    const mixed = [_]plan_mod.Unit{ first, second };
+    const part = try pullUnit(arena.allocator(), &mixed);
+    try std.testing.expectEqual(@as(u64, 121), part.ok[0].admittedFootprint(10));
+    first.footprint = null;
+    const none = [_]plan_mod.Unit{ first, second };
+    const empty = try pullUnit(arena.allocator(), &none);
+    try std.testing.expectEqual(@as(u64, 20), empty.ok[0].admittedFootprint(10));
+    first.footprint = std.math.maxInt(u64);
+    second.footprint = 1;
+    const overflow = [_]plan_mod.Unit{ first, second };
+    const capped = try pullUnit(arena.allocator(), &overflow);
+    try std.testing.expectEqual(std.math.maxInt(u64), capped.ok[0].admittedFootprint(10));
+}
+
+test "a unit with no footprint admits one default" {
+    const bare = bareUnit("all", .all, .build);
+    try std.testing.expectEqual(@as(u64, 500), bare.admittedFootprint(500));
+    try std.testing.expectEqual(@as(u64, 0), bare.admittedFootprint(null));
+    var present = bare;
+    present.footprint = 111;
+    try std.testing.expectEqual(@as(u64, 111), present.admittedFootprint(500));
+}
+
+test "pull collapses units that share a role into one" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const units = [_]plan_mod.Unit{
+        bareUnit("saved-01", .shard, .build),
+        bareUnit("saved-02", .shard, .build),
+    };
+    const got = try pullUnit(arena.allocator(), &units);
+    try std.testing.expect(got == .ok);
+    try std.testing.expectEqual(@as(usize, 1), got.ok.len);
+    try std.testing.expectEqualStrings("pull", got.ok[0].name);
+    try std.testing.expect(got.ok[0].role == .build);
+    try std.testing.expect(got.ok[0].kind == .shard);
+}
+
 // ---------- Subcommand: run-fill (hidden internal node agent) ----------
 
 fn fillNumber(comptime T: type, text: []const u8) ?T {
@@ -3573,7 +3693,7 @@ fn cmdRunFill(a: Allocator, args: []const []const u8, env_map: zc.env.Env) !u8 {
     var plan_dir: ?[]const u8 = null;
     var worker: ?[]const u8 = null;
     var cores: ?u32 = null;
-    var opts: fill_mod.Options = .{ .spec_path = null, .report_path = "", .plan_dir = "", .worker = "", .cores = 0 };
+    var opts: fill_mod.Options = .{ .spec_path = null, .report_path = "", .plan_dir = "", .worker = "" };
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
@@ -3617,8 +3737,8 @@ fn cmdRunFill(a: Allocator, args: []const []const u8, env_map: zc.env.Env) !u8 {
     opts.report_path = report_path orelse return failUsage("--report is required");
     opts.plan_dir = plan_dir orelse return failUsage("--plan-dir is required");
     opts.worker = worker orelse return failUsage("--worker is required");
-    opts.cores = cores orelse return failUsage("--cores is required");
-    if (opts.cores == 0) return failUsage("--cores is at least 1");
+    opts.cores = cores;
+    if (cores != null and cores.? == 0) return failUsage("--cores is at least 1");
     if (opts.lease_s == 0) return failUsage("--lease is at least 1");
     return switch (try fill_mod.execute(a, opts, env_map)) {
         .ok => |c| c,
@@ -3653,6 +3773,7 @@ test "import all Phase 4A/4B modules for unit test discovery" {
     _ = closure_mod;
     _ = completions_mod;
     _ = run_mod;
+    _ = @import("worker_status.zig");
     _ = watch_mod;
     _ = @import("lint.zig");
     _ = @import("select.zig");

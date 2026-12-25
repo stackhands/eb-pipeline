@@ -120,11 +120,19 @@ pub const Unit = struct {
     role: resolve.Role,
     lines: []const list_mod.ListLine,
     footprint: ?u64 = null,
+    missing_footprints: u32 = 0,
     /// The lines `eb` runs, one for each of `lines`, when `stack shard
     /// --materialize` wrote the unit's `.local.list`. `lines` stays the
     /// line's identity, for logs, selection and resume.
     exec_lines: ?[]const list_mod.ListLine = null,
     waves: []const []const usize = &.{},
+
+    /// An uncollapsed unit leaves `missing_footprints` at 0, so a null footprint is one default.
+    pub fn admittedFootprint(self: *const Unit, default_footprint: ?u64) u64 {
+        const d = default_footprint orelse 0;
+        if (self.footprint == null and self.missing_footprints == 0) return d;
+        return (self.footprint orelse 0) +| (d *| @as(u64, self.missing_footprints));
+    }
 
     /// The line `eb` runs for `lines[i]`.
     pub fn execLine(self: *const Unit, i: usize) list_mod.ListLine {
@@ -321,6 +329,9 @@ pub const Planner = struct {
             sd
         else
             try std.fmt.allocPrint(a, "{s}/shards", .{self.site().filesystems.scratch});
+        if (self.scope.resume_preview) {
+            return try std.fmt.allocPrint(a, "{s}/.resume-preview/{s}-resume-preview", .{ std.mem.trimEnd(u8, base, "/"), self.scope.run_id });
+        }
         return try std.fmt.allocPrint(a, "{s}/{s}", .{ std.mem.trimEnd(u8, base, "/"), self.scope.run_id });
     }
 
@@ -1241,6 +1252,51 @@ pub const Planner = struct {
                 spec.waves.len,
                 spec.concurrency,
             }),
+        } };
+    }
+
+    /// The allocation of a run that pulls its tasks: the node agent, which
+    /// asks `eb-stack stack fill` what to build and reads the items of the
+    /// batch's spec file.
+    pub fn buildFillCmd(
+        self: *const Planner,
+        a: Allocator,
+        unit: *const Unit,
+        batch: *const BuildBatch,
+        runner_bin: []const u8,
+        plan_dir: []const u8,
+        worker: []const u8,
+    ) !Result(Cmd) {
+        const role = unit.role;
+        const dir = try self.batchDir(a, unit.name, batch.index);
+        const inner = [_][]const u8{
+            runner_bin,
+            "run-fill",
+            "--spec",
+            try std.fs.path.join(a, &.{ dir, "spec.json" }),
+            "--report",
+            try std.fs.path.join(a, &.{ dir, "report.json" }),
+            "--plan-dir",
+            plan_dir,
+            "--worker",
+            worker,
+            "--eb-stack",
+            tools.Tool.eb_stack.bin(self.site()),
+        };
+        var env = try self.scope.hardwareEnv(a, role);
+        const re = try self.routeEnv(a, role, "build");
+        try env.extend(a, &re);
+        const w = switch (try self.wrapped(a, role, "build", &inner, true)) {
+            .ok => |v| v,
+            .err => |f| return .{ .err = f },
+        };
+        var total_lines: usize = 0;
+        for (batch.waves) |wave| total_lines += wave.len;
+        return .{ .ok = .{
+            .name = try std.fmt.allocPrint(a, "build-fill:{s}", .{unit.name}),
+            .argv = w,
+            .env = env,
+            .note = try std.fmt.allocPrint(a, "node agent {s} pulls up to {d} line(s) from {s}", .{ worker, total_lines, plan_dir }),
         } };
     }
 
@@ -2224,7 +2280,7 @@ pub fn buildPlan(
         } else {
             var cmds: std.ArrayList(Cmd) = .empty;
             for (units) |u| {
-                const fp = u.footprint orelse adm.default_footprint orelse 0;
+                const fp = u.admittedFootprint(adm.default_footprint);
                 switch (try p.admissionCmd(a, u.name, fp)) {
                     .ok => |c| try cmds.append(a, c),
                     .err => |f| return .{ .err = f },
@@ -2428,6 +2484,72 @@ fn execArgsMatch(listed: []const []const u8, exec: []const []const u8) bool {
     }
     if (j == exec.len) return true;
     return j + 1 == exec.len and std.mem.startsWith(u8, exec[j], "--robot-paths=");
+}
+
+test "Planner.shardDir keeps a resume preview beside the run shard directory" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const target = schema.Target{ .name = "cpu" };
+    const targets = [_]schema.Target{target};
+    const explicit = schema.Site{
+        .schema_version = 1,
+        .kind = "site",
+        .site = .{ .name = "t" },
+        .scheduler = .{ .kind = "local" },
+        .targets = &targets,
+        .filesystems = .{
+            .scratch = "/scratch",
+            .tmp = "/tmp",
+            .build_path = "/build",
+            .install_root = "/opt/sw",
+            .log_root = "/opt/logs",
+            .shard_dir = "/scratch/shards/",
+        },
+        .modules = .{ .init = &.{} },
+    };
+    var scope = resolve.Scope{
+        .site = &explicit,
+        .target = &explicit.targets[0],
+        .run_id = "r1",
+        .log_stamp = "20260101_000000",
+    };
+    var planner = Planner.init(scope, "lists/build.list");
+    try std.testing.expectEqualStrings("/scratch/shards/r1", try planner.shardDir(arena));
+    planner.scope.resume_preview = true;
+    try std.testing.expectEqualStrings("/scratch/shards/.resume-preview/r1-resume-preview", try planner.shardDir(arena));
+
+    const fallback = schema.Site{
+        .schema_version = 1,
+        .kind = "site",
+        .site = .{ .name = "t" },
+        .scheduler = .{ .kind = "local" },
+        .targets = &targets,
+        .filesystems = .{
+            .scratch = "/scratch",
+            .tmp = "/tmp",
+            .build_path = "/build",
+            .install_root = "/opt/sw",
+            .log_root = "/opt/logs",
+        },
+        .modules = .{ .init = &.{} },
+    };
+    scope = .{
+        .site = &fallback,
+        .target = &fallback.targets[0],
+        .run_id = "r1",
+        .log_stamp = "20260101_000000",
+    };
+    planner = Planner.init(scope, "lists/build.list");
+    try std.testing.expectEqualStrings("/scratch/shards/r1", try planner.shardDir(arena));
+    planner.scope.resume_preview = true;
+    const preview_dir = try planner.shardDir(arena);
+    try std.testing.expectEqualStrings("/scratch/shards/.resume-preview/r1-resume-preview", preview_dir);
+    planner.scope.resume_preview = false;
+    planner.scope.run_id = "r1-resume-preview";
+    const live_suffixed = try planner.shardDir(arena);
+    try std.testing.expectEqualStrings("/scratch/shards/r1-resume-preview", live_suffixed);
+    try std.testing.expect(!std.mem.eql(u8, preview_dir, live_suffixed));
 }
 
 test "a local line carries the options of its list line and one robot path" {

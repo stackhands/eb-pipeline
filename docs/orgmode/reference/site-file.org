@@ -292,7 +292,7 @@ With =exclude_option=, a line is planned for a target when =option= names it (or
 | =install_root=               | string          | required           | The install prefix of a target that sets no =site_prefix=; not empty.                                                                                                                        |
 | =export_install_vars=        | string          | =single=           | =single= exports =EASYBUILD_INSTALLPATH=; =split= exports =EASYBUILD_INSTALLPATH_SOFTWARE= and =EASYBUILD_INSTALLPATH_MODULES= from the target's =software_root= and =modules_root= instead. |
 | =log_root=                   | string          | required           | The root of the log tree, which holds a directory =LOG_STAMP/TARGET= for each run, and the locks of its rotation; not empty.                                                                 |
-| =shard_dir=                  | string          | =<scratch>/shards= | Where =stack shard= writes, in a directory per run id.                                                                                                                                       |
+| =shard_dir=                  | string          | =<scratch>/shards= | Where =stack shard= writes, in a directory per run id. A resume preview writes into =.resume-preview/RUN_ID-resume-preview= under it.                                                                                                                                       |
 | =read_only_installdir=       | boolean         | =false=            | =true= exports =EASYBUILD_READ_ONLY_INSTALLDIR=.                                                                                                                                             |
 | =read_only_installdir_value= | string          | =1=                | The value of =EASYBUILD_READ_ONLY_INSTALLDIR=.                                                                                                                                               |
 | =configs_repo=               | string          | none               | Exported as =EB_PIPELINE_CONFIGS_REPO=; EasyBuild refuses an =EASYBUILD_= variable that is not one of its options.                                                                                                                                                                |
@@ -390,25 +390,29 @@ A record that another writer has replaced since, such as a =forecast= or =waitin
 
 *** Is Slurm waiting, or is the build just quiet?
 
-The admission anchor holds the run's inode reservations. It does not build
-anything or report build progress. Leave it alone while the run is active.
-For a live Slurm run, the console reports phase launches and their combined
-stdout/stderr log paths. When the launcher reports a pending allocation, or
-the worker starts and reports its allocation and step ID, the console
-prints those events separately from the anchor. Grouped builds also show
-the directory of their per-build logs.
+The admission anchor holds the run's inode reservations.
+It is a reservation holder and not a build worker.
+Leave it alone while the run is active.
+A live Slurm run prints each phase launch.
+That line names the path of the combined stdout and stderr log.
+A queued allocation is printed when the launcher reports it.
+The console repeats that job every 15 minutes with the minutes it has waited.
+The repeat stops when a worker starts inside the first 64 KiB of the log.
+A worker that starts prints its job id and its step id.
+Those lines are separate from the anchor.
+A grouped build also prints the directory of its per-build logs.
+A local run prints none of these lines.
 
-- A queued allocation: the console repeats it every 15 minutes with the
-  time queued, until a worker starts. Inspect its reason with =squeue --jobs=<job-id>=
-  or =scontrol show job <job-id>=. Query the account and Slurm cluster
-  that Jenkins uses.
-- A started worker: follow its reported log with =tail -F=. For a step
-  in an existing allocation, use =squeue --steps --jobs=<job-id>=;
-  ordinary =squeue= does not list each step as a separate job.
-- No worker reported: check the last phase and any admission retry before
-  concluding that Slurm is out of nodes. A later command may not have
-  been submitted, and some launchers emit no queue message. Use =sacct=
-  for recently completed workers. A quiet log alone is not a stall.
+- =squeue --jobs=<job-id> --format=%r= shows why a job is queued.
+  =scontrol show job <job-id>= shows the same job.
+- Follow a started worker with =tail -F= on the log named in the line.
+  A step is listed by =squeue --steps --jobs=<job-id>=.
+  Ordinary =squeue= lists the job.
+- When no worker line appears, check the last phase and any admission retry.
+  A later command may still be unsubmitted.
+  Some launchers emit no queue message.
+  =sacct= shows a worker that has already finished.
+  A quiet log alone does not show that Slurm is out of nodes.
 
 ** =[shards]=
 
@@ -446,7 +450,9 @@ A shard list holds lines of the input list only, so a line whose dependencies ar
 
 Set =enabled= to record the input identity of a run and to allow =run --resume-result FILE=.
 The identity is the file =eb-stack stack order --hashes-out= writes.
+With =--dry-run= and =--resume-result=, =run= prints a resume preview and records the identity under a directory whose name ends in =-resume-preview=.
 =run= refuses to resume when that digest differs from the one in =FILE=, or when =stack order= reports =incomplete= other than 0.
+A resume preview exits 78 for that same mismatch and writes no result file.
 A unit is skipped only when every line of it succeeded in =FILE= and every module file that line declared is still present.
 =cpu-prerequisites=, =prelude= and =all= are prefixes: a prefix that cannot be skipped blocks every later unit.
 Without the table, or with =enabled= false, a run records no identity and =--resume-result= is refused.

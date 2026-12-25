@@ -38,6 +38,41 @@ Let each node of a build campaign pull the tasks that fit it, instead of giving 
    Each agent writes its report after every task, in the form ={"items": [{"stem", "exit_code", "duration_ms"}]}=.
    The shared state of the campaign is =schedule-state.json= in the plan directory.
 
+** Pull from =eb-pipeline run=
+
+=run --shard-plan DIR --pull= starts the agent for you, inside the allocation the site file describes:
+
+#+begin_src bash
+eb-pipeline run --site site.toml --list list.txt --target cpu \
+  --build-type production --shard-plan "$PLAN_DIR" --pull
+#+end_src
+
+The run fetches sources, asks for admission, and writes its result.
+Those steps stay as they are without =--pull=.
+The build step is one allocation with the agent in it.
+Each task runs the command the run would start for that line.
+Hooks, staged rebuilds and log paths stay as the site file sets them.
+The agent takes its cores from a positive =SLURM_CPUS_ON_NODE=, or from the cores it may run on.
+A core count of 0 from =SLURM_CPUS_ON_NODE= is not used.
+The cores the agent may run on are stated as at least 1 core and at most 4294967295.
+On Linux that count is the number of bits set in the process affinity mask.
+It takes its memory from a positive =SLURM_MEM_PER_NODE=.
+A memory size of 0 from =SLURM_MEM_PER_NODE= is not stated.
+An explicit =--mem-mb 0= is stated as 0.
+Its worker name is the run id.
+=--pull= refuses a run id longer than 64 characters, or one with a character other than a letter, a digit, =.=, =_= and =-=.
+The pulled unit reserves the sum of the footprints that are present, and one =default_footprint= for each unit that has none.
+Start one such run per node, each with its own =--run-id=.
+The runs share the plan.
+A line that another node built is =skipped= in this run's result.
+When the agent exits 0, the note says another node built the line, or that it was built before this run.
+When the agent fails, the note names the agent's exit.
+A plan with CPU prerequisites is refused.
+Its units build on two kinds of node.
+A line that no task of =schedule.json= names is refused.
+A task of =schedule.json= that names two lines of this run is refused.
+=--dry-run= prints the per-line commands and leaves the agent unstarted.
+
 ** What the agent sets
 
 Each task is one =eb= process with the arguments of its line in =schedule.json=.
@@ -55,10 +90,10 @@ Each task is one =eb= process with the arguments of its line in =schedule.json=.
 | =--plan-dir DIR=  | Directory of =schedule.json= and the shared state                          | required   |
 | =--report FILE=   | Where the agent writes its report                                          | required   |
 | =--worker NAME=   | Name of this node in the shared state                                      | required   |
-| =--cores N=       | Cores of the allocation                                                    | required   |
+| =--cores N=       | Cores of the allocation                                                    | a positive =SLURM_CPUS_ON_NODE=, else at least 1 and at most 4294967295 cores the agent may run on |
 | =--log-dir DIR=   | Directory of the task logs                                                 | required without =--spec= |
 | =--spec FILE=     | Items to run in place of plain =eb= calls: ={"tasks": [{"task", "stem", "argv", "env", "log_path"}]}= | none |
-| =--mem-mb N=      | Memory of the allocation                                                   | not stated |
+| =--mem-mb N=      | Memory of the allocation                                                   | a positive =SLURM_MEM_PER_NODE= |
 | =--walltime-s N=  | Seconds the allocation runs; a task that would end later is not started    | not stated |
 | =--lease N=       | Seconds after which a silent node loses its tasks                          | 600        |
 | =--poll N=        | Seconds between calls while no build ended                                 | 30         |

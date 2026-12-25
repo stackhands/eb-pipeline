@@ -1,6 +1,5 @@
-//! Report actual Slurm allocations/steps without guessing from job names or
-//! polling the controller. The worker writes its identity into the same stream
-//! as the build; the parent relays just status lines to the console.
+//! The controller is never queried, and job names are not a worker identity.
+//! The parent copies only a status line from the build log to the console.
 const std = @import("std");
 const linux = std.os.linux;
 const zc = @import("zig_common");
@@ -24,8 +23,7 @@ fn stepId(s: []const u8) bool {
         std.mem.eql(u8, s, "extern") or std.mem.eql(u8, s, "interactive") or std.mem.eql(u8, s, "-");
 }
 
-/// True when `argv` is a command the live runner wrapped in the in-allocation
-/// status handshake, which it does only for a Slurm launch.
+/// The live runner adds this handshake only for a Slurm launch.
 pub fn wraps(argv: []const []const u8) bool {
     if (argv.len < 2) return false;
     for (argv[0 .. argv.len - 1], argv[1..]) |sub, delimiter| {
@@ -60,7 +58,7 @@ fn parse(raw: []const u8) ?Event {
         const job = fields[0..at];
         const step = fields[at + sep.len ..];
         if (jobId(job) and stepId(step)) return .{ .started = .{ .job = job, .step = step } };
-    } else if (std.mem.startsWith(u8, line, waiting) and std.mem.endsWith(u8, line, reason)) {
+    } else if (line.len > waiting.len + reason.len and std.mem.startsWith(u8, line, waiting) and std.mem.endsWith(u8, line, reason)) {
         const job = line[waiting.len .. line.len - reason.len];
         if (jobId(job)) return .{ .queued = job };
     }
@@ -80,7 +78,6 @@ pub const Watch = struct {
     queued_at: u128 = 0,
     next_reminder: u128 = 0,
 
-    /// Whole minutes queued when a reminder falls due at `now`, else null.
     fn reminderDue(self: *Watch, now: u128) ?u64 {
         if (!self.queued_seen or self.started_seen or now < self.next_reminder) return null;
         self.next_reminder = now +| remind_every;
@@ -92,14 +89,14 @@ pub const Watch = struct {
         const now = eb.monoNanos();
         if (!force and now < self.next_check) return;
         self.next_check = now +| std.time.ns_per_s;
-        if (self.reminderDue(now)) |minutes| {
+        defer if (self.reminderDue(now)) |minutes| {
             const job = self.queued_job[0..self.queued_len];
             eb.logPrint("INFO [worker] {s}: Slurm job {s} still queued after {d} min, no worker started; reason: squeue --jobs={s} --format=%r; log: {s}", .{
                 self.command, job, minutes, job, self.path,
             });
-        }
+        };
         // Landmarks occur before worker output. Bound the read; never copy
-        // general build output (which may contain credentials) to Jenkins.
+        // general build output (which may contain credentials) to the console.
         var buf: [64 * 1024]u8 = undefined;
         const n = linux.pread(self.fd, &buf, buf.len, 0);
         if (linux.errno(n) != .SUCCESS or n <= self.bytes_seen) return;
@@ -131,13 +128,36 @@ pub const Watch = struct {
 
 test "recognize only explicit scheduler and validated worker identities" {
     const t = std.testing;
-    try t.expectEqualStrings("104", parse("srun: job 104 queued and waiting for resources").?.queued);
+    const queued = "srun: job 104 queued and waiting for resources";
+    try t.expectEqual(@as(usize, 46), queued.len);
+    try t.expectEqualStrings("104", parse(queued).?.queued);
     const worker = parse(marker ++ "104 step=0").?.started;
     try t.expectEqualStrings("104", worker.job);
     try t.expectEqualStrings("0", worker.step);
     try t.expectEqualStrings("104", parse("0: " ++ marker ++ "104 step=0").?.started.job);
     try t.expect(parse(marker ++ "104 step=0 extra") == null);
     try t.expect(parse("srun: job 0104 queued and waiting for resources") == null);
+    try t.expectEqual(@as(usize, 10), waiting.len);
+    try t.expectEqual(@as(usize, 33), reason.len);
+    try t.expectEqual(@as(usize, 43), waiting.len + reason.len);
+    const no_job = "srun: job queued and waiting for resources";
+    try t.expectEqual(@as(usize, 42), no_job.len);
+    try t.expectEqual(@as(usize, 9), no_job.len - reason.len);
+    try t.expect(waiting.len > no_job.len - reason.len);
+    try t.expect(parse(no_job) == null);
+    const empty_job = waiting ++ reason;
+    try t.expectEqual(@as(usize, 43), empty_job.len);
+    try t.expect(parse(empty_job) == null);
+    const one = "srun: job 1 queued and waiting for resources";
+    try t.expectEqual(@as(usize, 44), one.len);
+    try t.expectEqualStrings("1", parse(one).?.queued);
+    const zero = "srun: job 0 queued and waiting for resources";
+    try t.expectEqual(@as(usize, 44), zero.len);
+    try t.expect(parse(zero) == null);
+    try t.expect(parse(waiting ++ "x" ++ reason) == null);
+    const ones20 = "11111111111111111111";
+    try t.expectEqualStrings(ones20, parse(waiting ++ ones20 ++ reason).?.queued);
+    try t.expect(parse(waiting ++ ones20 ++ "1" ++ reason) == null);
     try t.expect(parse("anchor job 104 holds the inode reservations of this run") == null);
 }
 
@@ -150,8 +170,14 @@ test "a queued allocation is repeated at the interval until a worker starts" {
     w.next_reminder = 1 + remind_every;
     try t.expect(w.reminderDue(remind_every) == null);
     try t.expectEqual(@as(?u64, 15), w.reminderDue(1 + remind_every));
+    try t.expectEqual(@as(u128, 1 + 2 * remind_every), w.next_reminder);
     try t.expect(w.reminderDue(2 + remind_every) == null);
+    try t.expectEqual(@as(u128, 1 + 2 * remind_every), w.next_reminder);
     try t.expectEqual(@as(?u64, 30), w.reminderDue(1 + 2 * remind_every));
+    try t.expectEqual(@as(u128, 1 + 3 * remind_every), w.next_reminder);
+    var late = Watch{ .fd = -1, .command = "build:x", .path = "x.log", .queued_seen = true, .queued_at = 1, .next_reminder = 1 + remind_every };
+    try t.expectEqual(@as(?u64, 15), late.reminderDue(2 + remind_every));
+    try t.expectEqual(@as(u128, 2 + 2 * remind_every), late.next_reminder);
     w.started_seen = true;
     try t.expect(w.reminderDue(1 + 9 * remind_every) == null);
 }
@@ -162,4 +188,76 @@ test "only a command carrying the handshake counts as a Slurm worker launch" {
     try t.expect(!wraps(&.{ "eb", "Foo-1.0.eb" }));
     try t.expect(!wraps(&.{ "eb", "__worker-status" }));
     try t.expect(!wraps(&.{}));
+}
+
+test "a started worker is seen before a due reminder" {
+    const t = std.testing;
+    const rc = linux.memfd_create("worker-status", 0);
+    try t.expectEqual(linux.E.SUCCESS, linux.errno(rc));
+    const fd: zc.sys.fd_t = @intCast(rc);
+    defer zc.sys.close(fd);
+    const line = marker ++ "104 step=0\n";
+    const wrote = linux.write(fd, line.ptr, line.len);
+    try t.expectEqual(linux.E.SUCCESS, linux.errno(wrote));
+    try t.expectEqual(line.len, wrote);
+    var w = Watch{
+        .fd = fd,
+        .command = "build:x",
+        .path = "w.log",
+        .queued_seen = true,
+        .queued_len = 3,
+        .queued_at = 1,
+        .next_reminder = 1,
+    };
+    @memcpy(w.queued_job[0..3], "104");
+    w.poll(true);
+    try t.expect(w.started_seen);
+    try t.expectEqual(@as(u128, 1), w.next_reminder);
+}
+
+test "a due reminder still fires when the start line is past the first 64 KiB" {
+    const t = std.testing;
+    const rc = linux.memfd_create("worker-status-bound", 0);
+    try t.expectEqual(linux.E.SUCCESS, linux.errno(rc));
+    const fd: zc.sys.fd_t = @intCast(rc);
+    defer zc.sys.close(fd);
+    var prefix: [64 * 1024]u8 = undefined;
+    @memset(&prefix, 'x');
+    const wrote = linux.write(fd, &prefix, prefix.len);
+    try t.expectEqual(linux.E.SUCCESS, linux.errno(wrote));
+    try t.expectEqual(prefix.len, wrote);
+    const line = marker ++ "104 step=0\n";
+    const rest = linux.write(fd, line.ptr, line.len);
+    try t.expectEqual(linux.E.SUCCESS, linux.errno(rest));
+    try t.expectEqual(line.len, rest);
+    var w = Watch{
+        .fd = fd,
+        .command = "build:x",
+        .path = "w.log",
+        .queued_seen = true,
+        .queued_len = 3,
+        .queued_at = 1,
+        .next_reminder = 1,
+    };
+    @memcpy(w.queued_job[0..3], "104");
+    w.poll(true);
+    try t.expect(!w.started_seen);
+    try t.expectEqual(@as(usize, 64 * 1024), w.bytes_seen);
+    try t.expect(w.next_reminder > 1);
+}
+
+test "a queued line without a job id leaves the scan on the start line" {
+    const t = std.testing;
+    const rc = linux.memfd_create("worker-status-queued", 0);
+    try t.expectEqual(linux.E.SUCCESS, linux.errno(rc));
+    const fd: zc.sys.fd_t = @intCast(rc);
+    defer zc.sys.close(fd);
+    const line = "srun: job queued and waiting for resources\n" ++ marker ++ "104 step=0\n";
+    const wrote = linux.write(fd, line.ptr, line.len);
+    try t.expectEqual(linux.E.SUCCESS, linux.errno(wrote));
+    try t.expectEqual(line.len, wrote);
+    var w = Watch{ .fd = fd, .command = "build:x", .path = "w.log" };
+    w.poll(true);
+    try t.expect(w.started_seen);
+    try t.expect(!w.queued_seen);
 }

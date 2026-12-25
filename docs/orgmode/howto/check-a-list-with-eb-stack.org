@@ -47,7 +47,9 @@ Without it, the target-dependent values of every site target are passed to comma
 
 Each selected check is a direct =eb-stack= subprocess.
 =eb-pipeline= does not start the site's scheduler launch command for these checks.
-It runs every requested check, reports each result on stderr, and exits 1 after they finish if any subprocess failed.
+It runs every requested check and reports each result on stderr.
+After they finish, it combines the nonzero statuses in the order that the =check= reference gives.
+A signal or a usage error outranks exit 1.
 
 The =provided= check instead takes a plain build list and compares it with the stack lock configured as =[sbom].lock=:
 

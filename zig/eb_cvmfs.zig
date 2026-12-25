@@ -157,7 +157,7 @@ const MetricsGuard = struct {
         const lock_path = try std.fmt.allocPrint(gpa, "{s}/.{s}.lock", .{ parent, base });
         defer gpa.free(lock_path);
 
-        const fd = sys.openat(fsx_cwd, lock_path, .{
+        const fd = eb.openLock(lock_path, .{
             .ACCMODE = .RDWR,
             .CREAT = true,
             .CLOEXEC = true,

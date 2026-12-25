@@ -27,7 +27,7 @@ An error that ends a command is written to stderr as =ERROR [main] -: MESSAGE=.
 *** 0
 
 - =check=, =schema=, =init=, =explain=, =targets=, =status= and =plan= did what they were asked; =status= also when the log root holds no run.
-- =run --dry-run= printed its commands.
+- =run --dry-run= printed its commands, or a resume preview printed =[resume] UNIT: skip= or =[resume] UNIT: rebuild= for each unit.
 - =run=: no line failed, was refused or is pending, and no phase failed.
   A deselected line, a phase that is not configured, an =unsharded= shard phase and a =logs= phase that another rotation made =skipped= all leave the status at 0.
 - =watch=: no install is recorded, EESSI is as recorded, or no recorded install needs a rebuild; =--dry-run= printed the plan, or =--adopt= recorded the installs; or the rebuild exited 0.
@@ -98,6 +98,8 @@ So does a summary that cannot be sent to the webhook of =[notify]=, as [[file:ru
 - =run=: =eb-staged-rebuild run= exited 2 for a line, such as when the lock of its state root was still held after =[rebuild] lock_timeout= seconds; the line is =refused=.
 - =run --resume-result=: the prior result has no =input_digest=, the digest of =eb-stack stack order --hashes-out= differs from it, =stack order= reports =incomplete= other than 0, or the hash file is empty.
   No line is built.
+  A live resume writes the result.
+  A resume preview writes no result file.
 - =plan= or =run=: =[attest]= is enabled and the image digest variable is empty, a named patch or easyconfig cannot be read, or two files for one patch or easyblock differ.
   =run= writes the result and builds nothing.
 - =verify=: the plan or result has no =input_attestation=, or the recomputed record does not match the one the file stores.

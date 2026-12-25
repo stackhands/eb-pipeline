@@ -7,8 +7,8 @@
 # two runs wrote together, a run that cannot write one, and the POST of the
 # summary that a [notify] table asks for, with a stand-in for curl that
 # writes its arguments and its standard input to curl.log; then the last
-# runs, the failed lines of one with jq, and a POST through curl to
-# follow-runs/listen.py, which takes one on 127.0.0.1:8765.
+# runs, the unfinished packages of one with status --lines, and a POST
+# through curl to follow-runs/listen.py, which takes one on 127.0.0.1:8765.
 # shellcheck disable=SC2016 # commands stay quoted as the pages show them
 # shellcheck source-path=SCRIPTDIR source=lib.sh
 . "$(dirname -- "$0")/lib.sh"
@@ -98,9 +98,19 @@ expect_status 0
 expect_line '20261117_120000  failed (exit 1)  $WORK/site/logs/20261117_120000/summary.html'
 expect_line '20261117_110000  failed (exit 1)  $WORK/site/logs/20261117_110000/summary.html'
 
-run "jq -r '.targets[] | .name as \$t | .packages[] | select(.status != \"success\") | \"\\(\$t)  \\(.easyconfig)  \\(.status)  \\(.log)\"' site/logs/20261117_120000/summary.json"
+run 'eb-pipeline status --site site.toml --lines --last 1'
 expect_status 0
-expect_line 'zen2  Broken-1.0-GCCcore-15.2.0.eb  failed  $WORK/site/logs/20261117_120000/zen2/Broken-1.0-GCCcore-15.2.0.stdout.log'
+expect_line '20261117_120000  failed (exit 1)  $WORK/site/logs/20261117_120000/summary.html'
+# The zen2 target line accepts 0.0 s and 0.1 s, because load changes the duration, and it also accepts a duration in minutes or hours.
+if ! grep -qE -- '^  zen2  run  failed  exit 1 +[0-9]+(\.[0-9] s| min [0-9]{2} s| h [0-9]{2} min)  1 failed, 1 success; build failed$' <<<"$output"; then
+    echo 'expected the zen2 target line of status --lines' >&2
+    exit 1
+fi
+expect_line '    Broken-1.0-GCCcore-15.2.0.eb  failed  $WORK/site/logs/20261117_120000/zen2/Broken-1.0-GCCcore-15.2.0.stdout.log'
+
+run 'eb-pipeline status --site site.toml --lines --last 1 --format json'
+expect_status 0
+expect_line '            "lines": ['
 
 rm bin/curl
 cp "$pages/howto/follow-runs/listen.py" .

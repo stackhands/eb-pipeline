@@ -1,10 +1,23 @@
 # Formal coverage
 
+`zig build formal` checks the Lean 4 proofs and the Temporal Logic of Actions models in `formal/`.
+Install `elan` so that `lean` is on `PATH`.
+`formal/lean-toolchain` pins `leanprover/lean4:v4.34.1`.
+`elan` reads that pin from `formal/`.
+The first Lean run needs the network to fetch that pin.
+Install `java` for the Temporal Logic of Actions model checker.
+From the top of the repository, pass the model checker jar with `-Dtla2tools=/path/to/tla2tools.jar`:
+
+```bash
+zig build formal -Dtla2tools=/path/to/tla2tools.jar --summary all
+```
+
 `formal/SummaryRange.lean` checks `fitI32` and `durationFits` from `zig/summary.zig`.
 An exit code is accepted only inside a 32-bit signed integer.
 A duration is accepted only when it is finite, non-negative, and below the counted limit of `2^64`.
 Lean also shows that a finite duration from zero to below `2^64` is accepted.
-Each of the first four broken Lean files changes one bound of that model and keeps the refusal theorem.
+Each of the first four broken Lean files changes one bound of that model.
+Each of those files keeps the refusal theorem.
 `formal/SummaryRange-broken-exit.lean` uses an unsigned 32-bit bound.
 Lean rejects that unsigned bound.
 `formal/SummaryRange-broken-wide.lean` accepts `9223372036854775808`.
@@ -21,3 +34,770 @@ Lean rejects that refuse-all file.
 `formal/SummaryLink-broken.cfg` sets `FollowLink` to true, and the model checker reports a violation of `SymlinkIsNotRead`.
 `zig build formal` runs Lean 4 inside `formal/`, where `formal/lean-toolchain` pins the compiler.
 That step also runs the model checker on `formal/SummaryLink.cfg`.
+
+`formal/StampType.lean` covers `listingKeeps` in `zig/summary.zig`.
+`selectedRuns` in `zig/summary.zig` uses that function.
+`formal/StampType.tla` models the same decision.
+`listDirEntries` in `zig/common.zig` supplies the listing type.
+A listed directory stays in the list.
+A listed file or symbolic link stays out of the list.
+A known listing type is not passed to stat.
+An unknown listing type is resolved with stat.
+A failed stat drops the name.
+`formal/StampType-broken-dir.cfg` drops a listed directory.
+`formal/StampType-broken-other.cfg` keeps a listed file or symbolic link.
+`formal/StampType-broken-stat.cfg` stats a known listing type.
+`formal/StampType-broken-unknown.cfg` skips stat for an unknown listing type.
+`formal/StampType-broken-fail.cfg` keeps a name whose stat failed.
+`formal/broken/DirStays.lean` drops a listed directory.
+`formal/broken/FileLeaves.lean` keeps a listed file.
+`formal/broken/LinkLeaves.lean` keeps a listed symbolic link.
+`formal/broken/UnknownStat.lean` ignores stat for an unknown listing type.
+`formal/broken/StatFails.lean` keeps a name whose stat failed.
+Each broken file and each broken config fails its own check.
+`zig build formal` runs the good checks and the broken variants.
+`formal/LeanInstall.lean` covers the formal step and `addListingLean` in `build.zig`.
+`formal/LeanInstall.tla` models the order of the install run and the Lean runs.
+`zig build formal` runs `lean --version` in `formal/` before any Lean run.
+Each Lean run waits for that install run to exit 0.
+The Lean runs stay parallel after the install run exits 0.
+`formal/LeanInstall-broken-parallel.cfg` lets a Lean run start before the install run ends.
+`formal/LeanInstall-broken-failed.cfg` lets a Lean run start after the install run fails.
+`formal/broken/LeanInstallPending.lean` lets a Lean run start before the install run starts.
+`formal/broken/LeanInstallRunning.lean` lets a Lean run start while the install run is running.
+`formal/broken/LeanInstallFailed.lean` lets a Lean run start after the install run fails.
+`formal/broken/LeanInstallOk.lean` blocks a Lean run after the install run exits 0.
+`formal/CheckOrder.lean` checks `combinedCode` in `zig/stack_checks.zig`.
+The order is 130, then 143, then 2, then 1, then 78.
+A status outside that list is kept when it is the first such status.
+It outranks 75.
+An empty list reports 1.
+The Lean theorems cover 130, 143, 2, 1 and 78 for any list.
+The examples cover the first other status, 75, and the empty list.
+Each of those lists has length at most 9.
+`formal/CheckOrder.tla` models the same function.
+`Which` selects one sequence, and each sequence has length at most 9.
+Status values in that model are integers from 0 through 255.
+`formal/CheckOrder.cfg` expects 130 for `<<130, 2, 1, 143, 78, 75, 0, 4, 5>>`.
+`formal/CheckOrder-usage.cfg` expects 2 for `<<0, 75, 4, 5, 78, 1, 2>>`.
+`formal/CheckOrder-ranks.cfg` sets `Sweep` and checks every named sequence in one run.
+The named sequences are the signal list, the usage list, `<<1, 143, 2>>`, `<<78, 1, 75>>`, `<<75, 78>>`, `<<0, 75, 0>>`, `<<75, 4, 9>>`, `<<9, 4, 75>>`, `<<>>`, `<<0, 0>>`, `<<255, 75, 0>>`, `<<3, 130, 4>>`, `<<76, 77, 75>>`, `<<78, 2, 143, 130, 1, 75>>`, `<<143>>`, and `<<75>>`.
+Those sequences expect 130, 2, 143, 1, 78, 75, 4, 9, 1, 1, 255, 130, 76, 130, 143, and 75.
+A single-sequence config leaves `Sweep` false and keeps its own `Expected`.
+The sweep config's `Expected` is unused, because each named sequence carries its own status.
+`formal/CheckOrder-broken-signal.lean` lets 143 outrank 130.
+Lean rejects `sigint_wins` on that file because `decide` proves it false.
+`formal/CheckOrder-broken-usage.lean` lets 1 outrank 2.
+Lean rejects `usage_before_failure` on that file because `decide` proves it false.
+`formal/CheckOrder-broken-term.lean` lets 2 outrank 143.
+Lean rejects `term_when_no_interrupt` on that file.
+`formal/CheckOrder-broken-failure.lean` lets 78 outrank 1.
+Lean rejects `failure_before_refusal` on that file.
+`formal/CheckOrder-broken-refusal.lean` lets 4 outrank 78.
+Lean rejects `refusal_before_other` on that file.
+`formal/CheckOrder-broken-examples.lean` lets 75 outrank 4.
+Lean rejects `examples` on that file.
+`formal/CheckOrder-broken-signal.cfg` sets `LastSignal`, so a later 143 replaces 130.
+The model checker reports that `ResultIsExpected` is violated, and the finished state has `best = 143`.
+`formal/CheckOrder-broken-usage.cfg` sets `FailureBeforeUsage`, so 1 stays ahead of a later 2.
+The model checker reports that `ResultIsExpected` is violated, and the finished state has `best = 1`.
+`zig build formal` runs `formal/CheckOrder.lean` and the six broken Lean files.
+That step runs the model checker on `formal/CheckOrder.cfg`, `formal/CheckOrder-ranks.cfg`, `formal/CheckOrder-usage.cfg`, and the two broken configs.
+Each model-checker invocation passes `-noGenerateSpecTE`.
+The listing-type checks stay in that same step.
+`formal/ResultDuration.lean` checks `fromResult` in `zig/metrics.zig`.
+The bound is `durationFits` in `zig/summary.zig`.
+A duration is accepted only when it is finite, non-negative, and below `2^64`.
+The Lean model counts whole seconds.
+It accepts the integers 0 and `2^64 - 1`.
+It refuses a non-finite value, a negative value, and a value at `2^64`.
+Zig also refuses a rounded value at or above that limit.
+`formal/ResultDuration.tla` checks seven named durations, not every integer.
+The model checker stores integers only through `2^31 - 1`.
+Lean stores the counted limit `18446744073709551616`.
+The kept sample below that limit is the integer `2^64 - 1`.
+The model checker names a zero duration, a one-second duration, that kept duration, a duration at the limit, a duration past the limit, a negative duration, and a non-finite duration.
+`SummaryKeeps` says a later summary keeps a duration exactly when `fromResult` keeps it.
+`formal/ResultDuration.cfg` keeps that property.
+`formal/ResultDuration-broken-limit.lean` accepts a duration at `2^64`.
+Lean rejects `duration_refuses_counted_limit` on that file because `decide` proves it false.
+`formal/ResultDuration-broken-finite.lean` accepts a non-finite duration.
+Lean rejects `duration_refuses_nonfinite` on that file because `decide` proves it false.
+`formal/ResultDuration-broken-sign.lean` accepts a negative duration.
+Lean rejects `duration_refuses_negative` on that file because `decide` proves it false.
+`formal/ResultDuration-broken-limit.cfg` keeps a duration at or above `2^64`.
+The model checker reports that `SummaryKeeps` is violated, and the finished state keeps the `limit` sample.
+`formal/ResultDuration-broken-finite.cfg` keeps a non-finite duration.
+The model checker reports that `SummaryKeeps` is violated, and the finished state keeps the `nonfinite` sample.
+`formal/ResultDuration-broken-sign.cfg` keeps a negative duration.
+The model checker reports that `SummaryKeeps` is violated, and the finished state keeps the `neg` sample.
+`formal/ResultDuration-broken-refuse.lean` refuses every duration.
+Lean rejects `accepts_zero` on that file because `decide` proves it false.
+`formal/ResultDuration-broken-above.lean` accepts one second above `2^64` and still refuses `2^64`.
+Lean rejects `duration_refuses_at_limit` on that file.
+`formal/ResultDuration-broken-exact.lean` accepts that same second.
+Lean rejects `durationFits_exact` on that file.
+`formal/ResultDuration-broken-below.lean` refuses the integer `2^64 - 1` and still accepts 0.
+Lean rejects `duration_accepts_zero_and_below_limit` on that file.
+`formal/ResultDuration-broken-refuse.cfg` refuses every duration.
+The model checker reports that `SummaryKeeps` is violated, and the finished state refuses the `zero` sample.
+`zig build formal` runs these duration checks with `-noGenerateSpecTE`.
+
+`formal/LockOpen.lean` checks `openLock` in `zig/common.zig`.
+`classifyLock` classifies an existing node with `O_PATH` and `O_NOFOLLOW`, so that open leaves a FIFO peer alone.
+`formal/LockOpen-broken-join.lean` joins a FIFO peer during that classification.
+Lean rejects `classify_leaves_fifo_peer` on that file because `decide` proves it false.
+`record` in `zig/summary.zig` uses that function.
+`openLock` forces `O_NONBLOCK`, `O_NOFOLLOW` and `O_CLOEXEC`.
+`sys.openat` also sets `O_CLOEXEC` on the descriptor it returns.
+An idle FIFO is refused when the open is non-blocking, including when the type check is off, because `ENXIO` becomes `error.NotRegularFile`.
+A FIFO whose open returned a descriptor is refused by the type check and does not wait.
+A socket is refused with `error.NotRegularFile` even when the type check is off.
+A device is refused with `error.NotRegularFile` when the type check is on.
+A directory is `error.IsDir`.
+A symlink is `error.SymLink` and is not followed.
+Any other non-regular lock is refused.
+An absent lock and a regular lock are taken when the open creates.
+Without create, an absent name is not taken.
+`pathOpen` models an `O_PATH` open.
+That descriptor is not a taken lock.
+`flock` on an `O_PATH` descriptor fails with `EBADF`, so `O_PATH` does not replace the non-blocking lock open.
+Replacing a FIFO takes the name.
+The contract refuses that name and leaves the FIFO in place.
+`formal/LockOpen-broken-wait.lean` lets an idle FIFO wait even when non-blocking is requested.
+Lean rejects `fifo_lock_returns` on that file because `decide` proves it false.
+`formal/LockOpen-broken-fifo.lean` replaces a FIFO with a taken lock.
+Lean rejects `fifo_lock_is_refused` on that file because `decide` proves it false.
+`formal/LockOpen-broken-enxio.lean` takes an idle FIFO after a non-blocking open.
+Lean rejects `idle_fifo_is_refused` on that file because `decide` proves it false.
+`formal/LockOpen-broken-opened.lean` takes a FIFO whose open returned a descriptor.
+Lean rejects `opened_fifo_is_refused` on that file because `decide` proves it false.
+`formal/LockOpen-broken-opened-wait.lean` lets that FIFO wait.
+Lean rejects `opened_fifo_does_not_wait` on that file because `decide` proves it false.
+`formal/LockOpen-broken-other.lean` takes another non-regular lock.
+Lean rejects `other_lock_is_refused` on that file because `decide` proves it false.
+`formal/LockOpen-broken-regular.lean` refuses a regular lock.
+Lean rejects `regular_lock_is_taken` on that file because `decide` proves it false.
+`formal/LockOpen-broken-absent.lean` refuses an absent lock.
+Lean rejects `absent_lock_is_taken` on that file because `decide` proves it false.
+`formal/LockOpen-broken-symlink.lean` follows a symlink and takes it.
+Lean rejects `symlink_is_not_followed` on that file because `decide` proves it false.
+`formal/LockOpen-broken-dir.lean` takes a directory.
+Lean rejects `directory_lock_is_dir` on that file because `decide` proves it false.
+`formal/LockOpen-broken-socket.lean` takes a socket.
+Lean rejects `socket_lock_is_refused` on that file because `decide` proves it false.
+`formal/LockOpen-broken-socket-open.lean` takes a socket when the type check is off.
+Lean rejects `socket_refused_without_type_check` on that file because `decide` proves it false.
+`formal/LockOpen-broken-device.lean` takes a device.
+Lean rejects `device_lock_is_refused` on that file because `decide` proves it false.
+`formal/LockOpen-broken-path.lean` treats an `O_PATH` descriptor as a taken lock.
+Lean rejects `path_open_is_not_a_lock` on that file because `decide` proves it false.
+`formal/LockOpen-broken-nocreat.lean` takes an absent name when the open does not create.
+Lean rejects `absent_without_creat_is_not_taken` on that file because `decide` proves it false.
+`formal/LockOpen-broken-nonblock.lean` leaves `O_NONBLOCK` unset.
+Lean rejects `open_lock_forces_nonblock` on that file because `decide` proves it false.
+`formal/LockOpen-broken-nofollow.lean` leaves `O_NOFOLLOW` unset.
+Lean rejects `open_lock_forces_nofollow` on that file because `decide` proves it false.
+`formal/LockOpen-broken-cloexec.lean` leaves `O_CLOEXEC` unset.
+Lean rejects `open_lock_forces_cloexec` on that file because `decide` proves it false.
+On x86_64 the bits `openLock` adds are 657408.
+That word is `O_NONBLOCK` 2048, `O_NOFOLLOW` 131072, and `O_CLOEXEC` 524288.
+`O_PATH` is 2097152, and that bit stays clear.
+A write-only create has the word 657473.
+A read-write create has the word 657474.
+A read-write open of an existing lock has the word 657410.
+A read-write exclusive create has the word 657602.
+`S_IFMT` is 61440.
+A FIFO mode of 4480 has type bits 4096.
+A regular mode of 33188 has type bits 32768.
+`openLock` refuses mode 4480 and takes mode 33188.
+Errno 6 is `ENXIO`, and `openLock` treats that errno as a refusal.
+Errno 9 is `EBADF`, which is what `flock` returns on an `O_PATH` descriptor.
+`formal/LockOpen-broken-numbers.lean` clears the `O_NONBLOCK` bit.
+Lean rejects `lock_open_numbers` on that file.
+`formal/LockOpen.tla` models `openLock` in `zig/common.zig`.
+`FifoLockReturns` says a FIFO lock does not wait.
+`OtherLockIsRefused` says a FIFO or other non-regular lock is refused.
+`RegularLockIsTaken` says an absent or regular lock is taken.
+`IdleFifoIsRefused` says a non-blocking open of an idle FIFO is refused.
+`OpenedFifoIsRefused` says a FIFO whose open returned a descriptor is refused.
+`OpenedFifoDoesNotWait` says that FIFO does not wait.
+`SymlinkIsNotFollowed` says a symlink stays a symlink.
+`DirectoryIsDir` says a directory stays a directory.
+`SocketIsRefused` says a socket is refused.
+`DeviceIsRefused` says a device is refused.
+`PathOpenIsNotALock` says an `O_PATH` open is not taken.
+`AbsentWithoutCreate` says an absent name is missing when the open does not create.
+`NonblockIsForced`, `NofollowIsForced` and `CloexecIsForced` say the open forces those three flags.
+`formal/LockOpen.cfg` keeps those lock properties.
+It generated 72 initial states, 153 states in all, and 81 distinct states.
+The depth of that search is 2.
+`formal/LockOpen-enxio.cfg` turns the type check off and still refuses an idle FIFO and a socket.
+That search has the same 72 initial states, 153 states, 81 distinct states and depth 2.
+`formal/LockOpen-path.cfg` checks an `O_PATH` open and does not take it.
+It generated 72 initial states, 153 states in all, and 81 distinct states.
+The depth of that search is 2.
+`formal/LockOpen-nocreat.cfg` leaves an absent name missing.
+It generated 72 initial states, 153 states in all, and 81 distinct states.
+The depth of that search is 2.
+`formal/LockOpen-broken-wait.cfg` lets an idle FIFO wait.
+The model checker reports that `FifoLockReturns` is violated, and the finished state has `kind = "fifo"` and `outcome = "waiting"`.
+`formal/LockOpen-broken-other.cfg` takes another non-regular lock.
+The model checker reports that `OtherLockIsRefused` is violated, and the finished state has `kind = "other"` and `outcome = "taken"`.
+An idle FIFO stays refused in that config.
+`formal/LockOpen-broken-regular.cfg` refuses an absent or regular lock.
+The model checker reports that `RegularLockIsTaken` is violated, and the finished state has `kind = "absent"` and `outcome = "refused"`.
+`formal/LockOpen-broken-symlink.cfg` follows a symlink.
+The model checker reports that `SymlinkIsNotFollowed` is violated, and the finished state has `kind = "symlink"` and `outcome = "taken"`.
+`formal/LockOpen-broken-nofollow.cfg` leaves `O_NOFOLLOW` unset.
+The model checker reports that `NofollowIsForced` is violated, and the finished state has `nofollow = FALSE`.
+`formal/LockOpen-broken-nonblock.cfg` leaves `O_NONBLOCK` unset.
+The model checker reports that `NonblockIsForced` is violated, and the finished state has `nonblock = FALSE`.
+`formal/LockOpen-broken-cloexec.cfg` leaves `O_CLOEXEC` unset.
+The model checker reports that `CloexecIsForced` is violated, and the finished state has `cloexec = FALSE`.
+`formal/LockOpen-broken-dir.cfg` takes a directory.
+The model checker reports that `DirectoryIsDir` is violated, and the finished state has `kind = "dir"` and `outcome = "taken"`.
+`formal/LockOpen-broken-socket.cfg` takes a socket.
+The model checker reports that `SocketIsRefused` is violated, and the finished state has `kind = "socket"` and `outcome = "taken"`.
+`formal/LockOpen-broken-device.cfg` takes a device.
+The model checker reports that `DeviceIsRefused` is violated, and the finished state has `kind = "device"` and `outcome = "taken"`.
+`formal/LockOpen-broken-opened.cfg` takes a FIFO whose open returned a descriptor.
+The model checker reports that `OpenedFifoIsRefused` is violated, and the finished state has `kind = "openedFifo"` and `outcome = "taken"`.
+`formal/LockOpen-broken-opened-wait.cfg` lets that FIFO wait.
+The model checker reports that `OpenedFifoDoesNotWait` is violated, and the finished state has `kind = "openedFifo"` and `outcome = "waiting"`.
+`formal/LockOpen-broken-replace.cfg` replaces an idle FIFO.
+The model checker reports that `IdleFifoIsRefused` is violated, and the finished state has `kind = "fifo"` and `outcome = "taken"`.
+`formal/LockOpen-broken-path.cfg` treats an `O_PATH` open as a taken lock.
+The model checker reports that `PathOpenIsNotALock` is violated, and the finished state has `outcome = "taken"`.
+`formal/LockOpen-broken-nocreat.cfg` creates an absent name when create is off.
+The model checker reports that `AbsentWithoutCreate` is violated, and the finished state has `kind = "absent"` and `outcome = "taken"`.
+`FifoPeerStays` says a FIFO peer stays alone.
+`formal/LockOpen-broken-join.cfg` joins a FIFO peer.
+The model checker reports that `FifoPeerStays` is violated.
+`zig build formal` runs these lock checks with `-noGenerateSpecTE`.
+
+`hold`, `saveLocked` and `lockWatchState` in `zig/watch.zig` use `openLock`.
+`admissionLock` and `holdRotateLock` in `zig/run.zig`, `lock` in `zig/install.zig`, `apply` in `zig/easyblocks_pins.zig`, `MetricsGuard.init` in `zig/eb_cvmfs.zig` and `commitPinsStepInner` in `zig/exec.zig` use `openLock`.
+`collect` in `zig/staging.zig` opens a reaped staging lock with `openLock`.
+`Staging.open` creates its lock through `openLock` and keeps `O_EXCL`, so an existing name returns errno 17 without being opened.
+
+## Run pull
+
+`formal/RunPull.lean` covers `pullUnit` in `zig/eb_pipeline.zig`, `unreportedPull` in `zig/run.zig`, `admittedFootprint` in `zig/plan.zig`, and `workerName`, `maskCores`, `affinityCores`, `allocationCores` and `allocationMem` in `zig/fill.zig`.
+`formal/RunPull.tla` is the Temporal Logic of Actions model of those functions.
+`pull_without_shard_plan_is_refused` states that `--pull` without `--shard-plan` is refused for either value of the role flag.
+`cpu_prerequisites_are_refused` states that a shard plan whose units do not share one role is refused.
+`one_kind_of_node_is_pulled` states that a shard plan of one kind of node is pulled.
+`without_pull_units_stay` states that a run without `--pull` keeps its units for every plan and every role flag.
+`reported_line_is_finalized` states that a reported line is finalized for either agent exit.
+`unreported_line_of_a_clean_agent_is_elsewhere` states that an unreported line of an agent that exits 0 is elsewhere.
+`unreported_line_of_a_failed_agent_names_the_agent` states that an unreported line of a failed agent names the agent.
+`given_cores_are_kept` states that given cores win over `SLURM_CPUS_ON_NODE`.
+`slurm_cores_fill_absent_cores` states that a positive `SLURM_CPUS_ON_NODE` fills absent cores, and that a zero count does not.
+`slurm_memory_fills_absent_memory` states that a positive `SLURM_MEM_PER_NODE` fills absent memory, and that a zero count does not.
+`given_memory_is_kept` states that given memory wins over `SLURM_MEM_PER_NODE`.
+`absent_cores_are_at_least_one` states that a missing core count, including a `SLURM_CPUS_ON_NODE` of 0, is at least 1.
+`absent_cores_fit_u32` states that the same count is at most 4294967295.
+That bound is `2^32 - 1`, the largest core count `allocationCores` in `zig/fill.zig` passes on.
+`given_zero_memory_is_kept` states that an explicit memory of 0 stays 0.
+`rewritten_run_id_is_refused` states that `workerName` rewrites `+`, `:` and `@` to `_`, cuts a 65-character id to 64, and that `--pull` refuses those ids.
+`workerName("pr-1234.rome+gpu")`, `workerName("pr-1234.rome:gpu")` and `workerName("pr-1234.rome@gpu")` are `pr-1234.rome_gpu`.
+`workerName` of 65 `a` characters is 64 `a` characters, and `--pull` refuses that 65-character id.
+`workerName("run/7-cpu")` is `run_7-cpu`, and `workerName("/x")` is `n_x`.
+`pulled_footprint_is_the_sum` states that a pulled unit admits the saturating sum of the footprints that are present, plus `default_footprint` for each missing one.
+Footprints 111 and 222 admit 333 when `default_footprint` is 10.
+A footprint of 111 and a missing footprint admit 121.
+Two missing footprints admit 20.
+A unit with no footprint and a missing count of 0 admits one `default_footprint`.
+The sum of `2^64 - 1` and 1 stays `2^64 - 1`.
+`full_affinity_mask_is_counted` states that `maskCores` sums the set bits of sixteen 64-bit words.
+Sixteen words of 64 set bits count as 1024, and clearing one bit counts as 1023.
+A failed affinity read counts as 1.
+A two-bit word counts as 2.
+Each of those theorems has a broken Lean file `formal/RunPull-broken-*.lean`.
+Lean rejects each broken file because `decide` proves the theorem false.
+`formal/RunPull-broken-floor.lean` drops the floor of 1.
+`formal/RunPull-broken-limit.lean` drops the bound of 4294967295.
+`formal/RunPull-broken-zero-mem.lean` replaces an explicit 0 with a positive `SLURM_MEM_PER_NODE`.
+On Lean 4.34.1, `decide` alone rejects a theorem that names a free variable.
+Those theorems use `decide +revert`, which is still the kernel decision procedure.
+`formal/RunPull.tla` extends `Integers`, `Sequences` and `FiniteSets`.
+`Integers` defines the comparisons on the core and memory counts.
+`Sequences` defines the worker-name characters.
+`FiniteSets` defines the count of affinity bits.
+A run id in that model is a sequence of characters, because the model checker does not apply a string as a function.
+`PullNeedsShardPlan` requires `--pull` without `--shard-plan` to be refused.
+`CpuPrerequisitesRefused` requires a plan with CPU prerequisites to be refused.
+`OneKindOfNodeIsPulled` requires a plan of one kind of node to be pulled.
+`WithoutPullUnitsStay` requires a run without `--pull` to keep its units.
+`ReportedLineIsFinalized` requires a reported line to be finalized.
+`UnreportedCleanAgentIsElsewhere` requires an unreported line of a clean agent to be elsewhere.
+`UnreportedFailedAgentNamesAgent` requires an unreported line of a failed agent to name the agent.
+`GivenCoresAreKept` requires given cores to be kept.
+`SlurmCoresFillAbsentCores` requires a positive Slurm core count to fill absent cores.
+`SlurmMemoryFillsAbsentMemory` requires a positive Slurm memory to fill absent memory.
+`GivenMemoryIsKept` requires given memory to be kept.
+`AbsentCoresAtLeastOne` requires a finished allocation with no given cores and no positive Slurm cores to state at least 1 core.
+`AbsentCoresFitLimit` requires that same allocation to state at most `CoreLimit`.
+`CoreLimit` is 8, a stand-in for 4294967295, because the model checker stores integers only through `2^31 - 1`.
+`seenCores` is 0, 4 or 9, so the model has a seen count below and above that limit.
+`ExplicitZeroMemoryIsKept` requires an explicit memory of 0 to stay 0.
+`RewrittenRunIdIsRefused` requires `workerName` to rewrite `pr-1234.rome+gpu`, `pr-1234.rome:gpu` and `pr-1234.rome@gpu` to `pr-1234.rome_gpu`, to cut 65 `a` characters to 64, and to refuse those ids under `--pull`.
+It also requires `run/7-cpu` to become `run_7-cpu` and `/x` to become `n_x`.
+`PulledFootprintIsTheSum` requires the admissions 333, 121 and 20, and the sums of the pairs drawn from 1, 2 and 3.
+A unit with no footprint and a missing count of 0 admits the default of 10.
+`FullAffinityMaskIsCounted` requires the set of bit indices `0..1023` to count as 1024 and that set without `0` to count as 1023.
+A failed affinity read counts as 1, and a set of two bits counts as 2.
+The model checker cannot store a 64-bit word, because its integers stop at `2^31 - 1`.
+Lean sums the popcounts of the sixteen words.
+`hasGivenMem` separates an explicit memory from an absent one, and an absent memory is -1.
+The good config sets every broken constant false.
+`formal/RunPull.cfg` generated 3072 initial states, 9216 states in all, and 6144 distinct states, at depth 2.
+Each `formal/RunPull-broken-*.cfg` sets one broken constant true, and the model checker reports a violation of the matching invariant.
+`formal/RunPull-broken-needs-plan.cfg` sets `PullWithoutPlan`, so `--pull` without `--shard-plan` becomes the agent.
+`formal/RunPull-broken-plain.cfg` sets `DropUnits`, so a run without `--pull` becomes the agent.
+`formal/RunPull-broken-cpu.cfg` sets `PullMixed`, so a plan with CPU prerequisites becomes the agent.
+`formal/RunPull-broken-agent.cfg` sets `KeepUnits`, so a plan of one kind of node stays as separate units.
+`formal/RunPull-broken-reported.cfg` sets `SkipReported`, so a reported line is elsewhere.
+`formal/RunPull-broken-elsewhere.cfg` sets `FinalizeUnreported`, so an unreported line of a clean agent is finalized.
+`formal/RunPull-broken-failed.cfg` sets `ElsewhereOnFailure`, so an unreported line of a failed agent is elsewhere.
+`formal/RunPull-broken-cores.cfg` sets `SlurmOverridesCores`, so a Slurm core count replaces given cores.
+`formal/RunPull-broken-slurm-cores.cfg` sets `IgnoreSlurmCores`, so absent cores ignore a positive Slurm count.
+`formal/RunPull-broken-slurm-mem.cfg` sets `IgnoreSlurmMem`, so absent memory ignores a positive Slurm count.
+`formal/RunPull-broken-mem.cfg` sets `SlurmOverridesMem`, so a Slurm memory replaces given memory.
+`formal/RunPull-broken-floor.cfg` sets `ZeroAbsentCores`, so absent cores with no positive Slurm count become 0.
+`formal/RunPull-broken-limit.cfg` sets `UnboundSeen`, so a seen count of 9 stays 9.
+`formal/RunPull-broken-zero-mem.cfg` sets `SlurmOverridesZeroMem`, so a positive Slurm memory replaces an explicit memory of 0.
+`formal/RunPull-broken-worker.cfg` sets `AcceptRewrittenId`, so `--pull` starts an agent for `pr-1234.rome+gpu` and for a 65-character id.
+`formal/RunPull-broken-footprint.cfg` sets `MaxFootprint`, so footprints 111 and 222 admit 222, and two missing footprints admit one default.
+`formal/RunPull-broken-mask.cfg` sets `OverflowMask`, so a count of 1024 becomes 0 and a count of 1023 stays 1023.
+`formal/ResumePreview.lean` covers `previewWord` in `zig/resume.zig`, `Scope.logDir` in `zig/resolve.zig`, `Planner.shardDir` in `zig/plan.zig`, the resume preview branch of `run` in `zig/run.zig`, and the resume gate of `cmdRunInner` in `zig/eb_pipeline.zig`.
+`dry_with_resume_is_preview` says `--dry-run` with `--resume-result` is a resume preview.
+`dry_without_resume_is_fresh` says `--dry-run` alone stays a fresh dry run.
+`preview_evaluates_prior` says a resume preview reads the prior result.
+`preview_starts_no_build` says a resume preview starts no build.
+`skipped_unit_is_skip` and `rebuilt_unit_is_rebuild` say the preview names a skipped unit `skip` and a rebuilt unit `rebuild`.
+`preview_log_stamp_is_separate` says the preview log stamp ends in `-resume-preview`.
+`live_log_stamp_stays` says a live run keeps its log stamp.
+`formal/ResumePreview-broken-mode.lean` makes the pair of flags a fresh dry run, and Lean rejects `dry_with_resume_is_preview` because `rfl` fails.
+`formal/ResumePreview-broken-fresh.lean` makes a dry run without a resume file a preview, and Lean rejects `dry_without_resume_is_fresh`.
+`formal/ResumePreview-broken-prior.lean` skips the prior result, and Lean rejects `preview_evaluates_prior`.
+`formal/ResumePreview-broken-build.lean` starts a build from a preview, and Lean rejects `preview_starts_no_build`.
+`formal/ResumePreview-broken-skip.lean` names a skipped unit `rebuild`, and Lean rejects `skipped_unit_is_skip`.
+`formal/ResumePreview-broken-rebuild.lean` names a rebuilt unit `skip`, and Lean rejects `rebuilt_unit_is_rebuild`.
+`formal/ResumePreview-broken-stamp.lean` keeps the plain log stamp for a preview, and Lean rejects `preview_log_stamp_is_separate`.
+`formal/ResumePreview-broken-live-stamp.lean` adds `-resume-preview` to a live stamp, and Lean rejects `live_log_stamp_stays`.
+`Scope.logDir` trims trailing slashes, then joins `<root>/<stamp>/<target>` or `<root>/<stamp>-resume-preview/<target>`.
+`scope_log_dir_preview` and `scope_log_dir_live` use the trimmed root from the Zig test, `/opt/logs`, the stamp `20260101_000000`, and the target `cpu`.
+`Planner.shardDir` trims trailing slashes, then joins `<base>/<run-id>` for a live run and `<base>/.resume-preview/<run-id>-resume-preview` for a resume preview.
+`preview_shard_dir_avoids_suffixed_run_id` says the preview path string of `r1` differs from the live path string of `r1-resume-preview`.
+The Lean 4 check and the Temporal Logic of Actions check compare those path strings.
+A symbolic link at `.resume-preview` is outside those checks.
+`formal/ResumePreview-broken-suffixed-run.lean` puts the preview beside the live run directories, and Lean rejects that theorem because `decide` proves it false.
+`preview_starts_no_oom` says a requested out-of-memory preflight stays off during a resume preview.
+`preview_requires_no_job_id` says a resume preview leaves the admission job id unread.
+`formal/ResumePreview-broken-oom.lean` starts the out-of-memory preflight from a preview, and Lean rejects `preview_starts_no_oom`.
+`formal/ResumePreview-broken-job.lean` requires the admission job id from a preview, and Lean rejects `preview_requires_no_job_id`.
+`two_units_partition` says one skipped unit and one rebuilt unit are 1 and 1, and those two counts add to 2.
+`formal/ResumePreview-broken-count.lean` says the two counts add to 3, and Lean rejects `two_units_partition`.
+`shard_dir_preview` and `shard_dir_live` use the trimmed base `/scratch/shards` and the run id `r1`.
+`formal/ResumePreview-broken-scope-preview.lean` drops the preview suffix, and Lean rejects `scope_log_dir_preview` because `rfl` fails.
+`formal/ResumePreview-broken-scope-live.lean` adds that suffix to a live directory, and Lean rejects `scope_log_dir_live`.
+`formal/ResumePreview-broken-shard-preview.lean` drops the shard suffix, and Lean rejects `shard_dir_preview`.
+`formal/ResumePreview-broken-shard-live.lean` adds that suffix to a live shard directory, and Lean rejects `shard_dir_live`.
+`outcome` is the resume gate in `cmdRunInner` followed by the preview branch of `run`.
+`codeNat` maps an accepted finish to 0, a usage failure to 2, and an identity refusal to 78.
+`exit_codes` states those three numbers.
+`formal/ResumePreview-broken-exit-codes.lean` maps the refusal to 1, and Lean rejects `exit_codes` because `decide` proves it false.
+A preview fetches no sources and starts no build, for every enabled flag, identity, skip bit, shard planner, output option, attestation setting, and rotate-lock setting.
+`preview_never_fetches` and `preview_never_builds` state those two facts.
+`formal/ResumePreview-broken-no-fetch.lean` fetches sources from a matching preview, and Lean rejects `preview_never_fetches`.
+`formal/ResumePreview-broken-no-build.lean` starts a build from that preview, and Lean rejects `preview_never_builds`.
+A preview writes no result file, no metrics file, and no `--summary` file, including when those options are set.
+`preview_writes_no_result_metrics_or_summary` states that.
+`formal/ResumePreview-broken-no-write.lean` writes the result from a matching preview, and Lean rejects that theorem.
+`writesRunSummary` is `summary.json` from `writeSummary` in `zig/eb_pipeline.zig`.
+That write runs only when the run is not a dry run, so a preview leaves it false.
+`preview_writes_no_run_summary` states that.
+`formal/ResumePreview-broken-run-summary.lean` records that file from a matching preview, and Lean rejects `preview_writes_no_run_summary`.
+A preview with `[resume] enabled` false exits 2 before it reads the prior result, runs the identity command, or prints a resume line.
+The version check still runs, because `cmdRunInner` calls it before that gate.
+`preview_disabled_exits_2` states that exit.
+`formal/ResumePreview-broken-enabled.lean` accepts the disabled preview, and Lean rejects `preview_disabled_exits_2`.
+A preview whose input digest differs exits 78 after the identity command.
+It prints no resume line, runs no shard planner, fetches nothing, builds nothing, and writes none of the three files.
+Its log and shard directories still use the preview suffix, and it takes neither the attestation step nor the rotation lock.
+`preview_mismatch_exits_78` states that refusal.
+`formal/ResumePreview-broken-digest.lean` accepts the mismatched preview, and Lean rejects `preview_mismatch_exits_78`.
+A matching preview prints `skip` or `rebuild`, runs the identity command, and runs a shard planner only when one is configured.
+`preview_match_prints_skip` and `preview_match_prints_rebuild` state the two words.
+`formal/ResumePreview-broken-word-skip.lean` prints `rebuild` for a skipped unit, and Lean rejects `preview_match_prints_skip`.
+`formal/ResumePreview-broken-word-rebuild.lean` prints `skip` for a rebuilt unit, and Lean rejects `preview_match_prints_rebuild`.
+`preview_checks_versions` says every preview request runs the version check.
+`formal/ResumePreview-broken-versions.lean` skips that check on a matching preview, and Lean rejects `preview_checks_versions`.
+`preview_skips_attest_and_rotate` says a preview takes neither step.
+`formal/ResumePreview-broken-attest.lean` attests a matching preview, and Lean rejects `preview_skips_attest_and_rotate`.
+A fresh dry run reads no prior result, runs no identity command, runs no shard planner, fetches nothing, builds nothing, writes nothing, and skips the version check.
+`fresh_dry_starts_nothing` states that.
+`formal/ResumePreview-broken-fresh-run.lean` runs the identity command from a fresh dry run, and Lean rejects `fresh_dry_starts_nothing`.
+A live resume whose digest differs exits 78 with no fetch and no build.
+The result file and the metrics file still follow those options, and `--summary` appends only when that option names a file.
+`live_mismatch_exits_78` states that refusal.
+`formal/ResumePreview-broken-live-digest.lean` accepts the mismatched live resume, and Lean rejects `live_mismatch_exits_78`.
+A matching live resume fetches sources and builds.
+It writes the result file, the metrics file, and the `--summary` file only when those options name a path.
+`live_match_fetches_and_builds` states that.
+`formal/ResumePreview-broken-live-build.lean` finishes a matching live resume without a build, and Lean rejects `live_match_fetches_and_builds`.
+`live_records_run_summary` says an enabled live resume records `summary.json` in the run directory, including after a changed digest.
+`formal/ResumePreview-broken-live-summary.lean` skips that file on a matching live resume, and Lean rejects `live_records_run_summary`.
+`plain_live_records_run_summary` says a run that is not a dry run and not a resume records the same file.
+`formal/ResumePreview-broken-plain-summary.lean` skips that file, and Lean rejects `plain_live_records_run_summary`.
+`formal/ResumePreview.tla` models the same gate and the same branch of `run`.
+`freshDry` is `--dry-run` without `--resume-result`.
+`preview` is `--dry-run` with `--resume-result` while `[resume] enabled` is true.
+`live` is `--resume-result` without `--dry-run` while `[resume] enabled` is true.
+`blocked` is `--resume-result` while `[resume] enabled` is false.
+`writeBlock` is the write of the result, metrics and summary in `cmdRunInner`.
+`writeSummary` records `summary.json` in the run directory inside that write.
+The result file, the metrics file, and the `--summary` file follow their options.
+A preview keeps `writeBlock` false.
+A live resume sets it, including after an identity mismatch.
+`PreviewStartsNoBuild` says a resume preview starts no build.
+`PreviewRunsIdentity` says a resume preview that has left the open step has run the identity command.
+`PreviewLogIsSeparate` says a resume preview uses the preview log directory.
+`LiveLogStays` says a fresh dry run and a live resume keep the run log directory.
+`FreshDryStartsNothing` says a fresh dry run reads no prior result, runs no identity command, fetches nothing, builds nothing, prints no resume line, and leaves `writeBlock` false.
+`PreviewStartsNoFetch` says a resume preview fetches no sources.
+`PreviewWritesNothing` says a resume preview leaves `writeBlock` false.
+`PreviewShardIsSeparate` says a resume preview uses the preview shard directory.
+`LiveShardStays` says a fresh dry run and a live resume keep the run shard directory.
+`MismatchStops` says a changed identity finishes at exit 78, with no shard planner, no fetch, no build, and no resume line.
+A live resume in that state has `writeBlock` true, and a preview has it false.
+`PreviewMatchPrints` says a matching preview prints the resume lines.
+`PreviewMatchRunsPlanner` says a matching preview runs a configured shard planner before those lines.
+`ResumeDisabledStops` says a disabled resume stays at the usage exit, reads no prior result, and leaves the identity command, the build, and `writeBlock` alone.
+`ResumeReadsPrior` says a preview and a live resume have read the prior result once they leave the start step.
+`formal/ResumePreview.cfg` sets every mutant constant to false.
+The model checker finds 10 initial states, 53 generated states, and 43 distinct states.
+The depth of that search is 6.
+`formal/ResumePreview-broken-build.cfg` lets a preview build.
+The model checker reports that `PreviewStartsNoBuild` is violated, and the finished state has `mode = "preview"` and `built = TRUE`.
+`formal/ResumePreview-broken-identity.cfg` skips the identity command.
+The model checker reports that `PreviewRunsIdentity` is violated, and the finished state has `phase = "identified"` and `identity = FALSE`.
+`formal/ResumePreview-broken-log.cfg` puts a preview in the run log directory.
+The model checker reports that `PreviewLogIsSeparate` is violated, and the finished state has `logDir = "run"`.
+`formal/ResumePreview-broken-live-log.cfg` puts a fresh dry run in the preview log directory.
+The model checker reports that `LiveLogStays` is violated, and the finished state has `mode = "freshDry"` and `logDir = "preview"`.
+`formal/ResumePreview-broken-fresh.cfg` sends a fresh dry run into sources.
+The model checker reports that `FreshDryStartsNothing` is violated, and the finished state has `phase = "sources"` and `fetched = TRUE`.
+`formal/ResumePreview-broken-fetch.cfg` records a source fetch on a preview.
+The model checker reports that `PreviewStartsNoFetch` is violated, and the finished state has `fetched = TRUE` and `built = FALSE`.
+`formal/ResumePreview-broken-write.cfg` enters the write from a preview.
+The model checker reports that `PreviewWritesNothing` is violated, and the finished state has `writeBlock = TRUE` and `built = FALSE`.
+`formal/ResumePreview-broken-shard.cfg` puts a preview in the run shard directory.
+The model checker reports that `PreviewShardIsSeparate` is violated, and the finished state has `shardDir = "r1"`.
+`formal/ResumePreview-broken-live-shard.cfg` puts a fresh dry run in the preview shard directory.
+The model checker reports that `LiveShardStays` is violated, and the finished state has `mode = "freshDry"` and `shardDir = ".resume-preview/r1-resume-preview"`.
+`PreviewShardAvoidsSuffixedRun` says a resume preview path string differs from the live path string of the run id that ends in `-resume-preview`.
+`PreviewStartsNoOom` says a resume preview leaves the out-of-memory preflight off.
+`PreviewSkipsJobGate` says a resume preview leaves the admission job id unread.
+`formal/ResumePreview-broken-collide.cfg` puts a preview shard plan beside the live run directories.
+The model checker reports that `PreviewShardAvoidsSuffixedRun` is violated.
+`formal/ResumePreview-broken-oom.cfg` starts the out-of-memory preflight from a preview.
+The model checker reports that `PreviewStartsNoOom` is violated.
+`formal/ResumePreview-broken-job.cfg` requires the admission job id from a preview.
+The model checker reports that `PreviewSkipsJobGate` is violated.
+`formal/ResumePreviewCount.tla` models the resume preview line loop in `run` in `zig/run.zig` and `previewWord` in `zig/resume.zig`.
+`LinesMatchUnits` says the skip count plus the rebuild count equals the number of print actions.
+A newline inside a unit name is outside that model.
+`FinishedAgrees` says a finished preview's counts equal the number of units of each word.
+`formal/ResumePreviewCount.cfg` sets `DoubleSkip` and `LieAboutSkip` to false.
+The model checker finds 4 initial states, 16 generated states and 12 distinct states.
+The depth of that search is 3.
+`formal/ResumePreviewCount-broken-sum.cfg` sets `DoubleSkip` to true.
+The model checker reports that `LinesMatchUnits` is violated.
+`formal/ResumePreviewCount-broken-agree.cfg` sets `LieAboutSkip` to true.
+The model checker reports that `FinishedAgrees` is violated.
+`formal/ResumePreview-broken-mismatch.cfg` keeps planning after a changed identity.
+The model checker reports that `MismatchStops` is violated, and the finished state has `phase = "planned"` and `identityMatch = FALSE`.
+`formal/ResumePreview-broken-words.cfg` finishes a matching preview without the resume lines.
+The model checker reports that `PreviewMatchPrints` is violated, and the finished state has `phase = "done"` and `words = FALSE`.
+`formal/ResumePreview-broken-planner.cfg` skips a configured shard planner.
+The model checker reports that `PreviewMatchRunsPlanner` is violated, and the finished state has `planner = TRUE` and `shard = FALSE`.
+`formal/ResumePreview-broken-blocked.cfg` continues a disabled resume.
+The model checker reports that `ResumeDisabledStops` is violated, and the finished state has `mode = "blocked"`, `phase = "done"`, and `exit = "ok"`.
+`formal/ResumePreview-broken-prior.cfg` opens a preview without the prior result.
+The model checker reports that `ResumeReadsPrior` is violated, and the finished state has `phase = "opened"` and `prior = FALSE`.
+Each model-checker invocation passes `-noGenerateSpecTE`.
+`zig build formal -Dtla2tools=/path/to/tla2tools.jar --summary all` runs these checks.
+## Slurm worker status
+
+`formal/WorkerStatus.lean` covers `wraps`, `Watch.poll` and `Watch.reminderDue` in `zig/worker_status.zig`, and `Scope.launchRouted` in `zig/resolve.zig`.
+The Lean definition `launchLine` models `wraps`.
+`launch_line_only_for_live_slurm` says a launch line is printed only for a live Slurm launch.
+`reminder_repeats_a_queued_allocation` says a queued allocation that has waited and is due is reminded.
+`reminder_waits_fifteen_minutes` says a queued allocation that has not waited out the interval is not reminded.
+`started_worker_ends_reminders` says a started worker is not reminded.
+`unqueued_allocation_has_no_reminder` says an allocation that was not queued has no reminder.
+`queued_allocation_is_reported` says a queued Slurm allocation is reported.
+`started_worker_is_reported` says a started Slurm worker is reported.
+`local_run_keeps_its_console` says a local run prints none of these lines.
+`nsPerMin` is `60000000000`, and `remindEvery` is `15 * nsPerMin`, the same interval as `remind_every` in `zig/worker_status.zig`.
+`reminder_interval_is_fifteen_minutes` says that product is the interval.
+`first_reminder_reports_fifteen_minutes` says a clock at `1 + remindEvery`, with the queue marked at `1`, reports 15 minutes.
+`reminder_is_quiet_before_fifteen_minutes` says one nanosecond earlier reports nothing.
+`second_reminder_reports_thirty_minutes` says `1 + 2 * remindEvery` reports 30 minutes, and `2 + remindEvery` reports nothing while the next reminder is still `1 + 2 * remindEvery`.
+`pollReminder` reads a start line before it asks whether a reminder is due, which is the order in `Watch.poll`.
+`scan_before_reminder` says a due queue prints no reminder when that read sees a start.
+`queued_reminder_survives_a_scan_without_a_start` says the same due queue still reports 15 minutes when the read does not see a start.
+Each of those theorems has a broken Lean file `formal/WorkerStatus-broken-*.lean`.
+Lean rejects each broken file because `decide` proves the theorem false.
+`formal/WorkerStatus.tla` models the same functions.
+The model checker counts whole minutes on the monotonic clock, and each tick advances one minute.
+`LaunchLineOnlyForLiveSlurm` requires the launch line only for a live Slurm launch.
+`ReminderRepeatsQueuedAllocation` requires a queued allocation to be reminded once `now` reaches `queuedAt + 15`.
+`ReminderWaitsFifteenMinutes` requires no reminder while `now` is still below that mark.
+`StartedWorkerEndsReminders` requires the reminder count to stay put once a worker has started.
+`UnqueuedAllocationHasNoReminder` requires no reminder before a queue is seen.
+`QueuedAllocationIsReported` requires a queued Slurm allocation to be reported.
+`StartedWorkerIsReported` requires a started Slurm worker to be reported.
+`LocalRunKeepsItsConsole` requires a local run to keep its console.
+`ScanBeforeReminder` requires the step that first sees a started worker to leave the reminder count unchanged.
+`formal/WorkerStatus.cfg` keeps those properties.
+The model checker finds 4 initial states, 7004 states in all, and 4768 distinct states.
+The depth of that search is 34.
+`formal/WorkerStatus-broken-launch.cfg` prints a launch line for a live run that is not Slurm.
+The model checker reports that `LaunchLineOnlyForLiveSlurm` is violated, and the finished state has `slurm = FALSE`, `live = TRUE` and `launch = "shown"`.
+`formal/WorkerStatus-broken-repeat.cfg` never reminds.
+The model checker reports that `ReminderRepeatsQueuedAllocation` is violated, and the finished state has `seen = "queued"`, `now = 15` and `reminded = 0`.
+`formal/WorkerStatus-broken-early.cfg` reminds a queued allocation before 15 minutes.
+The model checker reports that `ReminderWaitsFifteenMinutes` is violated, and the finished state has `seen = "queued"`, `now = 1` and `reminded = 1`.
+`formal/WorkerStatus-broken-started.cfg` reminds a worker that has already started.
+The model checker reports that `StartedWorkerEndsReminders` is violated, and the finished state has `seen = "started"` and `reminded = 1`.
+`formal/WorkerStatus-broken-unqueued.cfg` reminds before a queue is seen.
+The model checker reports that `UnqueuedAllocationHasNoReminder` is violated, and the finished state has `seen = "none"` and `reminded = 1`.
+`formal/WorkerStatus-broken-queued.cfg` hides a queued allocation.
+The model checker reports that `QueuedAllocationIsReported` is violated, and the finished state has `slurm = TRUE`, `seen = "queued"` and `console = "silent"`.
+`formal/WorkerStatus-broken-worker.cfg` hides a started worker.
+The model checker reports that `StartedWorkerIsReported` is violated, and the finished state has `slurm = TRUE`, `seen = "started"` and `console = "silent"`.
+`formal/WorkerStatus-broken-local.cfg` copies a worker line onto a local run.
+The model checker reports that `LocalRunKeepsItsConsole` is violated, and the finished state has `slurm = FALSE` and `console = "queued"`.
+`formal/WorkerStatus-broken-scan.cfg` counts a reminder on the step that first sees a started worker.
+The model checker reports that `ScanBeforeReminder` is violated, and the finished state has `seen = "started"` and `reminded = 1`.
+`StartedWorkerEndsReminders` and `ScanBeforeReminder` are action properties, and the model checker exits 13 when either is violated.
+Each broken invariant exits 12.
+`formal/WorkerLines.lean` covers `jobId`, `stepId`, `parse`, `wraps` and `Watch.reminderDue` in `zig/worker_status.zig`, and the reminder decision in `Watch.poll`.
+`reminder_minutes_follow_the_monotonic_clock` states that the interval is 15 times 60 times 1000000000 nanoseconds.
+That theorem also states that the first reminder reports 15 minutes and the second reports 30.
+A queued allocation reports nothing at `remindEvery` while the next reminder is `1 + remindEvery`.
+A started worker reports nothing, and so does an allocation that was not queued.
+`parse_keeps_the_worker_and_drops_the_anchor` accepts job `104`, step `0`, and the step words `batch`, `extern`, `interactive` and `-`.
+It rejects a leading zero, an empty id, a 21-digit id, a trailing extra field, and the anchor sentence.
+`wraps_is_the_live_slurm_handshake` accepts `__worker-status` only when `--` is the next argument.
+`started_line_suppresses_a_due_reminder` states that a start line already in the log suppresses a due reminder, and a quiet log does not.
+`formal/WorkerLines-broken-clock.lean` uses a 14-minute interval.
+`formal/WorkerLines-broken-anchor.lean` reports the anchor sentence as a started worker.
+`formal/WorkerLines-broken-wraps.lean` treats `__worker-status` without `--` as a handshake.
+`formal/WorkerLines-broken-scan.lean` decides the reminder before it applies the start line.
+Lean rejects each of those files because `decide` proves the theorem false.
+`formal/WorkerScan.tla` models `Watch.poll` in `zig/worker_status.zig`.
+`StartLineSuppressesReminder` requires a polled start line to get no reminder.
+`DueQueuedLineIsReminded` requires a due queued allocation with an empty log to be reminded.
+`formal/WorkerScan.cfg` keeps those invariants.
+The model checker finds 8 initial states, 24 states in all, and 16 distinct states.
+The depth of that search is 2.
+`formal/WorkerScan-broken-before.cfg` reminds before it applies the start line.
+The model checker reports that `StartLineSuppressesReminder` is violated, and the finished state has `line = "start"` and `reminded = TRUE`.
+`formal/WorkerScan-broken-never.cfg` never reminds.
+The model checker reports that `DueQueuedLineIsReminded` is violated, and the finished state has `line = "empty"` and `reminded = FALSE`.
+`zig build formal -Dtla2tools=/path/to/tla2tools.jar --summary all` runs these checks with `-noGenerateSpecTE`.
+`queuedSlice` in `formal/WorkerLines.lean` covers the queued branch of `parse` in `zig/worker_status.zig`.
+`waitingLen` is 10 and `reasonLen` is 33.
+`sliceEnd` is the line length minus `reasonLen`, which is the end index of `line[waitingLen .. line.len - reasonLen]`.
+`queued_line_without_a_job_is_ignored` says a line of 42 or 43 bytes that starts with `srun: job ` and ends with ` queued and waiting for resources` is ignored, and a line of 44 bytes with both markers yields a job.
+`formal/WorkerLines-broken-queued.lean` slices that line without the length guard, and Lean rejects it because `decide` proves the theorem false.
+`queued_slice_starts_before_it_ends` says the 42-byte overlap of the two markers ends at index 9, so start index 10 is past that end.
+The 43-byte line ends at index 10, and the 44-byte line ends at index 11.
+That theorem also says `lineLen > waitingLen + reasonLen` matches a start index strictly before the end index for every length from 0 through 79.
+`formal/WorkerLines-broken-slice.lean` moves that end index one byte later, and Lean rejects it because `decide` proves the theorem false.
+`acceptQueued` applies `jobId` after `queuedSlice` takes a slice.
+`queued_slice_still_needs_a_job_id` says a one-byte slice holding digit 1 is a queued job, and a one-byte slice holding digit 0 is ignored.
+A 42-byte line and a 43-byte line stay ignored.
+A two-byte slice holding digits 1 then 0 is a queued job, and a leading zero is ignored.
+`formal/WorkerLines-broken-job.lean` accepts that slice without `jobId`, and Lean rejects it because `decide` proves the theorem false.
+`formal/WorkerQueued.tla` models the same queued branch of `parse`.
+`QueuedLineIsSafe` requires that a queued line is never sliced past its start.
+`QueuedJobIsKept` requires a line longer than both markers, with both markers present, to yield a job.
+`EmptyQueuedLineIsIgnored` requires a line of 43 bytes with both markers to yield no job.
+`formal/WorkerQueued.cfg` keeps those invariants.
+Both markers fit on a line of 42 bytes or more.
+A line shorter than 42 bytes cannot start with the 10-byte marker and end with the 33-byte marker, so `Init` keeps only feasible marker combinations.
+The model checker finds 26 initial states, 78 states in all, and 52 distinct states.
+The depth of that search is 2.
+`formal/WorkerQueued-broken-unguarded.cfg` slices a queued line whose start index is past its end.
+The model checker reports that `QueuedLineIsSafe` is violated, and the finished state has `lineLen = 42`, `starts = TRUE`, `ends = TRUE` and `outcome = "panic"`.
+`formal/WorkerQueued-broken-drop.cfg` ignores a queued line that carries a job.
+The model checker reports that `QueuedJobIsKept` is violated, and the finished state has `lineLen = 44`, `starts = TRUE`, `ends = TRUE` and `outcome = "none"`.
+`formal/WorkerQueued-broken-empty.cfg` reports the 43-byte line as a job.
+The model checker reports that `EmptyQueuedLineIsIgnored` is violated, and the finished state has `lineLen = 43`, `starts = TRUE`, `ends = TRUE` and `outcome = "job"`.
+Each of those broken invariants exits 12.
+`bare_queued_line_is_ignored` in `formal/WorkerLines.lean` uses the bytes of `waiting` and `reason` in `zig/worker_status.zig`.
+`srun: job queued and waiting for resources` is 42 bytes and carries both markers, and `line[10 .. 42 - 33]` is `line[10 .. 9]`.
+The guarded queued branch of `parse` ignores that line.
+The same branch ignores the 43-byte line whose slice would be empty.
+Lengths 33 through 41 put a byte of `srun: job ` and a different byte of ` queued and waiting for resources` on the same index, so no line of that length has both markers.
+`formal/WorkerLines-broken-bare.lean` slices the 42-byte line, and Lean rejects it because `decide` proves the theorem false.
+`queued_id_follows_job_id` says the bytes between the markers are a queued job only when they are a job id.
+A one-byte `1`, job `104` and a 20-digit id are kept.
+A one-byte `0`, a one-byte `a`, job `0104`, a 21-digit id and the empty slice are ignored.
+`formal/WorkerLines-broken-id.lean` treats every non-empty slice as a job, and Lean rejects it because `decide` proves the theorem false.
+`formal/WorkerQueuedId.tla` models the same queued branch of `parse` on those witness lines.
+`QueuedSliceIsSafe` requires that the 42-byte line is not sliced backwards.
+`ValidJobIsKept` requires the one-byte `1`, job `104` and a 20-digit id to be jobs.
+`InvalidJobIsDropped` requires the 42-byte line, the empty slice, `0`, `a`, `0104` and the 21-digit id to be ignored.
+`formal/WorkerQueuedId.cfg` keeps those invariants.
+The Temporal Logic of Actions model checker finds 9 initial states, 27 states in all, and 18 distinct states.
+The depth of that search is 2.
+`formal/WorkerQueuedId-broken-unguarded.cfg` slices the 42-byte line.
+The model checker reports that `QueuedSliceIsSafe` is violated, and the finished state has `line.name = "bare"`, `line.len = 42` and `outcome = "panic"`.
+`formal/WorkerQueuedId-broken-drop.cfg` ignores a valid job id.
+The model checker reports that `ValidJobIsKept` is violated, and the finished state has `line.name = "digit"`, `line.len = 44` and `outcome = "none"`.
+`formal/WorkerQueuedId-broken-accept.cfg` accepts a job id whose first byte is `0`.
+The model checker reports that `InvalidJobIsDropped` is violated, and the finished state has `line.name = "zero"`, `line.len = 44` and `outcome = "job"`.
+
+`formal/StatusLines.lean` checks `unfinishedStatus`, `selectedRuns`, `statusTextWith` and `statusJsonWith` in `zig/summary.zig`.
+A package status is unfinished exactly when it is not `success`.
+`failed`, `pending`, `refused`, `skipped` and `interrupted` are unfinished.
+`statusTextWith` with the lines flag keeps those packages in the order of the summary, and each listed triple is the easyconfig, the status and the log.
+`statusTextWith` without the lines flag prints no package line.
+A run without a readable summary prints no package line.
+`statusJsonWith` with the lines flag stays one JSON document.
+The `lines` array is the unfinished packages, in the same order as the text.
+Without the lines flag, `statusJsonWith` keeps every package and adds no `lines` array.
+`selectedRuns` treats an unreadable summary as a problem and a zero exit as clean.
+The lines flag does not change which runs `selectedRuns` keeps, including with `--problems-only` and `--last`.
+`linesFor` keeps the unfinished packages of the named target.
+`formal/StatusLines-broken-success.lean` treats `success` as unfinished, and Lean rejects `success_is_not_a_line`.
+`formal/StatusLines-broken-other.lean` keeps only `pending`, and Lean rejects `other_statuses_are_lines`.
+`formal/StatusLines-broken-order.lean` reverses the unfinished packages, and Lean rejects `lines_keep_package_order`.
+`formal/StatusLines-broken-plain.lean` prints package lines without the lines flag, and Lean rejects `plain_text_has_no_package_lines`.
+`formal/StatusLines-broken-unreadable.lean` prints package lines for a missing summary, and Lean rejects `unreadable_summary_has_no_package_lines`.
+`formal/StatusLines-broken-json-doc.lean` emits a second JSON document when the lines flag is set, and Lean rejects `json_stays_one_document`.
+`formal/StatusLines-broken-json-lines.lean` puts every package in `lines`, and Lean rejects `json_lines_are_the_unfinished_packages`.
+`formal/StatusLines-broken-json-keep.lean` drops the packages when the lines flag is absent, and Lean rejects `json_without_lines_keeps_every_package`.
+`formal/StatusLines-broken-problem.lean` treats an unreadable run as clean, and Lean rejects `unreadable_run_is_a_problem`.
+`formal/StatusLines-broken-selection.lean` shortens `--last` when the lines flag is set, and Lean rejects `selection_ignores_lines`.
+`formal/StatusLines-broken-target.lean` lists every target when one target is named, and Lean rejects `target_lines_stay_on_that_target`.
+`formal/StatusLines.tla` models `statusTextWith` and `statusJsonWith` in `zig/summary.zig`.
+`cmdStatus` in `zig/eb_pipeline.zig` passes `--lines` to `statusTextWith` and `statusJsonWith`.
+The package list in that model is `failed`, then `success`, then `pending`.
+`SuccessIsOmitted` says a success package is not listed.
+`UnfinishedIsListed` says a readable run with the lines flag lists both unfinished packages.
+`UnreadableHasNoLines` says an unreadable run lists none.
+`RunBeforeTarget` says the target step follows the run step.
+`TargetBeforeLines` says a package line follows the target step.
+`PlainOmitsLines` says a run without the lines flag lists none.
+`JsonStaysDocument` says the finished status is one JSON document.
+`formal/StatusLines.cfg` sets every mutant constant to false.
+The model checker finds 4 initial states, generates 22 states, finds 18 distinct states, and reaches depth 7.
+The average outdegree is 1, the minimum is 0, the maximum is 1, and the 95th percentile is 1.
+The fingerprint estimate is 3.9E-18.
+`formal/StatusLines-broken-success.cfg` lists the success package.
+The model checker reports that `SuccessIsOmitted` is violated, with `successListed = TRUE`, `lines = TRUE` and `phase = "pkg"`.
+`formal/StatusLines-broken-unfinished.cfg` drops both unfinished packages.
+The model checker reports that `UnfinishedIsListed` is violated, with `phase = "done"`, `lines = TRUE` and `unfinishedListed = 0`.
+`formal/StatusLines-broken-unreadable.cfg` lists packages for an unreadable run.
+The model checker reports that `UnreadableHasNoLines` is violated, with `readable = FALSE`, `phase = "done"` and `unfinishedListed = 2`.
+`formal/StatusLines-broken-run.cfg` emits the target step before the run step.
+The model checker reports that `RunBeforeTarget` is violated, with `sawRun = FALSE` and `sawTarget = TRUE`.
+`formal/StatusLines-broken-order.cfg` emits a package line before the target step.
+The model checker reports that `TargetBeforeLines` is violated, with `sawTarget = FALSE` and `unfinishedListed = 1`.
+`formal/StatusLines-broken-plain.cfg` lists unfinished packages when the lines flag is false.
+The model checker reports that `PlainOmitsLines` is violated, with `lines = FALSE`, `phase = "done"` and `unfinishedListed = 2`.
+`formal/StatusLines-broken-json.cfg` writes two JSON documents when the lines flag is set.
+The model checker reports that `JsonStaysDocument` is violated, with `lines = TRUE`, `phase = "done"` and `docs = 2`.
+
+`formal/StatusLineCount.lean` checks `unfinishedCount`, `statusTextWith` and `statusJsonWith` in `zig/summary.zig`.
+`statusJsonWith` in `zig/summary.zig` uses the same count.
+`other` is every package status other than `success` and `failed`.
+A package whose status is `success` adds nothing to the unfinished count.
+Any other status adds one.
+When `statusTextWith` is asked for lines and the summary is readable, the listed count equals that unfinished count.
+Without that request, the listed count is 0.
+An unreadable summary lists 0 packages.
+The text count and the JSON count are the same number.
+The unfinished count plus the success count equals the number of packages.
+`formal/StatusLineCount-broken-lines.lean` makes the listed count one larger than the unfinished count.
+Lean rejects that count.
+`formal/StatusLineCount-broken-flag.lean` lists packages when lines were not requested.
+Lean rejects that listing.
+`formal/StatusLineCount-broken-unreadable.lean` lists packages from an unreadable summary.
+Lean rejects that listing.
+`formal/StatusLineCount-broken-success.lean` counts a following `success` package.
+Lean rejects that count.
+`formal/StatusLineCount-broken-other.lean` leaves out a package whose status is `other`.
+Lean rejects that omission.
+`formal/StatusLineCount-broken-partition.lean` counts a `failed` package as a success.
+Lean rejects that partition.
+`formal/StatusLineCount-broken-json.lean` makes the JSON count one larger than the text count.
+Lean rejects that split, and `rfl` fails.
+`formal/StatusLineCount-broken-bound.lean` adds two to the unfinished count for each `success` package.
+Lean rejects that bound.
+`formal/StatusLineCount-broken-all.lean` adds two to the success count for each `success` package.
+Lean rejects that partition for every list, and `omega` fails.
+`formal/StatusLineCount.tla` is the Temporal Logic of Actions model of `unfinishedCount` and `statusTextWith` in `zig/summary.zig`.
+`statusJsonWith` in `zig/summary.zig` uses the same count.
+`LinesMatchUnfinished` says a finished listing that was asked for lines, of a readable summary, has a text count equal to the number of packages whose status is not `success`.
+`NoLinesWithoutFlag` says a finished listing that was not asked for lines has a text count of 0.
+`NoLinesWhenUnreadable` says a finished listing of an unreadable summary has a text count of 0.
+`TextMatchesJson` says the text count and the JSON count are equal.
+`Partition` says the unfinished count plus the success count equals the number of packages.
+`formal/StatusLineCount.cfg` sets every mutant constant to false.
+The model checker finds 108 initial states, 540 generated states and 432 distinct states.
+The depth of that search is 4.
+`formal/StatusLineCount-broken-success.cfg` counts a success package as a line.
+The model checker reports that `LinesMatchUnfinished` is violated.
+`formal/StatusLineCount-broken-other.cfg` drops a package whose status is neither `success` nor `failed`.
+The model checker reports that `LinesMatchUnfinished` is violated.
+`formal/StatusLineCount-broken-lie.cfg` counts an unfinished package twice.
+The model checker reports that `LinesMatchUnfinished` is violated.
+`formal/StatusLineCount-broken-hidden.cfg` lists packages when lines were not requested.
+The model checker reports that `NoLinesWithoutFlag` is violated.
+`formal/StatusLineCount-broken-unreadable.cfg` lists packages for an unreadable summary.
+The model checker reports that `NoLinesWhenUnreadable` is violated.
+`formal/StatusLineCount-broken-json.cfg` leaves the JSON count at 0 while the text count moves.
+The model checker reports that `TextMatchesJson` is violated.
+`formal/StatusLineCount-broken-partition.cfg` counts a success package in the unfinished count and in the success count.
+The model checker reports that `Partition` is violated.
+
+`formal/StatusLineOrder.tla` models `statusTextWith` in `zig/summary.zig`.
+`selectedRuns` has already chosen this run.
+Package 1 failed on target 1, package 2 succeeded on target 1, and package 3 is pending on target 2.
+`SuccessStaysOut` says a success package is not printed.
+`UnfinishedPresent` says a readable run with `--lines` prints the failed package and the pending package.
+`SummaryOrder` says those packages stay in the order of the summary.
+`QuietWithoutLines` says no package is printed when `--lines` is absent.
+`ErrorOmitsPackages` says an unreadable summary prints no package.
+`TargetPrecedesPackage` says a package line follows its target line.
+`RunLineStays` says a readable run keeps its run line.
+`ErrorLineStays` says an unreadable summary keeps its error line and does not gain a run line.
+`formal/StatusLineOrder.cfg` sets every mutant constant to false.
+The model checker finds 4 initial states, 18 generated states and 14 distinct states.
+The depth of that search is 5.
+`formal/StatusLineOrder-broken-success.cfg` sets `AdmitSuccess`.
+The model checker reports that `SuccessStaysOut` is violated after 14 generated states and 12 distinct states at depth 4.
+`formal/StatusLineOrder-broken-failed.cfg` sets `SkipFailed`.
+The model checker reports that `UnfinishedPresent` is violated after 16 generated states and 14 distinct states at depth 5.
+`formal/StatusLineOrder-broken-order.cfg` sets `Reverse`.
+The model checker reports that `SummaryOrder` is violated after 14 generated states and 12 distinct states at depth 4.
+`formal/StatusLineOrder-broken-off.cfg` sets `PrintWhenOff`.
+The model checker reports that `QuietWithoutLines` is violated after 10 generated states and 9 distinct states at depth 3.
+`formal/StatusLineOrder-broken-error.cfg` sets `ListOnError`.
+The model checker reports that `ErrorOmitsPackages` is violated after 11 generated states and 11 distinct states at depth 3.
+`formal/StatusLineOrder-broken-target.cfg` sets `LinesBeforeTarget`.
+The model checker reports that `TargetPrecedesPackage` is violated after 12 generated states and 10 distinct states at depth 3.
+`formal/StatusLineOrder-broken-run.cfg` sets `DropRun`.
+The model checker reports that `RunLineStays` is violated after 16 generated states and 14 distinct states at depth 5.
+`formal/StatusLineOrder-broken-errline.cfg` sets `ErrorBecomesRun`.
+The model checker reports that `ErrorLineStays` is violated after 5 generated states and 5 distinct states at depth 2.
+Each model-checker invocation passes `-noGenerateSpecTE`.

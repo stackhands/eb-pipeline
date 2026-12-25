@@ -1787,7 +1787,7 @@ fn commitPinsStepInner(gpa: Allocator, git_program: []const u8, repo: []const u8
         }
         const lock_path = try std.fmt.allocPrint(gpa, "{s}.lock", .{repo});
         defer gpa.free(lock_path);
-        const lock_fd = sys.openat(fsx.cwd, lock_path, .{
+        const lock_fd = eb.openLock(lock_path, .{
             .ACCMODE = .RDWR,
             .CREAT = true,
             .NOFOLLOW = true,

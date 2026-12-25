@@ -1,6 +1,61 @@
 const std = @import("std");
 const zon = @import("build.zig.zon");
 
+fn addListingTlc(
+    b: *std.Build,
+    step: *std.Build.Step,
+    jar: []const u8,
+    model: []const u8,
+    config: []const u8,
+    metadir: []const u8,
+    exit_code: u8,
+    violation: []const u8,
+) void {
+    const run = b.addSystemCommand(&.{
+        "java",
+        "-XX:+UseParallelGC",
+        "-cp",
+        jar,
+        "tlc2.TLC",
+        "-workers",
+        "1",
+        "-nowarning",
+        "-noGenerateSpecTE",
+        "-metadir",
+        metadir,
+        "-config",
+        config,
+        model,
+    });
+    run.setCwd(b.path("."));
+    run.has_side_effects = true;
+    if (exit_code != 0) run.expectExitCode(exit_code);
+    if (violation.len != 0) run.expectStdOutMatch(violation);
+    step.dependOn(&run.step);
+}
+
+fn addListingLean(b: *std.Build, step: *std.Build.Step, install: *std.Build.Step, file: []const u8, broken: bool) void {
+    const run = b.addSystemCommand(&.{ "lean", file });
+    run.setCwd(b.path("formal"));
+    run.has_side_effects = true;
+    run.step.dependOn(install);
+    if (broken) {
+        run.expectExitCode(1);
+        run.expectStdOutMatch("Tactic `rfl` failed");
+    }
+    step.dependOn(&run.step);
+}
+
+fn addDecideLean(b: *std.Build, step: *std.Build.Step, install: *std.Build.Step, file: []const u8) void {
+    const run = b.addSystemCommand(&.{ "lean", file });
+    run.setCwd(b.path("formal"));
+    run.has_side_effects = true;
+    run.step.dependOn(install);
+    run.expectExitCode(1);
+    run.expectStdOutMatch("Tactic `decide` proved");
+    step.dependOn(&run.step);
+}
+
 /// Build the seven executables of `eb-pipeline` on top of `zig-common`
 /// (static musl by default, or dynamic glibc when targeting `*-gnu*` for
 /// NSS user/group lookup), install shell completions and the section 1 man
@@ -263,21 +318,450 @@ pub fn build(b: *std.Build) void {
     });
     b.step("docs", "Generate the API reference").dependOn(&docs.step);
 
-    const formal = b.step("formal", "Check the Lean 4 proofs and the TLA+ models in formal/");
+    const formal = b.step("formal", "Check the Lean 4 proofs and the Temporal Logic of Actions models in formal/");
+    // elan installs the toolchain pinned in formal/lean-toolchain on the first lean call.
+    // Every Lean run waits for that call, so no two Lean runs install that toolchain at once.
+    const lean_install = b.addSystemCommand(&.{ "lean", "--version" });
+    lean_install.setCwd(b.path("formal"));
+    lean_install.has_side_effects = true;
+    formal.dependOn(&lean_install.step);
     // Run inside formal/ so elan reads formal/lean-toolchain.
     const lean_run = b.addSystemCommand(&.{ "lean", "SummaryRange.lean" });
     lean_run.setCwd(b.path("formal"));
     lean_run.has_side_effects = true;
+    lean_run.step.dependOn(&lean_install.step);
     formal.dependOn(&lean_run.step);
+    addListingLean(b, formal, &lean_install.step, "StampType.lean", false);
+    addListingLean(b, formal, &lean_install.step, "LeanInstall.lean", false);
+    addListingLean(b, formal, &lean_install.step, "CheckOrder.lean", false);
+    addListingLean(b, formal, &lean_install.step, "ResultDuration.lean", false);
+    addListingLean(b, formal, &lean_install.step, "LockOpen.lean", false);
+    addListingLean(b, formal, &lean_install.step, "RunPull.lean", false);
+    for ([_][]const u8{
+        "RunPull-broken-needs-plan.lean",
+        "RunPull-broken-cpu.lean",
+        "RunPull-broken-agent.lean",
+        "RunPull-broken-plain.lean",
+        "RunPull-broken-reported.lean",
+        "RunPull-broken-elsewhere.lean",
+        "RunPull-broken-failed.lean",
+        "RunPull-broken-cores.lean",
+        "RunPull-broken-slurm-cores.lean",
+        "RunPull-broken-slurm-mem.lean",
+        "RunPull-broken-mem.lean",
+        "RunPull-broken-floor.lean",
+        "RunPull-broken-limit.lean",
+        "RunPull-broken-zero-mem.lean",
+        "RunPull-broken-worker.lean",
+        "RunPull-broken-footprint.lean",
+        "RunPull-broken-mask.lean",
+    }) |file| {
+        const lean_pull = b.addSystemCommand(&.{ "lean", file });
+        lean_pull.setCwd(b.path("formal"));
+        lean_pull.has_side_effects = true;
+        lean_pull.step.dependOn(&lean_install.step);
+        lean_pull.expectExitCode(1);
+        lean_pull.expectStdOutMatch("Tactic `decide` proved");
+        formal.dependOn(&lean_pull.step);
+    }
+    addListingLean(b, formal, &lean_install.step, "ResumePreview.lean", false);
+    addListingLean(b, formal, &lean_install.step, "WorkerStatus.lean", false);
+    addListingLean(b, formal, &lean_install.step, "WorkerLines.lean", false);
+    for ([_][]const u8{
+        "WorkerStatus-broken-launch.lean",
+        "WorkerStatus-broken-repeat.lean",
+        "WorkerStatus-broken-early.lean",
+        "WorkerStatus-broken-started.lean",
+        "WorkerStatus-broken-unqueued.lean",
+        "WorkerStatus-broken-queued.lean",
+        "WorkerStatus-broken-worker.lean",
+        "WorkerStatus-broken-local.lean",
+        "WorkerStatus-broken-interval.lean",
+        "WorkerStatus-broken-first.lean",
+        "WorkerStatus-broken-quiet.lean",
+        "WorkerStatus-broken-second.lean",
+        "WorkerStatus-broken-scan.lean",
+        "WorkerStatus-broken-keep.lean",
+        "WorkerLines-broken-clock.lean",
+        "WorkerLines-broken-anchor.lean",
+        "WorkerLines-broken-wraps.lean",
+        "WorkerLines-broken-scan.lean",
+        "WorkerLines-broken-queued.lean",
+        "WorkerLines-broken-slice.lean",
+        "WorkerLines-broken-job.lean",
+        "WorkerLines-broken-bare.lean",
+        "WorkerLines-broken-id.lean",
+    }) |file| {
+        const lean_worker = b.addSystemCommand(&.{ "lean", file });
+        lean_worker.setCwd(b.path("formal"));
+        lean_worker.has_side_effects = true;
+        lean_worker.step.dependOn(&lean_install.step);
+        lean_worker.expectExitCode(1);
+        lean_worker.expectStdOutMatch("Tactic `decide` proved");
+        formal.dependOn(&lean_worker.step);
+    }
+    const lean_order_signal = b.addSystemCommand(&.{ "lean", "CheckOrder-broken-signal.lean" });
+    lean_order_signal.setCwd(b.path("formal"));
+    lean_order_signal.has_side_effects = true;
+    lean_order_signal.step.dependOn(&lean_install.step);
+    lean_order_signal.expectExitCode(1);
+    lean_order_signal.expectStdOutMatch("Tactic `decide` proved");
+    formal.dependOn(&lean_order_signal.step);
+    const lean_order_usage = b.addSystemCommand(&.{ "lean", "CheckOrder-broken-usage.lean" });
+    lean_order_usage.setCwd(b.path("formal"));
+    lean_order_usage.has_side_effects = true;
+    lean_order_usage.step.dependOn(&lean_install.step);
+    lean_order_usage.expectExitCode(1);
+    lean_order_usage.expectStdOutMatch("Tactic `decide` proved");
+    formal.dependOn(&lean_order_usage.step);
+    const lean_order_term = b.addSystemCommand(&.{ "lean", "CheckOrder-broken-term.lean" });
+    lean_order_term.setCwd(b.path("formal"));
+    lean_order_term.has_side_effects = true;
+    lean_order_term.step.dependOn(&lean_install.step);
+    lean_order_term.expectExitCode(1);
+    lean_order_term.expectStdOutMatch("Tactic `decide` proved");
+    formal.dependOn(&lean_order_term.step);
+    const lean_order_failure = b.addSystemCommand(&.{ "lean", "CheckOrder-broken-failure.lean" });
+    lean_order_failure.setCwd(b.path("formal"));
+    lean_order_failure.has_side_effects = true;
+    lean_order_failure.step.dependOn(&lean_install.step);
+    lean_order_failure.expectExitCode(1);
+    lean_order_failure.expectStdOutMatch("Tactic `decide` proved");
+    formal.dependOn(&lean_order_failure.step);
+    const lean_order_refusal = b.addSystemCommand(&.{ "lean", "CheckOrder-broken-refusal.lean" });
+    lean_order_refusal.setCwd(b.path("formal"));
+    lean_order_refusal.has_side_effects = true;
+    lean_order_refusal.step.dependOn(&lean_install.step);
+    lean_order_refusal.expectExitCode(1);
+    lean_order_refusal.expectStdOutMatch("Tactic `decide` proved");
+    formal.dependOn(&lean_order_refusal.step);
+    const lean_order_examples = b.addSystemCommand(&.{ "lean", "CheckOrder-broken-examples.lean" });
+    lean_order_examples.setCwd(b.path("formal"));
+    lean_order_examples.has_side_effects = true;
+    lean_order_examples.step.dependOn(&lean_install.step);
+    lean_order_examples.expectExitCode(1);
+    lean_order_examples.expectStdOutMatch("Tactic `decide` proved");
+    formal.dependOn(&lean_order_examples.step);
+    const lean_duration_limit = b.addSystemCommand(&.{ "lean", "ResultDuration-broken-limit.lean" });
+    lean_duration_limit.setCwd(b.path("formal"));
+    lean_duration_limit.has_side_effects = true;
+    lean_duration_limit.step.dependOn(&lean_install.step);
+    lean_duration_limit.expectExitCode(1);
+    lean_duration_limit.expectStdOutMatch("Tactic `decide` proved");
+    formal.dependOn(&lean_duration_limit.step);
+    const lean_duration_finite = b.addSystemCommand(&.{ "lean", "ResultDuration-broken-finite.lean" });
+    lean_duration_finite.setCwd(b.path("formal"));
+    lean_duration_finite.has_side_effects = true;
+    lean_duration_finite.step.dependOn(&lean_install.step);
+    lean_duration_finite.expectExitCode(1);
+    lean_duration_finite.expectStdOutMatch("Tactic `decide` proved");
+    formal.dependOn(&lean_duration_finite.step);
+    const lean_duration_sign = b.addSystemCommand(&.{ "lean", "ResultDuration-broken-sign.lean" });
+    lean_duration_sign.setCwd(b.path("formal"));
+    lean_duration_sign.has_side_effects = true;
+    lean_duration_sign.step.dependOn(&lean_install.step);
+    lean_duration_sign.expectExitCode(1);
+    lean_duration_sign.expectStdOutMatch("Tactic `decide` proved");
+    formal.dependOn(&lean_duration_sign.step);
+    const lean_duration_refuse = b.addSystemCommand(&.{ "lean", "ResultDuration-broken-refuse.lean" });
+    lean_duration_refuse.setCwd(b.path("formal"));
+    lean_duration_refuse.has_side_effects = true;
+    lean_duration_refuse.step.dependOn(&lean_install.step);
+    lean_duration_refuse.expectExitCode(1);
+    lean_duration_refuse.expectStdOutMatch("Tactic `decide` proved");
+    formal.dependOn(&lean_duration_refuse.step);
+    const lean_duration_above = b.addSystemCommand(&.{ "lean", "ResultDuration-broken-above.lean" });
+    lean_duration_above.setCwd(b.path("formal"));
+    lean_duration_above.has_side_effects = true;
+    lean_duration_above.step.dependOn(&lean_install.step);
+    lean_duration_above.expectExitCode(1);
+    lean_duration_above.expectStdOutMatch("Tactic `decide` proved");
+    formal.dependOn(&lean_duration_above.step);
+    const lean_duration_exact = b.addSystemCommand(&.{ "lean", "ResultDuration-broken-exact.lean" });
+    lean_duration_exact.setCwd(b.path("formal"));
+    lean_duration_exact.has_side_effects = true;
+    lean_duration_exact.step.dependOn(&lean_install.step);
+    lean_duration_exact.expectExitCode(1);
+    lean_duration_exact.expectStdOutMatch("Tactic `decide` proved");
+    formal.dependOn(&lean_duration_exact.step);
+    const lean_duration_below = b.addSystemCommand(&.{ "lean", "ResultDuration-broken-below.lean" });
+    lean_duration_below.setCwd(b.path("formal"));
+    lean_duration_below.has_side_effects = true;
+    lean_duration_below.step.dependOn(&lean_install.step);
+    lean_duration_below.expectExitCode(1);
+    lean_duration_below.expectStdOutMatch("Tactic `decide` proved");
+    formal.dependOn(&lean_duration_below.step);
+    const lean_lock_wait = b.addSystemCommand(&.{ "lean", "LockOpen-broken-wait.lean" });
+    lean_lock_wait.setCwd(b.path("formal"));
+    lean_lock_wait.has_side_effects = true;
+    lean_lock_wait.step.dependOn(&lean_install.step);
+    lean_lock_wait.expectExitCode(1);
+    lean_lock_wait.expectStdOutMatch("Tactic `decide` proved");
+    formal.dependOn(&lean_lock_wait.step);
+    const lean_lock_fifo = b.addSystemCommand(&.{ "lean", "LockOpen-broken-fifo.lean" });
+    lean_lock_fifo.setCwd(b.path("formal"));
+    lean_lock_fifo.has_side_effects = true;
+    lean_lock_fifo.step.dependOn(&lean_install.step);
+    lean_lock_fifo.expectExitCode(1);
+    lean_lock_fifo.expectStdOutMatch("Tactic `decide` proved");
+    formal.dependOn(&lean_lock_fifo.step);
+    const lean_lock_other = b.addSystemCommand(&.{ "lean", "LockOpen-broken-other.lean" });
+    lean_lock_other.setCwd(b.path("formal"));
+    lean_lock_other.has_side_effects = true;
+    lean_lock_other.step.dependOn(&lean_install.step);
+    lean_lock_other.expectExitCode(1);
+    lean_lock_other.expectStdOutMatch("Tactic `decide` proved");
+    formal.dependOn(&lean_lock_other.step);
+    const lean_lock_regular = b.addSystemCommand(&.{ "lean", "LockOpen-broken-regular.lean" });
+    lean_lock_regular.setCwd(b.path("formal"));
+    lean_lock_regular.has_side_effects = true;
+    lean_lock_regular.step.dependOn(&lean_install.step);
+    lean_lock_regular.expectExitCode(1);
+    lean_lock_regular.expectStdOutMatch("Tactic `decide` proved");
+    formal.dependOn(&lean_lock_regular.step);
+    const lean_lock_absent = b.addSystemCommand(&.{ "lean", "LockOpen-broken-absent.lean" });
+    lean_lock_absent.setCwd(b.path("formal"));
+    lean_lock_absent.has_side_effects = true;
+    lean_lock_absent.step.dependOn(&lean_install.step);
+    lean_lock_absent.expectExitCode(1);
+    lean_lock_absent.expectStdOutMatch("Tactic `decide` proved");
+    formal.dependOn(&lean_lock_absent.step);
+    for ([_][]const u8{
+        "LockOpen-broken-enxio.lean",
+        "LockOpen-broken-opened.lean",
+        "LockOpen-broken-opened-wait.lean",
+        "LockOpen-broken-symlink.lean",
+        "LockOpen-broken-dir.lean",
+        "LockOpen-broken-socket.lean",
+        "LockOpen-broken-socket-open.lean",
+        "LockOpen-broken-device.lean",
+        "LockOpen-broken-path.lean",
+        "LockOpen-broken-nocreat.lean",
+        "LockOpen-broken-nonblock.lean",
+        "LockOpen-broken-nofollow.lean",
+        "LockOpen-broken-cloexec.lean",
+        "LockOpen-broken-numbers.lean",
+        "LockOpen-broken-join.lean",
+    }) |file| {
+        const lean_lock = b.addSystemCommand(&.{ "lean", file });
+        lean_lock.setCwd(b.path("formal"));
+        lean_lock.has_side_effects = true;
+        lean_lock.step.dependOn(&lean_install.step);
+        lean_lock.expectExitCode(1);
+        lean_lock.expectStdOutMatch("Tactic `decide` proved");
+        formal.dependOn(&lean_lock.step);
+    }
+    for ([_][]const u8{
+        "broken/DirStays.lean",
+        "broken/FileLeaves.lean",
+        "broken/LinkLeaves.lean",
+        "broken/StatFails.lean",
+        "broken/UnknownStat.lean",
+        "broken/LeanInstallPending.lean",
+        "broken/LeanInstallRunning.lean",
+        "broken/LeanInstallFailed.lean",
+        "broken/LeanInstallOk.lean",
+        "ResumePreview-broken-mode.lean",
+        "ResumePreview-broken-fresh.lean",
+        "ResumePreview-broken-prior.lean",
+        "ResumePreview-broken-build.lean",
+        "ResumePreview-broken-skip.lean",
+        "ResumePreview-broken-rebuild.lean",
+        "ResumePreview-broken-stamp.lean",
+        "ResumePreview-broken-live-stamp.lean",
+        "ResumePreview-broken-scope-preview.lean",
+        "ResumePreview-broken-scope-live.lean",
+        "ResumePreview-broken-shard-preview.lean",
+        "ResumePreview-broken-shard-live.lean",
+        "ResumePreview-broken-oom.lean",
+        "ResumePreview-broken-job.lean",
+    }) |file| addListingLean(b, formal, &lean_install.step, file, true);
+    for ([_][]const u8{
+        "ResumePreview-broken-exit-codes.lean",
+        "ResumePreview-broken-no-fetch.lean",
+        "ResumePreview-broken-no-build.lean",
+        "ResumePreview-broken-no-write.lean",
+        "ResumePreview-broken-enabled.lean",
+        "ResumePreview-broken-digest.lean",
+        "ResumePreview-broken-word-skip.lean",
+        "ResumePreview-broken-word-rebuild.lean",
+        "ResumePreview-broken-versions.lean",
+        "ResumePreview-broken-attest.lean",
+        "ResumePreview-broken-fresh-run.lean",
+        "ResumePreview-broken-live-digest.lean",
+        "ResumePreview-broken-live-build.lean",
+        "ResumePreview-broken-run-summary.lean",
+        "ResumePreview-broken-live-summary.lean",
+        "ResumePreview-broken-plain-summary.lean",
+        "ResumePreview-broken-suffixed-run.lean",
+        "ResumePreview-broken-count.lean",
+    }) |file| addDecideLean(b, formal, &lean_install.step, file);
+    addListingLean(b, formal, &lean_install.step, "StatusLines.lean", false);
+    for ([_][]const u8{
+        "StatusLines-broken-success.lean",
+        "StatusLines-broken-other.lean",
+        "StatusLines-broken-order.lean",
+        "StatusLines-broken-plain.lean",
+        "StatusLines-broken-unreadable.lean",
+        "StatusLines-broken-json-doc.lean",
+        "StatusLines-broken-json-lines.lean",
+        "StatusLines-broken-json-keep.lean",
+        "StatusLines-broken-problem.lean",
+        "StatusLines-broken-selection.lean",
+        "StatusLines-broken-target.lean",
+    }) |file| addDecideLean(b, formal, &lean_install.step, file);
+    addListingLean(b, formal, &lean_install.step, "StatusLineCount.lean", false);
+    for ([_][]const u8{
+        "StatusLineCount-broken-lines.lean",
+        "StatusLineCount-broken-flag.lean",
+        "StatusLineCount-broken-unreadable.lean",
+        "StatusLineCount-broken-success.lean",
+        "StatusLineCount-broken-other.lean",
+        "StatusLineCount-broken-partition.lean",
+        "StatusLineCount-broken-bound.lean",
+    }) |file| addDecideLean(b, formal, &lean_install.step, file);
+    addListingLean(b, formal, &lean_install.step, "StatusLineCount-broken-json.lean", true);
+    // StatusLineCount-broken-all.lean fails in omega, so this step does not use addListingLean.
+    const lean_count_all = b.addSystemCommand(&.{ "lean", "StatusLineCount-broken-all.lean" });
+    lean_count_all.setCwd(b.path("formal"));
+    lean_count_all.has_side_effects = true;
+    lean_count_all.step.dependOn(&lean_install.step);
+    lean_count_all.expectExitCode(1);
+    lean_count_all.expectStdOutMatch("omega could not prove the goal");
+    formal.dependOn(&lean_count_all.step);
     const tla_jar = b.option([]const u8, "tla2tools", "Path to tla2tools.jar") orelse "tla2tools.jar";
     const tla_run = b.addSystemCommand(&.{
-        "java",     "-cp",                    tla_jar,                  "tlc2.TLC",
-        "-workers", "1",                      "-metadir",               ".zig-cache/tlc-summary",
-        "-config",  "formal/SummaryLink.cfg", "formal/SummaryLink.tla",
+        "java",                   "-cp",     tla_jar,                  "tlc2.TLC",
+        "-workers",               "1",       "-noGenerateSpecTE",      "-metadir",
+        ".zig-cache/tlc-summary", "-config", "formal/SummaryLink.cfg", "formal/SummaryLink.tla",
     });
     tla_run.setCwd(b.path("."));
     tla_run.has_side_effects = true;
     formal.dependOn(&tla_run.step);
+    addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull.cfg", ".zig-cache/tlc-run-pull", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-needs-plan.cfg", ".zig-cache/tlc-run-pull-needs-plan", 12, "Invariant PullNeedsShardPlan is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-cpu.cfg", ".zig-cache/tlc-run-pull-cpu", 12, "Invariant CpuPrerequisitesRefused is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-agent.cfg", ".zig-cache/tlc-run-pull-agent", 12, "Invariant OneKindOfNodeIsPulled is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-plain.cfg", ".zig-cache/tlc-run-pull-plain", 12, "Invariant WithoutPullUnitsStay is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-reported.cfg", ".zig-cache/tlc-run-pull-reported", 12, "Invariant ReportedLineIsFinalized is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-elsewhere.cfg", ".zig-cache/tlc-run-pull-elsewhere", 12, "Invariant UnreportedCleanAgentIsElsewhere is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-failed.cfg", ".zig-cache/tlc-run-pull-failed", 12, "Invariant UnreportedFailedAgentNamesAgent is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-cores.cfg", ".zig-cache/tlc-run-pull-cores", 12, "Invariant GivenCoresAreKept is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-slurm-cores.cfg", ".zig-cache/tlc-run-pull-slurm-cores", 12, "Invariant SlurmCoresFillAbsentCores is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-slurm-mem.cfg", ".zig-cache/tlc-run-pull-slurm-mem", 12, "Invariant SlurmMemoryFillsAbsentMemory is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-mem.cfg", ".zig-cache/tlc-run-pull-mem", 12, "Invariant GivenMemoryIsKept is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-floor.cfg", ".zig-cache/tlc-run-pull-floor", 12, "Invariant AbsentCoresAtLeastOne is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-limit.cfg", ".zig-cache/tlc-run-pull-limit", 12, "Invariant AbsentCoresFitLimit is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-zero-mem.cfg", ".zig-cache/tlc-run-pull-zero-mem", 12, "Invariant ExplicitZeroMemoryIsKept is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-worker.cfg", ".zig-cache/tlc-run-pull-worker", 12, "Invariant RewrittenRunIdIsRefused is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-footprint.cfg", ".zig-cache/tlc-run-pull-footprint", 12, "Invariant PulledFootprintIsTheSum is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunPull.tla", "formal/RunPull-broken-mask.cfg", ".zig-cache/tlc-run-pull-mask", 12, "Invariant FullAffinityMaskIsCounted is violated");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerStatus.tla", "formal/WorkerStatus.cfg", ".zig-cache/tlc-worker-status", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerStatus.tla", "formal/WorkerStatus-broken-launch.cfg", ".zig-cache/tlc-worker-status-launch", 12, "Invariant LaunchLineOnlyForLiveSlurm is violated");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerStatus.tla", "formal/WorkerStatus-broken-repeat.cfg", ".zig-cache/tlc-worker-status-repeat", 12, "Invariant ReminderRepeatsQueuedAllocation is violated");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerStatus.tla", "formal/WorkerStatus-broken-early.cfg", ".zig-cache/tlc-worker-status-early", 12, "Invariant ReminderWaitsFifteenMinutes is violated");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerStatus.tla", "formal/WorkerStatus-broken-started.cfg", ".zig-cache/tlc-worker-status-started", 13, "Action property StartedWorkerEndsReminders is violated");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerStatus.tla", "formal/WorkerStatus-broken-unqueued.cfg", ".zig-cache/tlc-worker-status-unqueued", 12, "Invariant UnqueuedAllocationHasNoReminder is violated");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerStatus.tla", "formal/WorkerStatus-broken-queued.cfg", ".zig-cache/tlc-worker-status-queued", 12, "Invariant QueuedAllocationIsReported is violated");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerStatus.tla", "formal/WorkerStatus-broken-worker.cfg", ".zig-cache/tlc-worker-status-worker", 12, "Invariant StartedWorkerIsReported is violated");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerStatus.tla", "formal/WorkerStatus-broken-local.cfg", ".zig-cache/tlc-worker-status-local", 12, "Invariant LocalRunKeepsItsConsole is violated");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerStatus.tla", "formal/WorkerStatus-broken-scan.cfg", ".zig-cache/tlc-worker-status-scan", 13, "Action property ScanBeforeReminder is violated");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerScan.tla", "formal/WorkerScan.cfg", ".zig-cache/tlc-worker-scan", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerScan.tla", "formal/WorkerScan-broken-before.cfg", ".zig-cache/tlc-worker-scan-before", 12, "Invariant StartLineSuppressesReminder is violated");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerScan.tla", "formal/WorkerScan-broken-never.cfg", ".zig-cache/tlc-worker-scan-never", 12, "Invariant DueQueuedLineIsReminded is violated");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerQueued.tla", "formal/WorkerQueued.cfg", ".zig-cache/tlc-worker-queued", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerQueued.tla", "formal/WorkerQueued-broken-unguarded.cfg", ".zig-cache/tlc-worker-queued-unguarded", 12, "Invariant QueuedLineIsSafe is violated");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerQueued.tla", "formal/WorkerQueued-broken-drop.cfg", ".zig-cache/tlc-worker-queued-drop", 12, "Invariant QueuedJobIsKept is violated");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerQueued.tla", "formal/WorkerQueued-broken-empty.cfg", ".zig-cache/tlc-worker-queued-empty", 12, "Invariant EmptyQueuedLineIsIgnored is violated");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerQueuedId.tla", "formal/WorkerQueuedId.cfg", ".zig-cache/tlc-worker-queued-id", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerQueuedId.tla", "formal/WorkerQueuedId-broken-unguarded.cfg", ".zig-cache/tlc-worker-queued-id-unguarded", 12, "Invariant QueuedSliceIsSafe is violated");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerQueuedId.tla", "formal/WorkerQueuedId-broken-drop.cfg", ".zig-cache/tlc-worker-queued-id-drop", 12, "Invariant ValidJobIsKept is violated");
+    addListingTlc(b, formal, tla_jar, "formal/WorkerQueuedId.tla", "formal/WorkerQueuedId-broken-accept.cfg", ".zig-cache/tlc-worker-queued-id-accept", 12, "Invariant InvalidJobIsDropped is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StampType.tla", "formal/StampType.cfg", ".zig-cache/tlc-listing", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/StampType.tla", "formal/StampType-broken-dir.cfg", ".zig-cache/tlc-listing-dir", 12, "Invariant ListedDirectoryStays is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StampType.tla", "formal/StampType-broken-other.cfg", ".zig-cache/tlc-listing-other", 12, "Invariant ListedOtherLeaves is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StampType.tla", "formal/StampType-broken-stat.cfg", ".zig-cache/tlc-listing-stat", 12, "Invariant KnownTypeIsNotStated is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StampType.tla", "formal/StampType-broken-unknown.cfg", ".zig-cache/tlc-listing-unknown", 12, "Invariant UnknownUsesStat is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StampType.tla", "formal/StampType-broken-fail.cfg", ".zig-cache/tlc-listing-fail", 12, "Invariant UnknownUsesStat is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LeanInstall.tla", "formal/LeanInstall.cfg", ".zig-cache/tlc-lean-install", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/LeanInstall.tla", "formal/LeanInstall-broken-parallel.cfg", ".zig-cache/tlc-lean-install-parallel", 12, "Invariant ProofsWaitForInstall is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LeanInstall.tla", "formal/LeanInstall-broken-failed.cfg", ".zig-cache/tlc-lean-install-failed", 12, "Invariant FailedInstallHoldsProofs is violated");
+    addListingTlc(b, formal, tla_jar, "formal/CheckOrder.tla", "formal/CheckOrder.cfg", ".zig-cache/tlc-check-order", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/CheckOrder.tla", "formal/CheckOrder-ranks.cfg", ".zig-cache/tlc-check-order-ranks", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/CheckOrder.tla", "formal/CheckOrder-usage.cfg", ".zig-cache/tlc-check-order-usage", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/CheckOrder.tla", "formal/CheckOrder-broken-signal.cfg", ".zig-cache/tlc-check-order-broken-signal", 12, "Invariant ResultIsExpected is violated");
+    addListingTlc(b, formal, tla_jar, "formal/CheckOrder.tla", "formal/CheckOrder-broken-usage.cfg", ".zig-cache/tlc-check-order-broken-usage", 12, "Invariant ResultIsExpected is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResultDuration.tla", "formal/ResultDuration.cfg", ".zig-cache/tlc-result-duration", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/ResultDuration.tla", "formal/ResultDuration-broken-limit.cfg", ".zig-cache/tlc-result-duration-limit", 12, "Invariant SummaryKeeps is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResultDuration.tla", "formal/ResultDuration-broken-finite.cfg", ".zig-cache/tlc-result-duration-finite", 12, "Invariant SummaryKeeps is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResultDuration.tla", "formal/ResultDuration-broken-sign.cfg", ".zig-cache/tlc-result-duration-sign", 12, "Invariant SummaryKeeps is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResultDuration.tla", "formal/ResultDuration-broken-refuse.cfg", ".zig-cache/tlc-result-duration-refuse", 12, "Invariant SummaryKeeps is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen.cfg", ".zig-cache/tlc-lock-open", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-enxio.cfg", ".zig-cache/tlc-lock-open-enxio", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-path.cfg", ".zig-cache/tlc-lock-open-path", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-nocreat.cfg", ".zig-cache/tlc-lock-open-nocreat", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-broken-wait.cfg", ".zig-cache/tlc-lock-open-wait", 12, "Invariant FifoLockReturns is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-broken-other.cfg", ".zig-cache/tlc-lock-open-other", 12, "Invariant OtherLockIsRefused is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-broken-regular.cfg", ".zig-cache/tlc-lock-open-regular", 12, "Invariant RegularLockIsTaken is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-broken-symlink.cfg", ".zig-cache/tlc-lock-open-symlink", 12, "Invariant SymlinkIsNotFollowed is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-broken-nofollow.cfg", ".zig-cache/tlc-lock-open-nofollow", 12, "Invariant NofollowIsForced is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-broken-nonblock.cfg", ".zig-cache/tlc-lock-open-nonblock", 12, "Invariant NonblockIsForced is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-broken-cloexec.cfg", ".zig-cache/tlc-lock-open-cloexec", 12, "Invariant CloexecIsForced is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-broken-dir.cfg", ".zig-cache/tlc-lock-open-dir", 12, "Invariant DirectoryIsDir is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-broken-socket.cfg", ".zig-cache/tlc-lock-open-socket", 12, "Invariant SocketIsRefused is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-broken-device.cfg", ".zig-cache/tlc-lock-open-device", 12, "Invariant DeviceIsRefused is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-broken-opened.cfg", ".zig-cache/tlc-lock-open-opened", 12, "Invariant OpenedFifoIsRefused is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-broken-opened-wait.cfg", ".zig-cache/tlc-lock-open-opened-wait", 12, "Invariant OpenedFifoDoesNotWait is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-broken-replace.cfg", ".zig-cache/tlc-lock-open-replace", 12, "Invariant IdleFifoIsRefused is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-broken-path.cfg", ".zig-cache/tlc-lock-open-path-taken", 12, "Invariant PathOpenIsNotALock is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-broken-nocreat.cfg", ".zig-cache/tlc-lock-open-nocreat-taken", 12, "Invariant AbsentWithoutCreate is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LockOpen.tla", "formal/LockOpen-broken-join.cfg", ".zig-cache/tlc-lock-open-join", 12, "Invariant FifoPeerStays is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreview.tla", "formal/ResumePreview.cfg", ".zig-cache/tlc-resume-preview", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreview.tla", "formal/ResumePreview-broken-build.cfg", ".zig-cache/tlc-resume-preview-build", 12, "Invariant PreviewStartsNoBuild is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreview.tla", "formal/ResumePreview-broken-identity.cfg", ".zig-cache/tlc-resume-preview-identity", 12, "Invariant PreviewRunsIdentity is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreview.tla", "formal/ResumePreview-broken-log.cfg", ".zig-cache/tlc-resume-preview-log", 12, "Invariant PreviewLogIsSeparate is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreview.tla", "formal/ResumePreview-broken-live-log.cfg", ".zig-cache/tlc-resume-preview-live-log", 12, "Invariant LiveLogStays is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreview.tla", "formal/ResumePreview-broken-fresh.cfg", ".zig-cache/tlc-resume-preview-fresh", 12, "Invariant FreshDryStartsNothing is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreview.tla", "formal/ResumePreview-broken-fetch.cfg", ".zig-cache/tlc-resume-preview-fetch", 12, "Invariant PreviewStartsNoFetch is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreview.tla", "formal/ResumePreview-broken-write.cfg", ".zig-cache/tlc-resume-preview-write", 12, "Invariant PreviewWritesNothing is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreview.tla", "formal/ResumePreview-broken-shard.cfg", ".zig-cache/tlc-resume-preview-shard", 12, "Invariant PreviewShardIsSeparate is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreview.tla", "formal/ResumePreview-broken-live-shard.cfg", ".zig-cache/tlc-resume-preview-live-shard", 12, "Invariant LiveShardStays is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreview.tla", "formal/ResumePreview-broken-mismatch.cfg", ".zig-cache/tlc-resume-preview-mismatch", 12, "Invariant MismatchStops is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreview.tla", "formal/ResumePreview-broken-words.cfg", ".zig-cache/tlc-resume-preview-words", 12, "Invariant PreviewMatchPrints is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreview.tla", "formal/ResumePreview-broken-planner.cfg", ".zig-cache/tlc-resume-preview-planner", 12, "Invariant PreviewMatchRunsPlanner is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreview.tla", "formal/ResumePreview-broken-blocked.cfg", ".zig-cache/tlc-resume-preview-blocked", 12, "Invariant ResumeDisabledStops is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreview.tla", "formal/ResumePreview-broken-prior.cfg", ".zig-cache/tlc-resume-preview-prior", 12, "Invariant ResumeReadsPrior is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreview.tla", "formal/ResumePreview-broken-oom.cfg", ".zig-cache/tlc-resume-preview-oom", 12, "Invariant PreviewStartsNoOom is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreview.tla", "formal/ResumePreview-broken-job.cfg", ".zig-cache/tlc-resume-preview-job", 12, "Invariant PreviewSkipsJobGate is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreview.tla", "formal/ResumePreview-broken-collide.cfg", ".zig-cache/tlc-resume-preview-collide", 12, "Invariant PreviewShardAvoidsSuffixedRun is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreviewCount.tla", "formal/ResumePreviewCount.cfg", ".zig-cache/tlc-resume-preview-count", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreviewCount.tla", "formal/ResumePreviewCount-broken-sum.cfg", ".zig-cache/tlc-resume-preview-count-sum", 12, "Invariant LinesMatchUnits is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ResumePreviewCount.tla", "formal/ResumePreviewCount-broken-agree.cfg", ".zig-cache/tlc-resume-preview-count-agree", 12, "Invariant FinishedAgrees is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLines.tla", "formal/StatusLines.cfg", ".zig-cache/tlc-status-lines", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLines.tla", "formal/StatusLines-broken-success.cfg", ".zig-cache/tlc-status-lines-success", 12, "Invariant SuccessIsOmitted is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLines.tla", "formal/StatusLines-broken-unfinished.cfg", ".zig-cache/tlc-status-lines-unfinished", 12, "Invariant UnfinishedIsListed is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLines.tla", "formal/StatusLines-broken-unreadable.cfg", ".zig-cache/tlc-status-lines-unreadable", 12, "Invariant UnreadableHasNoLines is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLines.tla", "formal/StatusLines-broken-run.cfg", ".zig-cache/tlc-status-lines-run", 12, "Invariant RunBeforeTarget is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLines.tla", "formal/StatusLines-broken-order.cfg", ".zig-cache/tlc-status-lines-order", 12, "Invariant TargetBeforeLines is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLines.tla", "formal/StatusLines-broken-plain.cfg", ".zig-cache/tlc-status-lines-plain", 12, "Invariant PlainOmitsLines is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLines.tla", "formal/StatusLines-broken-json.cfg", ".zig-cache/tlc-status-lines-json", 12, "Invariant JsonStaysDocument is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLineCount.tla", "formal/StatusLineCount.cfg", ".zig-cache/tlc-status-line-count", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLineCount.tla", "formal/StatusLineCount-broken-success.cfg", ".zig-cache/tlc-status-line-count-success", 12, "Invariant LinesMatchUnfinished is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLineCount.tla", "formal/StatusLineCount-broken-other.cfg", ".zig-cache/tlc-status-line-count-other", 12, "Invariant LinesMatchUnfinished is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLineCount.tla", "formal/StatusLineCount-broken-lie.cfg", ".zig-cache/tlc-status-line-count-lie", 12, "Invariant LinesMatchUnfinished is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLineCount.tla", "formal/StatusLineCount-broken-hidden.cfg", ".zig-cache/tlc-status-line-count-hidden", 12, "Invariant NoLinesWithoutFlag is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLineCount.tla", "formal/StatusLineCount-broken-unreadable.cfg", ".zig-cache/tlc-status-line-count-unreadable", 12, "Invariant NoLinesWhenUnreadable is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLineCount.tla", "formal/StatusLineCount-broken-json.cfg", ".zig-cache/tlc-status-line-count-json", 12, "Invariant TextMatchesJson is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLineCount.tla", "formal/StatusLineCount-broken-partition.cfg", ".zig-cache/tlc-status-line-count-partition", 12, "Invariant Partition is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLineOrder.tla", "formal/StatusLineOrder.cfg", ".zig-cache/tlc-status-line-order", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLineOrder.tla", "formal/StatusLineOrder-broken-success.cfg", ".zig-cache/tlc-status-line-order-success", 12, "Invariant SuccessStaysOut is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLineOrder.tla", "formal/StatusLineOrder-broken-failed.cfg", ".zig-cache/tlc-status-line-order-failed", 12, "Invariant UnfinishedPresent is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLineOrder.tla", "formal/StatusLineOrder-broken-order.cfg", ".zig-cache/tlc-status-line-order-order", 12, "Invariant SummaryOrder is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLineOrder.tla", "formal/StatusLineOrder-broken-off.cfg", ".zig-cache/tlc-status-line-order-off", 12, "Invariant QuietWithoutLines is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLineOrder.tla", "formal/StatusLineOrder-broken-error.cfg", ".zig-cache/tlc-status-line-order-error", 12, "Invariant ErrorOmitsPackages is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLineOrder.tla", "formal/StatusLineOrder-broken-target.cfg", ".zig-cache/tlc-status-line-order-target", 12, "Invariant TargetPrecedesPackage is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLineOrder.tla", "formal/StatusLineOrder-broken-run.cfg", ".zig-cache/tlc-status-line-order-run", 12, "Invariant RunLineStays is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusLineOrder.tla", "formal/StatusLineOrder-broken-errline.cfg", ".zig-cache/tlc-status-line-order-errline", 12, "Invariant ErrorLineStays is violated");
 
     const test_step = b.step("test", "Run Zig unit tests for eb-pipeline modules");
     for ([_]*std.Build.Module{

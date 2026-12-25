@@ -4,12 +4,11 @@
 
 * Follow runs through their summaries
 
-See how the last runs of a site went, find the lines that failed and their logs, and have each run post its summary to a webhook.
+See how the last runs of a site went, list each package whose status is not =success= with its log, and have each run post its summary to a webhook.
 
 ** Before you start
 
 - A site file whose =[filesystems] log_root= holds the run directories, where each run writes =summary.json= and =summary.html=.
-- jq, for step 3.
 - For steps 4 and 5, curl on the =PATH= of the build account, and an =http://= or =https://= URL that takes a JSON POST; for step 5, Python 3.
 
 The output on this page comes from =docs/examples/summary.sh=, which runs both targets of a copy of the site file of [[file:build-from-ci.org][Build a list on every target from continuous integration]] with the =local= scheduler, its paths under =$WORK= and the stand-in =eb= of the [[file:../tutorials/first-build-list.org][tutorial]], which fails the lines whose easyconfig starts with =Broken-=.
@@ -51,15 +50,24 @@ The output on this page comes from =docs/examples/summary.sh=, which runs both t
    This view includes failed runs and runs without a readable =summary.json=.
    =--last= counts matching runs, so newer successful runs do not hide an older failure.
 
-3. List the lines of a run that did not succeed, with their logs, from its =summary.json=:
+3. List the unfinished packages of the last run under each target:
 
    #+begin_src bash
-   jq -r '.targets[] | .name as $t | .packages[] | select(.status != "success") | "\($t)  \(.easyconfig)  \(.status)  \(.log)"' site/logs/20261117_120000/summary.json
+   eb-pipeline status --site site.toml --lines --last 1
    #+end_src
 
    #+begin_example
-   zen2  Broken-1.0-GCCcore-15.2.0.eb  failed  $WORK/site/logs/20261117_120000/zen2/Broken-1.0-GCCcore-15.2.0.stdout.log
+   20261117_120000  failed (exit 1)  $WORK/site/logs/20261117_120000/summary.html
+     zen2  run  failed  exit 1          0.0 s  1 failed, 1 success; build failed
+       Broken-1.0-GCCcore-15.2.0.eb  failed  $WORK/site/logs/20261117_120000/zen2/Broken-1.0-GCCcore-15.2.0.stdout.log
    #+end_example
+
+   Each package whose status is not =success= is a line under its target, with the easyconfig, the status and the log.
+   An empty log is shown as =-=.
+   A run without a readable =summary.json= keeps its existing line.
+   =--lines= combines with =--target=, =--last= and =--problems-only=.
+   =--format json --lines= prints one status document, and each listed target gains =lines=, those unfinished packages in the order of the summary.
+   The length of =lines= on a target is the number of its packages whose status is not =success=.
 
 4. To have each run post its summary, add a =[notify]= table that names the variable holding the URL of the webhook, which keeps the URL out of the site file:
 

@@ -191,22 +191,22 @@ pub fn buildArgv(
 }
 
 pub fn combinedCode(codes: []const u8) u8 {
-    var best: u8 = 0;
-    for (codes) |c| {
-        if (c == 0) continue;
-        if (best == 0) {
-            best = c;
-        } else if (c == 130 or c == 143) {
-            best = c;
-        } else if (best != 130 and best != 143) {
-            if (c == 1) {
-                best = 1;
-            } else if (best != 1 and c > best) {
-                best = c;
-            }
-        }
+    const order = [_]u8{
+        eb.Exit.sigint,
+        eb.Exit.sigterm,
+        eb.Exit.usage,
+        eb.Exit.failed,
+        eb.Exit.refused,
+    };
+    for (order) |c| {
+        for (codes) |x| if (x == c) return c;
     }
-    return if (best == 0) 1 else best;
+    for (codes) |x| {
+        if (x == 0 or x == eb.Exit.pending) continue;
+        return x;
+    }
+    for (codes) |x| if (x == eb.Exit.pending) return eb.Exit.pending;
+    return eb.Exit.failed;
 }
 
 pub const RunError = struct {
@@ -291,4 +291,104 @@ pub fn run(
         .code = combinedCode(codes.items),
         .msg = try std.fmt.allocPrint(a, "eb-stack checks failed: {s}", .{joined.items}),
     };
+}
+
+test "combinedCode follows the run-summary priority" {
+    const sigint_over_term = [_]u8{ 143, 130 };
+    try std.testing.expectEqual(@as(u8, 130), combinedCode(&sigint_over_term));
+    const sigint_over_rest = [_]u8{ 130, 143, 2, 1 };
+    try std.testing.expectEqual(@as(u8, 130), combinedCode(&sigint_over_rest));
+    const term_over_usage = [_]u8{ 1, 143, 2 };
+    try std.testing.expectEqual(@as(u8, 143), combinedCode(&term_over_usage));
+    const usage_over_rest = [_]u8{ 1, 78, 75, 2 };
+    try std.testing.expectEqual(@as(u8, 2), combinedCode(&usage_over_rest));
+    const usage_over_failure = [_]u8{ 2, 1 };
+    try std.testing.expectEqual(@as(u8, 2), combinedCode(&usage_over_failure));
+    const failure_over_refusal = [_]u8{ 78, 1, 75 };
+    try std.testing.expectEqual(@as(u8, 1), combinedCode(&failure_over_refusal));
+    const refusal_over_pending = [_]u8{ 75, 78 };
+    try std.testing.expectEqual(@as(u8, 78), combinedCode(&refusal_over_pending));
+    const pending_only = [_]u8{ 0, 75, 0 };
+    try std.testing.expectEqual(@as(u8, 75), combinedCode(&pending_only));
+    const first_other = [_]u8{ 75, 4, 9 };
+    try std.testing.expectEqual(@as(u8, 4), combinedCode(&first_other));
+    const first_other_later = [_]u8{ 9, 4, 75 };
+    try std.testing.expectEqual(@as(u8, 9), combinedCode(&first_other_later));
+    try std.testing.expectEqual(@as(u8, 1), combinedCode(&.{}));
+    const zeros = [_]u8{ 0, 0 };
+    try std.testing.expectEqual(@as(u8, 1), combinedCode(&zeros));
+}
+
+fn rankOf(code: u8) u8 {
+    return switch (code) {
+        130 => 0,
+        143 => 1,
+        2 => 2,
+        1 => 3,
+        78 => 4,
+        75 => 6,
+        0 => 7,
+        else => 5,
+    };
+}
+
+fn rankedCode(codes: []const u8) u8 {
+    var best_rank: u8 = 7;
+    var best: u8 = 1;
+    var other: ?u8 = null;
+    for (codes) |code| {
+        const rank = rankOf(code);
+        if (rank < 5 and rank < best_rank) {
+            best_rank = rank;
+            best = code;
+        } else if (rank == 5 and other == null) {
+            other = code;
+        }
+    }
+    if (best_rank < 5) return best;
+    if (other) |code| return code;
+    for (codes) |code| if (code == 75) return 75;
+    return 1;
+}
+
+test "rankedCode measures the reported status numbers" {
+    try std.testing.expectEqual(@as(u8, 130), eb.Exit.sigint);
+    try std.testing.expectEqual(@as(u8, 143), eb.Exit.sigterm);
+    try std.testing.expectEqual(@as(u8, 2), eb.Exit.usage);
+    try std.testing.expectEqual(@as(u8, 1), eb.Exit.failed);
+    try std.testing.expectEqual(@as(u8, 78), eb.Exit.refused);
+    try std.testing.expectEqual(@as(u8, 75), eb.Exit.pending);
+
+    const samples = [_][]const u8{
+        &.{ 143, 130 },
+        &.{ 130, 143, 2, 1 },
+        &.{ 1, 143, 2 },
+        &.{ 1, 78, 75, 2 },
+        &.{ 2, 1 },
+        &.{ 78, 1, 75 },
+        &.{ 75, 78 },
+        &.{ 0, 75, 0 },
+        &.{ 75, 4, 9 },
+        &.{ 9, 4, 75 },
+        &.{},
+        &.{ 0, 0 },
+        &.{ 255, 75, 0 },
+        &.{ 76, 77, 75 },
+        &.{ 3, 130, 4 },
+        &.{75},
+        &.{143},
+        &.{ 78, 2, 143, 130, 1, 75 },
+    };
+    for (samples) |sample| {
+        try std.testing.expectEqual(rankedCode(sample), combinedCode(sample));
+    }
+    try std.testing.expectEqual(@as(u8, 130), rankedCode(&.{ 78, 2, 143, 130, 1, 75 }));
+    try std.testing.expectEqual(@as(u8, 143), rankedCode(&.{ 1, 78, 143, 75 }));
+    try std.testing.expectEqual(@as(u8, 2), rankedCode(&.{ 1, 78, 75, 2 }));
+    try std.testing.expectEqual(@as(u8, 1), rankedCode(&.{ 78, 75, 1 }));
+    try std.testing.expectEqual(@as(u8, 78), rankedCode(&.{ 75, 78 }));
+    try std.testing.expectEqual(@as(u8, 75), rankedCode(&.{75}));
+    try std.testing.expectEqual(@as(u8, 255), rankedCode(&.{ 255, 75, 0 }));
+    try std.testing.expectEqual(@as(u8, 76), rankedCode(&.{ 76, 77, 75 }));
+    try std.testing.expectEqual(@as(u8, 1), rankedCode(&.{}));
 }
