@@ -9,10 +9,12 @@
 //! The default, and SMOKE_EESSI_VIA=apptainer, take that path when the init file is not readable.
 //! A SMOKE_EESSI_VIA value other than host or apptainer fails when the init file is not readable.
 //! CVMFS_HTTP_PROXY is bind-mounted into the client configuration when it is set.
-//! That file is a single-quoted assignment, because CernVM-FS sources it with /bin/sh.
-//! A newline in the value fails the run.
 //! Otherwise, http_proxy or HTTP_PROXY is bind-mounted when one of those is set.
 //! A host with none of those variables keeps the image configuration.
+//! That file is a single-quoted assignment, because CernVM-FS sources it with /bin/sh.
+//! A newline in the value fails the run.
+//! The container home is set with --home.
+//! Apptainer 1.6 ignores --env HOME.
 //!
 //! SMOKE_WORK is the directory for downloads, the prefix and the logs.
 //! SMOKE_EESSI_VERSION defaults to 2026.06, the stack eb-local 3.x extends.
@@ -1098,6 +1100,8 @@ pub const ProxyBind = struct {
 /// The image installs the CernVM-FS configuration and the cvmfs2 binary, and it does not mount the repository.
 /// The arguments pass --fusemount for software.eessi.io and bind /var/run/cvmfs and /var/lib/cvmfs.
 /// A host proxy is bind-mounted into default.d, because --cleanenv drops it.
+/// The container home is --home.
+/// Apptainer 1.6 ignores --env HOME.
 pub fn reexecArgv(
     a: Allocator,
     apptainer: []const u8,
@@ -1125,6 +1129,9 @@ pub fn reexecArgv(
         try list.append(a, "--bind");
         try list.append(a, try std.fmt.allocPrint(a, "{s}:{s}", .{ p.conf, cvmfs_proxy_dest }));
     }
+    // Apptainer 1.6 ignores --env HOME, warns, and keeps the account home.
+    try list.append(a, "--home");
+    try list.append(a, home);
     try list.append(a, "--env");
     try list.append(a, "SMOKE_INSIDE_APPTAINER=1");
     try list.append(a, "--env");
@@ -1133,8 +1140,6 @@ pub fn reexecArgv(
     try list.append(a, try std.fmt.allocPrint(a, "SMOKE_WORK={s}", .{work}));
     try list.append(a, "--env");
     try list.append(a, try std.fmt.allocPrint(a, "SMOKE_EESSI_VERSION={s}", .{eessi_version}));
-    try list.append(a, "--env");
-    try list.append(a, try std.fmt.allocPrint(a, "HOME={s}", .{home}));
     try list.append(a, client_image);
     try list.append(a, inside_exe);
     return list.items;
@@ -1696,7 +1701,8 @@ test "reexec fusemounts the published EESSI client image" {
         "SMOKE_TOOLS_READY=1",
         "SMOKE_WORK=/tmp/work",
         "SMOKE_EESSI_VERSION=2026.06",
-        "HOME=/tmp/home",
+        "--home",
+        "/tmp/home",
         client_image,
         "/tmp/work/integration-smoke",
     };

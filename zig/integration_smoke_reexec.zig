@@ -51,6 +51,8 @@ test "re-exec argv is the rocky8 fusemount and the cache binds" {
         "/tmp/work/cvmfs-run:/var/run/cvmfs",
         "--bind",
         "/tmp/work/cvmfs-lib:/var/lib/cvmfs",
+        "--home",
+        "/tmp/home",
         "--env",
         "SMOKE_INSIDE_APPTAINER=1",
         "--env",
@@ -59,8 +61,6 @@ test "re-exec argv is the rocky8 fusemount and the cache binds" {
         "SMOKE_WORK=/tmp/work",
         "--env",
         "SMOKE_EESSI_VERSION=2026.06",
-        "--env",
-        "HOME=/tmp/home",
         client_image,
         "/tmp/work/integration-smoke",
     };
@@ -79,6 +79,8 @@ test "re-exec argv is the rocky8 fusemount and the cache binds" {
         "/var/smoke/work/cvmfs-run:/var/run/cvmfs",
         "--bind",
         "/var/smoke/work/cvmfs-lib:/var/lib/cvmfs",
+        "--home",
+        "/var/smoke/home",
         "--env",
         "SMOKE_INSIDE_APPTAINER=1",
         "--env",
@@ -87,8 +89,6 @@ test "re-exec argv is the rocky8 fusemount and the cache binds" {
         "SMOKE_WORK=/var/smoke/work",
         "--env",
         "SMOKE_EESSI_VERSION=2025.06",
-        "--env",
-        "HOME=/var/smoke/home",
         client_image,
         "/var/smoke/work/integration-smoke",
     };
@@ -112,6 +112,8 @@ test "re-exec argv is the rocky8 fusemount and the cache binds" {
         "/tmp/work/cvmfs-lib:/var/lib/cvmfs",
         "--bind",
         "/tmp/work/cvmfs-proxy.conf:/etc/cvmfs/default.d/90-eb-pipeline-proxy.conf",
+        "--home",
+        "/tmp/home",
         "--env",
         "SMOKE_INSIDE_APPTAINER=1",
         "--env",
@@ -120,8 +122,6 @@ test "re-exec argv is the rocky8 fusemount and the cache binds" {
         "SMOKE_WORK=/tmp/work",
         "--env",
         "SMOKE_EESSI_VERSION=2026.06",
-        "--env",
-        "HOME=/tmp/home",
         client_image,
         "/tmp/work/integration-smoke",
     };
@@ -150,6 +150,8 @@ test "host download follows apptainer and precedes the re-exec" {
         "//! A missing apptainer fails the run before that re-exec and before the tool download.",
         "//! The client image includes curl and has no xz, so that download and its extraction run on the host.",
         "//! CVMFS_HTTP_PROXY is bind-mounted into the client configuration when it is set.",
+        "//! The container home is set with --home.",
+        "//! Apptainer 1.6 ignores --env HOME.",
     });
     try expectOrder(howto, &.{
         "Apptainer fusemounts =software.eessi.io= in the EESSI client image =docker://ghcr.io/eessi/client:rocky8=.",
@@ -157,6 +159,8 @@ test "host download follows apptainer and precedes the re-exec" {
         "With no mount, a missing apptainer fails the run before the tool download.",
         "The program downloads the tools on the host and extracts them there before the re-exec.",
         "=CVMFS_HTTP_PROXY= is bind-mounted into the client configuration when it is set.",
+        "The container home is set with =--home=.",
+        "Apptainer 1.6 ignores =--env HOME=.",
     });
 
     const reexec = try sliceBetween(source, "fn maybeReexec(s: *Smoke, init: []const u8, eessi_version: []const u8) void {", "\npub fn reexecArgv(");
