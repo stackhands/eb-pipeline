@@ -17,6 +17,7 @@
 //! That echo drops a leading or trailing space, collapses a repeated space, and turns a tab into a space.
 //! It also expands an asterisk, a question mark, or an opening bracket, so the run fails on those bytes.
 //! One internal space separates CernVM-FS proxy entries and stays allowed.
+//! A rejected proxy value fails the run before the tool download.
 //! The container home is set with --home.
 //! Apptainer 1.6 ignores --env HOME.
 //! A colon in the home path fails the run, because Apptainer treats --home as a source and destination pair.
@@ -1069,6 +1070,16 @@ fn maybeReexec(s: *Smoke, init: []const u8, eessi_version: []const u8) void {
         s.err("HOME must not contain a colon, a newline, or a carriage return.\n", .{});
         s.fail(1);
     };
+    // The proxy check reads only the environment.
+    // A rejected proxy value fails the run before the tool download.
+    const proxy_value: ?[]const u8 = switch (hostCvmfsProxy(s.get("CVMFS_HTTP_PROXY"), s.get("http_proxy"), s.get("HTTP_PROXY"))) {
+        .none => null,
+        .rejected => {
+            s.err("CVMFS_HTTP_PROXY, http_proxy, or HTTP_PROXY contains a newline, a carriage return, a single quote, a tab, a leading or trailing space, a repeated space, an asterisk, a question mark, or an opening bracket.\n", .{});
+            s.fail(1);
+        },
+        .ok => |value| value,
+    };
     // The client image includes curl and has no xz, so tar cannot extract a .tar.xz archive there.
     // The host downloads and extracts the tools, and the re-exec reuses that bindir.
     ensureTools(s);
@@ -1081,19 +1092,12 @@ fn maybeReexec(s: *Smoke, init: []const u8, eessi_version: []const u8) void {
     s.mkdirp(run_dir);
     s.mkdirp(lib_dir);
     // --cleanenv drops the host proxy, and CernVM-FS does not read http_proxy.
-    const proxy: ?ProxyBind = switch (hostCvmfsProxy(s.get("CVMFS_HTTP_PROXY"), s.get("http_proxy"), s.get("HTTP_PROXY"))) {
-        .none => null,
-        .rejected => {
-            s.err("CVMFS_HTTP_PROXY, http_proxy, or HTTP_PROXY contains a newline, a carriage return, a single quote, a tab, a leading or trailing space, a repeated space, an asterisk, a question mark, or an opening bracket.\n", .{});
-            s.fail(1);
-        },
-        .ok => |value| blk: {
-            const conf = s.path("cvmfs-proxy.conf");
-            const text = proxyConfText(s.a, value) catch s.fail(1);
-            s.writeFile(conf, text);
-            break :blk .{ .value = value, .conf = conf };
-        },
-    };
+    const proxy: ?ProxyBind = if (proxy_value) |value| blk: {
+        const conf = s.path("cvmfs-proxy.conf");
+        const text = proxyConfText(s.a, value) catch s.fail(1);
+        s.writeFile(conf, text);
+        break :blk .{ .value = value, .conf = conf };
+    } else null;
     const argv = reexecArgv(s.a, apptainer, s.work, run_dir, lib_dir, eessi_version, home, inside_exe, proxy) catch s.fail(1);
     const code = s.call(argv);
     std.process.exit(code);

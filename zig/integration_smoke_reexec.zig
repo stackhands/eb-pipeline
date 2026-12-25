@@ -155,6 +155,7 @@ test "host download follows apptainer and precedes the re-exec" {
         "//! That echo drops a leading or trailing space, collapses a repeated space, and turns a tab into a space.",
         "//! It also expands an asterisk, a question mark, or an opening bracket, so the run fails on those bytes.",
         "//! One internal space separates CernVM-FS proxy entries and stays allowed.",
+        "//! A rejected proxy value fails the run before the tool download.",
         "//! The container home is set with --home.",
         "//! Apptainer 1.6 ignores --env HOME.",
         "//! A colon in the home path fails the run, because Apptainer treats --home as a source and destination pair.",
@@ -173,6 +174,7 @@ test "host download follows apptainer and precedes the re-exec" {
         "That echo drops a leading or trailing space, collapses a repeated space, and turns a tab into a space.",
         "It also expands an asterisk, a question mark, or an opening bracket, so the run fails on those bytes.",
         "One internal space separates CernVM-FS proxy entries and stays allowed.",
+        "A rejected proxy value fails the run before the tool download.",
         "The container home is set with =--home=.",
         "Apptainer 1.6 ignores =--env HOME=.",
         "A colon in the home path fails the run, because Apptainer treats =--home= as a source and destination pair.",
@@ -185,7 +187,10 @@ test "host download follows apptainer and precedes the re-exec" {
     try expectOrder(reexec, &.{
         "if (std.mem.eql(u8, via, \"host\"))",
         "apptainer is not installed",
+        "containerHome(s.a, s.get(\"HOME\"), cwd)",
+        "hostCvmfsProxy(s.get(\"CVMFS_HTTP_PROXY\")",
         "ensureTools(s);",
+        "s.writeFile(conf, text);",
         "reexecArgv(",
     });
 

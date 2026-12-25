@@ -7,3 +7,4 @@ BashOptionsManager prints the value with an unquoted echo.
 That echo drops a leading or trailing space, collapses a repeated space, and turns a tab into a space.
 It also expands an asterisk, a question mark, or an opening bracket, so the run fails on those bytes.
 One internal space separates CernVM-FS proxy entries and stays allowed.
+A rejected proxy value fails the run before the tool download.
