@@ -15,6 +15,9 @@
 //! A newline in the value fails the run.
 //! The container home is set with --home.
 //! Apptainer 1.6 ignores --env HOME.
+//! A colon in the home path fails the run, because Apptainer treats --home as a source and destination pair.
+//! A path that is not absolute, or that contains a newline, fails the run.
+//! An empty or unset HOME uses /tmp.
 //!
 //! SMOKE_WORK is the directory for downloads, the prefix and the logs.
 //! SMOKE_EESSI_VERSION defaults to 2026.06, the stack eb-local 3.x extends.
@@ -1071,7 +1074,10 @@ fn maybeReexec(s: *Smoke, init: []const u8, eessi_version: []const u8) void {
     const lib_dir = s.path("cvmfs-lib");
     s.mkdirp(run_dir);
     s.mkdirp(lib_dir);
-    const home = s.get("HOME") orelse "/tmp";
+    const home = containerHome(s.get("HOME")) catch {
+        s.err("HOME must be an absolute path and must not contain a colon or a newline.\n", .{});
+        s.fail(1);
+    };
     // --cleanenv drops the host proxy, and CernVM-FS does not read http_proxy.
     const proxy: ?ProxyBind = switch (hostCvmfsProxy(s.get("CVMFS_HTTP_PROXY"), s.get("http_proxy"), s.get("HTTP_PROXY"))) {
         .none => null,
@@ -1096,12 +1102,31 @@ pub const ProxyBind = struct {
     conf: []const u8,
 };
 
+/// Apptainer splits --home on a colon into a source and a destination.
+fn homePathRejected(home: []const u8) bool {
+    if (!std.fs.path.isAbsolute(home)) return true;
+    if (std.mem.indexOfAny(u8, home, ":\n\r") != null) return true;
+    return false;
+}
+
+/// The container home is the host HOME.
+/// An empty or unset HOME uses /tmp.
+/// A colon, a newline, or a path that is not absolute is refused.
+pub fn containerHome(value: ?[]const u8) error{BadHome}![]const u8 {
+    const raw = value orelse "";
+    if (raw.len == 0) return "/tmp";
+    if (homePathRejected(raw)) return error.BadHome;
+    return raw;
+}
+
 /// Returns the apptainer exec arguments for the re-exec in the EESSI client image.
 /// The image installs the CernVM-FS configuration and the cvmfs2 binary, and it does not mount the repository.
 /// The arguments pass --fusemount for software.eessi.io and bind /var/run/cvmfs and /var/lib/cvmfs.
 /// A host proxy is bind-mounted into default.d, because --cleanenv drops it.
 /// The container home is --home.
 /// Apptainer 1.6 ignores --env HOME.
+/// A colon in the path is a source and destination pair, so that path is refused.
+/// A path that is not absolute, or that contains a newline, is refused.
 pub fn reexecArgv(
     a: Allocator,
     apptainer: []const u8,
@@ -1112,7 +1137,8 @@ pub fn reexecArgv(
     home: []const u8,
     inside_exe: []const u8,
     proxy: ?ProxyBind,
-) Allocator.Error![]const []const u8 {
+) (Allocator.Error || error{BadHome})![]const []const u8 {
+    if (homePathRejected(home)) return error.BadHome;
     var list: std.ArrayList([]const u8) = .empty;
     try list.append(a, apptainer);
     try list.append(a, "exec");
@@ -1767,6 +1793,30 @@ test "reexec bind-mounts a host CernVM-FS proxy" {
     try std.testing.expect(fuse_at < image_at);
     try std.testing.expectEqualStrings(client_image, argv[argv.len - 2]);
     try std.testing.expectEqualStrings("/tmp/work/integration-smoke", argv[argv.len - 1]);
+}
+
+test "container home refuses a path that --home would split" {
+    try std.testing.expectEqualStrings("/tmp", try containerHome(null));
+    try std.testing.expectEqualStrings("/tmp", try containerHome(""));
+    try std.testing.expectEqualStrings("/home/builder", try containerHome("/home/builder"));
+    try std.testing.expectError(error.BadHome, containerHome("home/builder"));
+    try std.testing.expectError(error.BadHome, containerHome("/tmp/a:b"));
+    try std.testing.expectError(error.BadHome, containerHome("/tmp/a:b:/tmp/a:b"));
+    try std.testing.expectError(error.BadHome, containerHome("/tmp/a\nb"));
+    try std.testing.expectError(error.BadHome, containerHome("/tmp/a\rb"));
+
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const bad = [_][]const u8{ "", "relative", "/tmp/a:b", "/tmp/a\nb" };
+    for (bad) |home| {
+        try std.testing.expectError(error.BadHome, reexecArgv(a, "/usr/bin/apptainer", "/tmp/work", "/tmp/work/cvmfs-run", "/tmp/work/cvmfs-lib", "2026.06", home, "/tmp/work/integration-smoke", null));
+    }
+    const argv = try reexecArgv(a, "/usr/bin/apptainer", "/tmp/work", "/tmp/work/cvmfs-run", "/tmp/work/cvmfs-lib", "2026.06", "/tmp/home", "/tmp/work/integration-smoke", null);
+    const home_at = for (argv, 0..) |arg, i| {
+        if (std.mem.eql(u8, arg, "--home")) break i;
+    } else unreachable;
+    try std.testing.expectEqualStrings("/tmp/home", argv[home_at + 1]);
 }
 
 test "proxy assignment keeps shell metacharacters when sourced" {

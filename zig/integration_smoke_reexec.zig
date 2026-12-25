@@ -152,6 +152,9 @@ test "host download follows apptainer and precedes the re-exec" {
         "//! CVMFS_HTTP_PROXY is bind-mounted into the client configuration when it is set.",
         "//! The container home is set with --home.",
         "//! Apptainer 1.6 ignores --env HOME.",
+        "//! A colon in the home path fails the run, because Apptainer treats --home as a source and destination pair.",
+        "//! A path that is not absolute, or that contains a newline, fails the run.",
+        "//! An empty or unset HOME uses /tmp.",
     });
     try expectOrder(howto, &.{
         "Apptainer fusemounts =software.eessi.io= in the EESSI client image =docker://ghcr.io/eessi/client:rocky8=.",
@@ -161,6 +164,9 @@ test "host download follows apptainer and precedes the re-exec" {
         "=CVMFS_HTTP_PROXY= is bind-mounted into the client configuration when it is set.",
         "The container home is set with =--home=.",
         "Apptainer 1.6 ignores =--env HOME=.",
+        "A colon in the home path fails the run, because Apptainer treats =--home= as a source and destination pair.",
+        "A path that is not absolute, or that contains a newline, fails the run.",
+        "An empty or unset =HOME= uses =/tmp=.",
     });
 
     const reexec = try sliceBetween(source, "fn maybeReexec(s: *Smoke, init: []const u8, eessi_version: []const u8) void {", "\npub fn reexecArgv(");
