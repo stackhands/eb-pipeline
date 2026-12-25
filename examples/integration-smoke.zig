@@ -1,12 +1,13 @@
 //! The integration smoke of the published stackhands tools.
 //!
 //! GitHub Actions mounts EESSI before this program, with eessi/github-action-eessi.
-//! On a host with no mount, and outside GitHub Actions, the program downloads the tools first.
-//! It then runs itself inside the EESSI client image with apptainer.
-//! Apptainer fusemounts software.eessi.io.
-//! A missing apptainer fails the run.
+//! On a host with no mount, and outside GitHub Actions, an installed apptainer runs this program inside the EESSI client image.
+//! That re-exec fusemounts software.eessi.io.
+//! A missing apptainer fails the run before that re-exec and before the tool download.
+//! The client image has no curl and no xz, so that download runs on the host.
 //! Set SMOKE_EESSI_VIA=host to refuse that re-exec.
 //! The default, and SMOKE_EESSI_VIA=apptainer, take that path when the init file is not readable.
+//! A SMOKE_EESSI_VIA value other than host or apptainer fails when the init file is not readable.
 //! CVMFS_HTTP_PROXY is bind-mounted into the client configuration when it is set.
 //! Otherwise, http_proxy or HTTP_PROXY is bind-mounted when one of those is set.
 //! A host with none of those variables keeps the image configuration.
@@ -1037,7 +1038,7 @@ fn maybeReexec(s: *Smoke, init: []const u8, eessi_version: []const u8) void {
         s.err("EESSI init {s} is not readable, and apptainer is not installed.\n", .{init});
         s.fail(1);
     };
-    // The client image has no curl and no xz. Download on the host, then reuse that bindir.
+    // The client image has no curl and no xz. Download here so the re-exec can reuse this bindir.
     ensureTools(s);
     s.say("no host mount; running the same program in the EESSI client image", .{});
     const inside_exe = s.path("integration-smoke");
@@ -1071,8 +1072,9 @@ pub const ProxyBind = struct {
     conf: []const u8,
 };
 
-/// The client image ships CernVM-FS configuration and the `cvmfs2` binary.
-/// Apptainer still has to fusemount the repository and bind a writable cache.
+/// Returns the apptainer exec arguments for the re-exec in the EESSI client image.
+/// The image installs the CernVM-FS configuration and the cvmfs2 binary, and it does not mount the repository.
+/// The arguments pass --fusemount for software.eessi.io and bind /var/run/cvmfs and /var/lib/cvmfs.
 /// A host proxy is bind-mounted into default.d, because --cleanenv drops it.
 pub fn reexecArgv(
     a: Allocator,

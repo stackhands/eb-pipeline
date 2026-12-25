@@ -15,10 +15,11 @@ The workflow =.github/workflows/integration-smoke.yml= is limited to a weekly sc
 
 - A Linux host that can mount =software.eessi.io=, or Apptainer 1.0 or newer with the fusemount option.
   The host also needs curl, tar and xz.
-  Apptainer runs the same steps in the EESSI client image =docker://ghcr.io/eessi/client:rocky8=.
-  It fusemounts =software.eessi.io=.
+  Apptainer fusemounts =software.eessi.io= in the EESSI client image =docker://ghcr.io/eessi/client:rocky8=.
   That image has no curl and no xz.
+  With no mount, a missing apptainer fails the run before the tool download.
   The program downloads the tools on the host before the re-exec.
+  Apptainer runs the steps after that download in the image.
   =CVMFS_HTTP_PROXY= is bind-mounted into the client configuration when it is set.
   Otherwise, =http_proxy= or =HTTP_PROXY= is bind-mounted when one of those is set.
   A host with none of those variables keeps the image configuration.
