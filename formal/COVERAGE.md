@@ -976,6 +976,90 @@ The model checker reports that `FailedUnameFails` is violated after 97 generated
 `formal/IntegrationSmokeInputs-broken-work.cfg` sets `KeepRelativeWork`.
 The model checker reports that `WorkIsAbsolute` is violated after 49 generated states and 49 distinct states at depth 2.
 
+`formal/ModuleExec.lean` covers `runModuleExec` in `zig/native_exec.zig` and `locate` in `zig/module_setup.zig`.
+The module command comes from the setup file when `EB_PIPELINE_SHELL_INIT` names one.
+A named setup file with no module command refuses, and `__module-exec` stops there.
+Otherwise the command comes from `EB_PIPELINE_LMOD_CMD`, then from Lmod discovery, then from `MODULES_CMD`, then from a known setup file.
+Nothing found refuses.
+No phase of `__module-exec` starts a shell.
+`--shell` is accepted and ignored.
+Lmod is applied through lmod python, and Environment Modules is applied through modulecmd python.
+The operations are purge, then use when `EESSI_SITE_BOOTSTRAP_MODULEPATH` is set and not empty, then load.
+The command runs only after those operations succeed.
+After a failed load, the run stops.
+`formal/ModuleExec-broken-shell.lean` starts a shell while locating the module command and honors `--shell`.
+`formal/ModuleExec-broken-setup.lean` ignores the setup file.
+`formal/ModuleExec-broken-exec.lean` runs the command after a failed load.
+`setupCommand` in `formal/ModuleExec.lean` is the command `applySetupFile` returns for one setup file.
+`setupCommand` takes Lmod beside the file, then a modulecmd named in the file, then a sourced file's command, then an `LMOD_CMD` this file assigns, then a `MODULES_CMD` this file assigns.
+`setupCommand` reads `LMOD_CMD` and `MODULES_CMD` only from assignments in this file.
+`formal/ModuleExec-broken-ambient.lean` takes an ambient `LMOD_CMD` or `MODULES_CMD` when the file names no command.
+`formal/ModuleExec-broken-sourced.lean` takes an `LMOD_CMD` or `MODULES_CMD` this file assigns before a sourced file's command.
+`eessiLmodRepo` in `formal/ModuleExec.lean` is the repository `eessiLmod` takes Lmod from, and `eessiModulePathRepo` is the repository of `MODULEPATH`.
+Both are `EESSI_CVMFS_REPO` when it is set, and otherwise `/cvmfs/software.eessi.io`, as in EESSI's own `init/lmod/sh`.
+`formal/ModuleExec-broken-eessi.lean` takes Lmod from the init file's repository.
+`modulecmdOf` in `formal/ModuleExec.lean` is the modulecmd path `applySetupFile` takes: the first one outside a `#` comment that is executable.
+`formal/ModuleExec-broken-comment.lean` takes a modulecmd path named in a comment.
+`formal/ModuleExec-broken-first.lean` tries only the first modulecmd path outside a comment.
+`assignedCommandReady` in `formal/ModuleExec.lean` is whether the `LMOD_CMD` or `MODULES_CMD` this file assigns resolves, whatever a sourced file left behind.
+`formal/ModuleExec-broken-leftover.lean` reads the value a sourced file left behind instead.
+`formal/ModuleExec-broken-choose.lean` returns `.lmod` for a site Lmod, `.knownSetup` for a discovered Lmod, `.refused` for a known setup, and `.setup` when every flag is false.
+`formal/ModuleExec-broken-locate.lean` returns `.lmod` for a site Lmod, `.modules` for a discovered Lmod, `.knownSetup` for Environment Modules, `.refused` for a known setup, and `.setup` when every flag is false.
+`formal/ModuleExec-broken-none.lean` returns no command from the setup file.
+`formal/ModuleExec-broken-phase.lean` skips the next module operation after purge, use and load.
+`formal/ModuleExec-broken-stop.lean` stops when a module command is found and purges when none is found.
+`formal/ModuleExec-broken-miss.lean` runs the command when no module command was found, and it skips the command when the module operations succeeded.
+`formal/ModuleExec-broken-runner.lean` applies Lmod through modulecmd python and Environment Modules through a shell.
+Each broken Lean file keeps the theorems word for word, including `by decide`, and mutates the model.
+`formal/ModuleExec.tla` is the Temporal Logic of Actions model of the same shell, setup file, applier, load and phase order.
+`NoShell` says the run starts no shell.
+`SetupFirst` says a module command that locate finds comes from the setup file.
+`ExecNeedsLoad` says a module command that locate finds stops after a failed load.
+`OpsInOrder` allows a step to stay, to advance by one, or to stop when no module command is found.
+`RefusedStays` says a refused locate leaves the command unrun.
+`CommandAfterLoad` says the command runs only when the load succeeded.
+`PythonApplier` says the applier is `none` or `python`.
+`formal/ModuleExec.cfg` keeps those invariants.
+`formal/ModuleExec-broken-shell.cfg` starts a shell while locating the module command.
+`formal/ModuleExec-broken-setup.cfg` ignores the setup file.
+`formal/ModuleExec-broken-exec.cfg` sets `ExecAfterFailedLoad`, and the model checker reports that `ExecNeedsLoad` is violated.
+`formal/ModuleExec-broken-order.cfg` sets `SkipUse`, so the use step jumps to exec and load is left out of that step.
+`formal/ModuleExec-broken-applier.cfg` applies the module command through a shell.
+`formal/ModuleExec-broken-command.cfg` sets `ExecAfterFailedLoad`, and the model checker reports that `CommandAfterLoad` is violated.
+`formal/ModuleExec-broken-refused.cfg` runs the command after a refused locate.
+
+`formal/SetupFile.tla` is the Temporal Logic of Actions model of `applySetupFile`.
+`NoAmbient` says `applySetupFile` returns a command from the setup file or no command.
+`UnnamedSetupRefuses` says a setup file with no command returns no command.
+`SourcedBeforeAssigned` says a sourced file's command comes before an `LMOD_CMD` or `MODULES_CMD` this file assigns.
+`AssignedSurvivesSource` says that when no sourced file returns a command, the `LMOD_CMD` or `MODULES_CMD` this file assigns is taken, even if a sourced file left another value behind.
+`formal/SetupFile.cfg` keeps those invariants.
+`formal/SetupFile-broken-ambient.cfg` sets `TakeAmbient`, and the model checker reports that `NoAmbient` is violated.
+`formal/SetupFile-broken-sourced.cfg` sets `AssignedFirst`.
+The model checker reports that `SourcedBeforeAssigned` is violated after 1177 generated states and 1177 distinct states at depth 2.
+`formal/SetupFile-broken-unnamed.cfg` sets `TakeAmbient`.
+The model checker reports that `UnnamedSetupRefuses` is violated after 1027 generated states and 1027 distinct states at depth 2.
+`formal/SetupFile-broken-leftover.cfg` sets `ReadLeftover`.
+The model checker reports that `AssignedSurvivesSource` is violated after 1050 generated states and 1050 distinct states at depth 2.
+
+`formal/EessiRepo.tla` is the Temporal Logic of Actions model of `eessiRoot`, `eessiLmod` and `applyEessi`.
+`SameRepository` says Lmod and `MODULEPATH` come from one repository.
+`LmodFromRoot` says that repository is `EESSI_CVMFS_REPO` when it is set, and otherwise `/cvmfs/software.eessi.io`.
+`formal/EessiRepo.cfg` keeps those invariants.
+`formal/EessiRepo-broken-same.cfg` sets `LmodFromInitFile`, and the model checker reports that `SameRepository` is violated after 7 generated states and 7 distinct states at depth 2.
+`formal/EessiRepo-broken-root.cfg` sets `LmodFromInitFile`, and the model checker reports that `LmodFromRoot` is violated after 7 generated states and 7 distinct states at depth 2.
+
+`formal/ModulesCmd.tla` is the Temporal Logic of Actions model of `modulesCmdAfter` and the modulecmd loop of `applySetupFile`.
+`CommentNamesNothing` says a modulecmd path in a `#` comment is never the command.
+`LaterCandidateTried` says a later executable modulecmd path is taken when the earlier one is missing.
+`formal/ModulesCmd.cfg` keeps those invariants.
+`formal/ModulesCmd-broken-comment.cfg` sets `ReadComments`, and the model checker reports that `CommentNamesNothing` is violated after 20 generated states and 20 distinct states at depth 2.
+`formal/ModulesCmd-broken-first.cfg` sets `FirstOnly`, and the model checker reports that `LaterCandidateTried` is violated after 18 generated states and 18 distinct states at depth 2.
+
+`TypeOK` in `formal/ModuleExec.tla`, `formal/SetupFile.tla`, `formal/EessiRepo.tla` and `formal/ModulesCmd.tla` keeps each variable inside its model.
+`formal/ModuleExec-broken-type.cfg`, `formal/SetupFile-broken-type.cfg`, `formal/EessiRepo-broken-type.cfg` and `formal/ModulesCmd-broken-type.cfg` set `LoseType`.
+The model checker reports that `TypeOK` is violated on each of those configs.
+
 `formal/FuzzInputs.lean` covers `staysInside` in `zig/fuzz_scratch.zig`, `writeJsonString` in `zig/common.zig`, `fromHex32` in `zig/attest.zig`, `parseReport` and `parseItem` in `zig/batch.zig`, `trimUnicode` in `zig/list.zig`, `digestFromLog` in `zig/resume.zig`, `EnvMap.put` in `zig/resolve.zig` and the `zig build fuzz` step.
 `scratch_gate_stays_inside` says an accepted fuzz open stays inside the scratch root.
 `scratch_gate_refuses_link` says a symbolic link on the way is refused.

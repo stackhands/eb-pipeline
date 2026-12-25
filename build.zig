@@ -901,6 +901,48 @@ pub fn build(b: *std.Build) void {
     addListingTlc(b, formal, tla_jar, "formal/IntegrationSmokeInputs.tla", "formal/IntegrationSmokeInputs-broken-uname.cfg", ".zig-cache/tlc-integration-smoke-inputs-uname", 12, "Invariant FailedUnameFails is violated");
     addListingTlc(b, formal, tla_jar, "formal/IntegrationSmokeInputs.tla", "formal/IntegrationSmokeInputs-broken-work.cfg", ".zig-cache/tlc-integration-smoke-inputs-work", 12, "Invariant WorkIsAbsolute is violated");
 
+    addListingLean(b, formal, &lean_install.step, "ModuleExec.lean", false);
+    for ([_][]const u8{
+        "ModuleExec-broken-shell.lean",
+        "ModuleExec-broken-setup.lean",
+        "ModuleExec-broken-exec.lean",
+        "ModuleExec-broken-ambient.lean",
+        "ModuleExec-broken-sourced.lean",
+        "ModuleExec-broken-eessi.lean",
+        "ModuleExec-broken-comment.lean",
+        "ModuleExec-broken-first.lean",
+        "ModuleExec-broken-leftover.lean",
+        "ModuleExec-broken-choose.lean",
+        "ModuleExec-broken-locate.lean",
+        "ModuleExec-broken-none.lean",
+        "ModuleExec-broken-phase.lean",
+        "ModuleExec-broken-stop.lean",
+        "ModuleExec-broken-miss.lean",
+        "ModuleExec-broken-runner.lean",
+    }) |file| addDecideLean(b, formal, &lean_install.step, file);
+    addListingTlc(b, formal, tla_jar, "formal/ModuleExec.tla", "formal/ModuleExec.cfg", ".zig-cache/tlc-module-exec", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/ModuleExec.tla", "formal/ModuleExec-broken-shell.cfg", ".zig-cache/tlc-module-exec-shell", 12, "Invariant NoShell is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ModuleExec.tla", "formal/ModuleExec-broken-setup.cfg", ".zig-cache/tlc-module-exec-setup", 12, "Invariant SetupFirst is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ModuleExec.tla", "formal/ModuleExec-broken-exec.cfg", ".zig-cache/tlc-module-exec-exec", 12, "Invariant ExecNeedsLoad is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ModuleExec.tla", "formal/ModuleExec-broken-order.cfg", ".zig-cache/tlc-module-exec-order", 13, "Action property OpsInOrder is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ModuleExec.tla", "formal/ModuleExec-broken-applier.cfg", ".zig-cache/tlc-module-exec-applier", 12, "Invariant PythonApplier is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ModuleExec.tla", "formal/ModuleExec-broken-command.cfg", ".zig-cache/tlc-module-exec-command", 12, "Invariant CommandAfterLoad is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ModuleExec.tla", "formal/ModuleExec-broken-refused.cfg", ".zig-cache/tlc-module-exec-refused", 12, "Invariant RefusedStays is violated");
+    addListingTlc(b, formal, tla_jar, "formal/SetupFile.tla", "formal/SetupFile.cfg", ".zig-cache/tlc-setup-file", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/SetupFile.tla", "formal/SetupFile-broken-ambient.cfg", ".zig-cache/tlc-setup-file-ambient", 12, "Invariant NoAmbient is violated");
+    addListingTlc(b, formal, tla_jar, "formal/SetupFile.tla", "formal/SetupFile-broken-sourced.cfg", ".zig-cache/tlc-setup-file-sourced", 12, "Invariant SourcedBeforeAssigned is violated");
+    addListingTlc(b, formal, tla_jar, "formal/SetupFile.tla", "formal/SetupFile-broken-unnamed.cfg", ".zig-cache/tlc-setup-file-unnamed", 12, "Invariant UnnamedSetupRefuses is violated");
+    addListingTlc(b, formal, tla_jar, "formal/SetupFile.tla", "formal/SetupFile-broken-leftover.cfg", ".zig-cache/tlc-setup-file-leftover", 12, "Invariant AssignedSurvivesSource is violated");
+    addListingTlc(b, formal, tla_jar, "formal/EessiRepo.tla", "formal/EessiRepo.cfg", ".zig-cache/tlc-eessi-repo", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/EessiRepo.tla", "formal/EessiRepo-broken-same.cfg", ".zig-cache/tlc-eessi-repo-same", 12, "Invariant SameRepository is violated");
+    addListingTlc(b, formal, tla_jar, "formal/EessiRepo.tla", "formal/EessiRepo-broken-root.cfg", ".zig-cache/tlc-eessi-repo-root", 12, "Invariant LmodFromRoot is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ModulesCmd.tla", "formal/ModulesCmd.cfg", ".zig-cache/tlc-modules-cmd", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/ModulesCmd.tla", "formal/ModulesCmd-broken-comment.cfg", ".zig-cache/tlc-modules-cmd-comment", 12, "Invariant CommentNamesNothing is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ModulesCmd.tla", "formal/ModulesCmd-broken-first.cfg", ".zig-cache/tlc-modules-cmd-first", 12, "Invariant LaterCandidateTried is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ModuleExec.tla", "formal/ModuleExec-broken-type.cfg", ".zig-cache/tlc-module-exec-type", 12, "Invariant TypeOK is violated");
+    addListingTlc(b, formal, tla_jar, "formal/SetupFile.tla", "formal/SetupFile-broken-type.cfg", ".zig-cache/tlc-setup-file-type", 12, "Invariant TypeOK is violated");
+    addListingTlc(b, formal, tla_jar, "formal/EessiRepo.tla", "formal/EessiRepo-broken-type.cfg", ".zig-cache/tlc-eessi-repo-type", 12, "Invariant TypeOK is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ModulesCmd.tla", "formal/ModulesCmd-broken-type.cfg", ".zig-cache/tlc-modules-cmd-type", 12, "Invariant TypeOK is violated");
     addLakeLean(b, formal, &lean_install.step, "FuzzInputs.lean");
     addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/Model.lean");
     addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/Scratch.lean");
