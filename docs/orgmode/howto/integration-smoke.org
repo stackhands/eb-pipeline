@@ -58,6 +58,9 @@ That is the stack the published eb-local extends.
    =eb-keep-logs rotate= prunes a sample log tree.
 6. It runs =eb-staged-rebuild run=.
    The same install is built in a staged tree and swapped into place.
+   The staged =eb= gets =--umask=077=, =--sticky-bit= and =--read-only-installdir=.
+   Those are the settings EESSI-extend uses for a user prefix.
+   A plain stage is mode 0755, and the live tree is mode 1500, so the publish would refuse it.
    It then runs =eb-pipeline check= and the =eb-stack stack shard= command that =eb-pipeline plan= prints for that site.
 7. It runs =eb-cvmfs= against a stub =cvmfs_server= that records =list=, =transaction=, the synchronization and =publish=.
 

@@ -41,6 +41,9 @@ test "integration smoke source names the published tools" {
         "container:cvmfs2 software.eessi.io /cvmfs/software.eessi.io",
         "SMOKE_TOOLS_READY=1",
         "/etc/cvmfs/default.d/90-eb-pipeline-proxy.conf",
+        "--umask=077",
+        "--sticky-bit",
+        "--read-only-installdir",
     };
     for (names) |name| {
         try std.testing.expect(std.mem.indexOf(u8, source, name) != null);

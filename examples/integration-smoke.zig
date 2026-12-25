@@ -1401,7 +1401,9 @@ fn run(s: *Smoke) void {
     s.say("probe written to {s}", .{probe_out});
     const stamp = stampNow(s);
     const run_id = s.format("smoke-{s}", .{stamp});
-    s.must(&.{ "eb-staged-rebuild", "run", "--software", software, "--modules", modules, "--state-root", state, "--eb", eb, "--backend", "installpath", "--run-id", run_id, "--lock-timeout", "120", "--module", "SmokeStamp/1.0", "--", stamp_ec, "--rebuild", eb_common[0], eb_common[1], eb_common[2] });
+    // EESSI-extend sets umask 077, the sticky bit and a read-only install for a user prefix.
+    // eb-staged-rebuild runs eb itself, so a plain stage stays mode 0755 while the live tree is mode 1500.
+    s.must(&.{ "eb-staged-rebuild", "run", "--software", software, "--modules", modules, "--state-root", state, "--eb", eb, "--backend", "installpath", "--run-id", run_id, "--lock-timeout", "120", "--module", "SmokeStamp/1.0", "--", stamp_ec, "--rebuild", "--umask=077", "--sticky-bit", "--read-only-installdir", eb_common[0], eb_common[1], eb_common[2] });
     s.must(&.{ "eb-staged-rebuild", "status", "--state-root", state, run_id });
     s.say("staged run {s} published", .{run_id});
 
