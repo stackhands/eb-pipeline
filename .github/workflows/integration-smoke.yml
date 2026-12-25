@@ -1,6 +1,6 @@
 name: integration-smoke
 
-# A mount and a build are slow, so this workflow is weekly and on demand.
+# Mounting CernVM-FS and building SmokeStamp are slow, so this workflow is weekly and on demand.
 # It does not run on a pull request.
 
 on:

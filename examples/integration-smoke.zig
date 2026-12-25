@@ -1,7 +1,7 @@
 //! The integration smoke of the published stackhands tools.
 //!
 //! GitHub Actions mounts EESSI before this program, with eessi/github-action-eessi.
-//! On a host with no mount, and outside GitHub Actions, the program runs itself inside the EESSI client image with apptainer when that program exists.
+//! On a host with no mount, and outside GitHub Actions, the program runs itself inside the EESSI client image with apptainer.
 //! Set SMOKE_EESSI_VIA=host to refuse that, or SMOKE_EESSI_VIA=apptainer to require it.
 //!
 //! SMOKE_WORK is the directory for downloads, the prefix and the logs.
