@@ -16,6 +16,9 @@
 //! BashOptionsManager prints the value with an unquoted echo.
 //! That echo drops a leading or trailing space, collapses a repeated space, and turns a tab into a space.
 //! It also expands an asterisk, a question mark, or an opening bracket, so the run fails on those bytes.
+//! A first word that is a dash followed only by n, e, and E is an echo flag.
+//! When that word contains n, echo prints no newline and cvmfs2 -o parse waits.
+//! Echo clears the value when the flag contains no n.
 //! One internal space separates CernVM-FS proxy entries and stays allowed.
 //! A rejected proxy value fails the run before the tool download.
 //! The container home is set with --home.
@@ -1014,10 +1017,23 @@ fn classifyProxy(value: []const u8) ProxyPick {
     // BashOptionsManager prints the value with an unquoted echo.
     // That echo drops a leading or trailing space, collapses a repeated space, and turns a tab into a space.
     // It also expands *, ?, and [ when a name in the config directory matches.
+    // A first word that is a dash followed only by n, e, and E is an echo flag.
+    // When that word contains n, echo prints no newline and cvmfs2 -o parse waits.
+    // Echo clears the value when the flag contains no n.
     if (std.mem.indexOfAny(u8, value, "\n\r'\t*?[") != null) return .rejected;
     if (value[0] == ' ' or value[value.len - 1] == ' ') return .rejected;
     if (std.mem.indexOf(u8, value, "  ") != null) return .rejected;
+    const end = std.mem.indexOfScalar(u8, value, ' ') orelse value.len;
+    if (echoFlag(value[0..end])) return .rejected;
     return .{ .ok = value };
+}
+
+fn echoFlag(word: []const u8) bool {
+    if (word.len < 2 or word[0] != '-') return false;
+    for (word[1..]) |byte| {
+        if (byte != 'n' and byte != 'e' and byte != 'E') return false;
+    }
+    return true;
 }
 
 /// CernVM-FS sources the client configuration with /bin/sh.
@@ -1075,7 +1091,7 @@ fn maybeReexec(s: *Smoke, init: []const u8, eessi_version: []const u8) void {
     const proxy_value: ?[]const u8 = switch (hostCvmfsProxy(s.get("CVMFS_HTTP_PROXY"), s.get("http_proxy"), s.get("HTTP_PROXY"))) {
         .none => null,
         .rejected => {
-            s.err("CVMFS_HTTP_PROXY, http_proxy, or HTTP_PROXY contains a newline, a carriage return, a single quote, a tab, a leading or trailing space, a repeated space, an asterisk, a question mark, or an opening bracket.\n", .{});
+            s.err("CVMFS_HTTP_PROXY, http_proxy, or HTTP_PROXY contains a newline, a carriage return, a single quote, a tab, a leading or trailing space, a repeated space, an asterisk, a question mark, an opening bracket, or an echo flag as its first word.\n", .{});
             s.fail(1);
         },
         .ok => |value| value,
@@ -1788,6 +1804,14 @@ test "reexec bind-mounts a host CernVM-FS proxy" {
     try std.testing.expect(hostCvmfsProxy(null, "*", null) == .rejected);
     try std.testing.expect(hostCvmfsProxy(null, "5?-cern.conf", null) == .rejected);
     try std.testing.expect(hostCvmfsProxy(null, "50-cern.con[f]", null) == .rejected);
+    try std.testing.expect(hostCvmfsProxy(null, "-n", null) == .rejected);
+    try std.testing.expect(hostCvmfsProxy(null, "-e", null) == .rejected);
+    try std.testing.expect(hostCvmfsProxy(null, "-E", null) == .rejected);
+    try std.testing.expect(hostCvmfsProxy(null, "-ne", null) == .rejected);
+    try std.testing.expect(hostCvmfsProxy(null, "-nE", null) == .rejected);
+    try std.testing.expect(hostCvmfsProxy(null, "-eE", null) == .rejected);
+    try std.testing.expect(hostCvmfsProxy(null, "-n http://x", null) == .rejected);
+    try std.testing.expect(hostCvmfsProxy(null, "-e http://a\\b", null) == .rejected);
     const spaced = hostCvmfsProxy(null, "http://a:1; http://b:2", null);
     try std.testing.expect(spaced == .ok);
     try std.testing.expectEqualStrings("http://a:1; http://b:2", spaced.ok);
@@ -1797,6 +1821,18 @@ test "reexec bind-mounts a host CernVM-FS proxy" {
     const closed = hostCvmfsProxy(null, "http://a]b", null);
     try std.testing.expect(closed == .ok);
     try std.testing.expectEqualStrings("http://a]b", closed.ok);
+    const later = hostCvmfsProxy(null, "http://x -n", null);
+    try std.testing.expect(later == .ok);
+    try std.testing.expectEqualStrings("http://x -n", later.ok);
+    const dash = hostCvmfsProxy(null, "-", null);
+    try std.testing.expect(dash == .ok);
+    try std.testing.expectEqualStrings("-", dash.ok);
+    const dashdash = hostCvmfsProxy(null, "--", null);
+    try std.testing.expect(dashdash == .ok);
+    try std.testing.expectEqualStrings("--", dashdash.ok);
+    const glued = hostCvmfsProxy(null, "-nhttp://x", null);
+    try std.testing.expect(glued == .ok);
+    try std.testing.expectEqualStrings("-nhttp://x", glued.ok);
     const dollar = hostCvmfsProxy(null, "http://user:p$ass@proxy.example:3128", null);
     try std.testing.expect(dollar == .ok);
     try std.testing.expectEqualStrings("http://user:p$ass@proxy.example:3128", dollar.ok);
