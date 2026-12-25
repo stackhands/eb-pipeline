@@ -6,7 +6,8 @@
 
 Install the =eb-pipeline= command for the account that runs the builds, from a release or from source.
 
-These pages describe the development branch. The latest release is 0.12.1.
+These pages describe the development branch. The latest release is 0.13.0.
+Release 0.12.3 is older: for a Slurm run its console names only the admission anchor, with no line for the allocation a phase is queued on or for the job and step a worker starts in.
 Release 0.11.2 is the last Rust release before the Zig 0.17.1 port on =zig-common=.
 Release 0.10.1 is older: it still wraps planned commands, module loading and admission checks in shell scripts instead of running =eb-pipeline exec= steps and Lmod's JSON interface, with no =[build_wrappers]= or =[environment]= isolation, and it has no =exec kvm=, so it cannot run a build inside a KVM guest.
 Release 0.10.0 also: it decides whether a =--rebuild= line is a staged rebuild by looking for the module file on the node that runs eb-pipeline, so a modules root under a link that resolves per node names another tree there, and it hands eb-staged-rebuild the roots as written, which eb-staged-rebuild refuses under a link. Release 0.9.3 also lacks the fetch fixes: its prefetch runs =eb --fetch --robot= on every line, which downloads the sources of every dependency, installed ones included, and stops at the licence of an installed dependency such as CUDA; and it launches each fetch with the =short= role, whose time limit the sources of a large bundle can exceed. Release 0.9.2 also has fetches that download into the source path itself, so a fetch that fails leaves what it downloaded there, and it removes only the empty files a killed download left once they have gone untouched for ten minutes. Release 0.9.0 also hands its phases the log root and the site file as written, so a root or site file reached through a link that resolves per node names another file on the node a phase runs on.
@@ -145,7 +146,7 @@ eb-pipeline --version
 
 #+begin_example
 $HOME/.local/bin/eb-pipeline
-eb-pipeline 0.12.3
+eb-pipeline 0.13.0
 #+end_example
 
 A build from source prints the version in its =build.zig.zon= instead.
