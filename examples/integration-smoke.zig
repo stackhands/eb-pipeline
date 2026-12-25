@@ -18,12 +18,13 @@
 //! An asterisk, a question mark, or an opening bracket expands when a file name in a parsed config directory matches.
 //! The run fails on those bytes.
 //! A first word that is a dash followed only by n, e, and E is an echo flag.
-//! Echo drops that word.
-//! When that word contains n, echo prints no newline and cvmfs2 -o parse waits.
-//! When that word contains no n and no later word remains, echo leaves the value empty.
-//! The EESSI single profile then stores DIRECT.
-//! When the word contains e or E, e turns backslash escapes on, E turns them off, and the last of those letters wins.
-//! Parsing replaces @fqrn@ with the repository name and @org@ with the organization.
+//! Echo drops every leading word of that form.
+//! Echo prints the words after the last dropped word.
+//! When a dropped word contains n, echo prints no newline and cvmfs2 -o parse waits.
+//! When no word remains and no dropped word contains n, echo leaves the value empty.
+//! eessi.io.conf then stores DIRECT when the client profile is single.
+//! In the dropped words, e turns backslash escapes on, E turns them off, and the last of those letters wins.
+//! Parsing replaces @fqrn@ with the fully qualified repository name and @org@ with the unqualified repository name.
 //! The run fails on those two templates.
 //! One internal space stays allowed, because that echo keeps a single space.
 //! A rejected proxy value fails the run before the tool download.
@@ -1025,12 +1026,13 @@ fn classifyProxy(value: []const u8) ProxyPick {
     // An asterisk, a question mark, or an opening bracket expands when a file name in a parsed config directory matches.
     // The run fails on those bytes.
     // A first word that is a dash followed only by n, e, and E is an echo flag.
-    // Echo drops that word.
-    // When that word contains n, echo prints no newline and cvmfs2 -o parse waits.
-    // When that word contains no n and no later word remains, echo leaves the value empty.
-    // The EESSI single profile then stores DIRECT.
-    // When the word contains e or E, e turns backslash escapes on, E turns them off, and the last of those letters wins.
-    // Parsing replaces @fqrn@ with the repository name and @org@ with the organization.
+    // Echo drops every leading word of that form.
+    // Echo prints the words after the last dropped word.
+    // When a dropped word contains n, echo prints no newline and cvmfs2 -o parse waits.
+    // When no word remains and no dropped word contains n, echo leaves the value empty.
+    // eessi.io.conf then stores DIRECT when the client profile is single.
+    // In the dropped words, e turns backslash escapes on, E turns them off, and the last of those letters wins.
+    // Parsing replaces @fqrn@ with the fully qualified repository name and @org@ with the unqualified repository name.
     // The run fails on those two templates.
     if (std.mem.indexOfAny(u8, value, "\n\r'\t*?[") != null) return .rejected;
     if (value[0] == ' ' or value[value.len - 1] == ' ') return .rejected;
@@ -1049,8 +1051,8 @@ fn echoFlag(word: []const u8) bool {
     return true;
 }
 
-// CernVM-FS replaces @fqrn@ and @org@ after the unquoted echo.
-// An unknown @name@ and a single @ stay as they are.
+// ParseString replaces a paired @fqrn@ or @org@ after the unquoted echo.
+// The name is the text between one @ and the next, so an empty pair stays.
 fn proxyTemplateRewritten(value: []const u8) bool {
     var i: usize = 0;
     while (i < value.len) {
