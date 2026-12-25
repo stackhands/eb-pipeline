@@ -12,7 +12,11 @@
 //! Otherwise, http_proxy or HTTP_PROXY is bind-mounted when one of those is set.
 //! A host with none of those variables keeps the image configuration.
 //! The assignment is single-quoted, because CernVM-FS sources the proxy file with /bin/sh.
-//! A newline, a carriage return, or a single quote in the value fails the run.
+//! The run fails on a newline, a carriage return, a single quote, or a tab.
+//! BashOptionsManager prints the value with an unquoted echo.
+//! That echo drops a leading or trailing space, collapses a repeated space, and turns a tab into a space.
+//! It also expands an asterisk, a question mark, or an opening bracket, so the run fails on those bytes.
+//! One internal space separates CernVM-FS proxy entries and stays allowed.
 //! The container home is set with --home.
 //! Apptainer 1.6 ignores --env HOME.
 //! A colon in the home path fails the run, because Apptainer treats --home as a source and destination pair.
@@ -1006,7 +1010,12 @@ fn classifyProxy(value: []const u8) ProxyPick {
     if (value.len == 0) return .none;
     // cvmfs2 -o parse reprints an embedded single quote as \' inside single quotes.
     // config.sh eval stops on that line and leaves CVMFS_HTTP_PROXY empty.
-    if (std.mem.indexOfAny(u8, value, "\n\r'") != null) return .rejected;
+    // BashOptionsManager prints the value with an unquoted echo.
+    // That echo drops a leading or trailing space, collapses a repeated space, and turns a tab into a space.
+    // It also expands *, ?, and [ when a name in the config directory matches.
+    if (std.mem.indexOfAny(u8, value, "\n\r'\t*?[") != null) return .rejected;
+    if (value[0] == ' ' or value[value.len - 1] == ' ') return .rejected;
+    if (std.mem.indexOf(u8, value, "  ") != null) return .rejected;
     return .{ .ok = value };
 }
 
@@ -1075,7 +1084,7 @@ fn maybeReexec(s: *Smoke, init: []const u8, eessi_version: []const u8) void {
     const proxy: ?ProxyBind = switch (hostCvmfsProxy(s.get("CVMFS_HTTP_PROXY"), s.get("http_proxy"), s.get("HTTP_PROXY"))) {
         .none => null,
         .rejected => {
-            s.err("CVMFS_HTTP_PROXY, http_proxy, or HTTP_PROXY contains a newline, a carriage return, or a single quote.\n", .{});
+            s.err("CVMFS_HTTP_PROXY, http_proxy, or HTTP_PROXY contains a newline, a carriage return, a single quote, a tab, a leading or trailing space, a repeated space, an asterisk, a question mark, or an opening bracket.\n", .{});
             s.fail(1);
         },
         .ok => |value| blk: {
@@ -1768,6 +1777,22 @@ test "reexec bind-mounts a host CernVM-FS proxy" {
     try std.testing.expect(hostCvmfsProxy("http://bad.example:3128\n", "http://ok:3128", null) == .rejected);
     try std.testing.expect(hostCvmfsProxy(null, "http://bad\rexample:3128", null) == .rejected);
     try std.testing.expect(hostCvmfsProxy(null, "http://proxy.example/o'brien:3128", null) == .rejected);
+    try std.testing.expect(hostCvmfsProxy(null, " http://proxy.example:3128", null) == .rejected);
+    try std.testing.expect(hostCvmfsProxy(null, "http://proxy.example:3128 ", null) == .rejected);
+    try std.testing.expect(hostCvmfsProxy(null, "http://a:1;  http://b:2", null) == .rejected);
+    try std.testing.expect(hostCvmfsProxy(null, "http://a:1;\thttp://b:2", null) == .rejected);
+    try std.testing.expect(hostCvmfsProxy(null, "*", null) == .rejected);
+    try std.testing.expect(hostCvmfsProxy(null, "5?-cern.conf", null) == .rejected);
+    try std.testing.expect(hostCvmfsProxy(null, "50-cern.con[f]", null) == .rejected);
+    const spaced = hostCvmfsProxy(null, "http://a:1; http://b:2", null);
+    try std.testing.expect(spaced == .ok);
+    try std.testing.expectEqualStrings("http://a:1; http://b:2", spaced.ok);
+    const slash = hostCvmfsProxy(null, "http://proxy.example/a\\b", null);
+    try std.testing.expect(slash == .ok);
+    try std.testing.expectEqualStrings("http://proxy.example/a\\b", slash.ok);
+    const closed = hostCvmfsProxy(null, "http://a]b", null);
+    try std.testing.expect(closed == .ok);
+    try std.testing.expectEqualStrings("http://a]b", closed.ok);
     const dollar = hostCvmfsProxy(null, "http://user:p$ass@proxy.example:3128", null);
     try std.testing.expect(dollar == .ok);
     try std.testing.expectEqualStrings("http://user:p$ass@proxy.example:3128", dollar.ok);
@@ -1832,6 +1857,7 @@ test "proxy assignment keeps shell metacharacters when sourced" {
         "http://proxy.example/a\\b",
         "http://proxy.example/\"quoted\":3128",
         "http://proxy.example:3128|http://other:1",
+        "http://a:1; http://b:2",
         "DIRECT",
     };
     for (values, 0..) |value, i| {
