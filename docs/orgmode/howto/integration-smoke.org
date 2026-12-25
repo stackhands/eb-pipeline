@@ -34,7 +34,7 @@ The workflow =.github/workflows/integration-smoke.yml= is limited to a weekly sc
   Echo prints the words after the last dropped word.
   In the dropped words, e turns backslash escapes on, E turns them off, and the last of those letters wins.
   When a dropped word contains n, echo adds no newline after the printed words.
-  With escapes on, backslash-c ends the output and prints no newline.
+  With escapes on, backslash-c ends the output and adds no newline.
   When the echoed output contains a newline, cvmfs2 -o parse keeps the first line.
   An empty first line leaves the value empty.
   When the echoed output has no newline, cvmfs2 -o parse waits.
