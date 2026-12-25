@@ -24,7 +24,7 @@ The workflow =.github/workflows/integration-smoke.yml= is limited to a weekly sc
   Otherwise, =http_proxy= or =HTTP_PROXY= is bind-mounted when one of those is set.
   A host with none of those variables keeps the image configuration.
   The assignment is single-quoted, because CernVM-FS sources the proxy file with =/bin/sh=.
-  A newline or a carriage return in the value fails the run.
+  A newline, a carriage return, or a single quote in the value fails the run.
   The container home is set with =--home=.
   Apptainer 1.6 ignores =--env HOME=.
   A colon in the home path fails the run, because Apptainer treats =--home= as a source and destination pair.

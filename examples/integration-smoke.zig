@@ -12,7 +12,7 @@
 //! Otherwise, http_proxy or HTTP_PROXY is bind-mounted when one of those is set.
 //! A host with none of those variables keeps the image configuration.
 //! The assignment is single-quoted, because CernVM-FS sources the proxy file with /bin/sh.
-//! A newline or a carriage return in the value fails the run.
+//! A newline, a carriage return, or a single quote in the value fails the run.
 //! The container home is set with --home.
 //! Apptainer 1.6 ignores --env HOME.
 //! A colon in the home path fails the run, because Apptainer treats --home as a source and destination pair.
@@ -1003,25 +1003,16 @@ pub const ProxyPick = union(enum) {
 
 fn classifyProxy(value: []const u8) ProxyPick {
     if (value.len == 0) return .none;
-    if (std.mem.indexOfAny(u8, value, "\n\r") != null) return .rejected;
+    // cvmfs2 -o parse reprints an embedded single quote as \' inside single quotes.
+    // config.sh eval stops on that line and leaves CVMFS_HTTP_PROXY empty.
+    if (std.mem.indexOfAny(u8, value, "\n\r'") != null) return .rejected;
     return .{ .ok = value };
 }
 
 /// CernVM-FS sources the client configuration with /bin/sh.
 /// Single quotes keep `$`, backticks, and backslashes literal.
 fn proxyConfText(a: Allocator, value: []const u8) Allocator.Error![]u8 {
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(a);
-    try out.appendSlice(a, "CVMFS_HTTP_PROXY='");
-    var rest = value;
-    while (std.mem.indexOfScalar(u8, rest, '\'')) |at| {
-        try out.appendSlice(a, rest[0..at]);
-        try out.appendSlice(a, "'\\''");
-        rest = rest[at + 1 ..];
-    }
-    try out.appendSlice(a, rest);
-    try out.appendSlice(a, "'\n");
-    return out.toOwnedSlice(a);
+    return std.fmt.allocPrint(a, "CVMFS_HTTP_PROXY='{s}'\n", .{value});
 }
 
 /// CernVM-FS does not read http_proxy. Prefer an explicit CVMFS_HTTP_PROXY.
@@ -1082,7 +1073,7 @@ fn maybeReexec(s: *Smoke, init: []const u8, eessi_version: []const u8) void {
     const proxy: ?ProxyBind = switch (hostCvmfsProxy(s.get("CVMFS_HTTP_PROXY"), s.get("http_proxy"), s.get("HTTP_PROXY"))) {
         .none => null,
         .rejected => {
-            s.err("CVMFS_HTTP_PROXY, http_proxy, or HTTP_PROXY contains a newline or a carriage return.\n", .{});
+            s.err("CVMFS_HTTP_PROXY, http_proxy, or HTTP_PROXY contains a newline, a carriage return, or a single quote.\n", .{});
             s.fail(1);
         },
         .ok => |value| blk: {
@@ -1771,9 +1762,13 @@ test "reexec bind-mounts a host CernVM-FS proxy" {
     try std.testing.expectEqualStrings("http://upper.example:8080", from_upper.ok);
     try std.testing.expect(hostCvmfsProxy("http://bad.example:3128\n", "http://ok:3128", null) == .rejected);
     try std.testing.expect(hostCvmfsProxy(null, "http://bad\rexample:3128", null) == .rejected);
+    try std.testing.expect(hostCvmfsProxy(null, "http://proxy.example/o'brien:3128", null) == .rejected);
     const dollar = hostCvmfsProxy(null, "http://user:p$ass@proxy.example:3128", null);
     try std.testing.expect(dollar == .ok);
     try std.testing.expectEqualStrings("http://user:p$ass@proxy.example:3128", dollar.ok);
+    const quoted = hostCvmfsProxy(null, "http://proxy.example/\"quoted\":3128", null);
+    try std.testing.expect(quoted == .ok);
+    try std.testing.expectEqualStrings("http://proxy.example/\"quoted\":3128", quoted.ok);
 
     const argv = try reexecArgv(a, "/usr/bin/apptainer", "/tmp/work", "/tmp/work/cvmfs-run", "/tmp/work/cvmfs-lib", "2026.06", "/tmp/home", "/tmp/work/integration-smoke", .{
         .value = "http://proxy.example:3128",
@@ -1825,10 +1820,11 @@ test "proxy assignment keeps shell metacharacters when sourced" {
     const a = arena_state.allocator();
     const values = [_][]const u8{
         "http://user:p$ass@proxy.example:3128;DIRECT",
-        "http://proxy.example/o'brien:3128|http://other:1",
+        "http://x$(echo PWNED)",
         "http://proxy.example/`id`:9",
         "http://proxy.example/a\\b",
         "http://proxy.example/\"quoted\":3128",
+        "http://proxy.example:3128|http://other:1",
         "DIRECT",
     };
     for (values, 0..) |value, i| {
