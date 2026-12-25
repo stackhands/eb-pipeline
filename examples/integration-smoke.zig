@@ -1022,8 +1022,8 @@ pub const ProxyPick = union(enum) {
 
 fn classifyProxy(value: []const u8) ProxyPick {
     if (value.len == 0) return .none;
-    // cvmfs2 -o parse reprints an embedded single quote as \' inside single quotes.
-    // config.sh eval stops on that line and leaves CVMFS_HTTP_PROXY empty.
+    // A single quote closes the single-quoted assignment before the value ends.
+    // /bin/sh waits for another single quote, so cvmfs2 -o parse waits.
     // BashOptionsManager prints the value with an unquoted echo.
     // That echo drops a leading or trailing space or tab and collapses an interior run of spaces or tabs to one space.
     // An asterisk, a question mark, or an opening bracket expands when a file name in a parsed config directory matches.
