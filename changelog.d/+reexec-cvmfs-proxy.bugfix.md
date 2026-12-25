@@ -2,4 +2,4 @@ The no-mount re-exec bind-mounts `CVMFS_HTTP_PROXY` into `/etc/cvmfs/default.d/9
 Otherwise, it bind-mounts `http_proxy` or `HTTP_PROXY`.
 A host with none of those variables keeps the client image configuration.
 The assignment is single-quoted, because CernVM-FS sources that file with `/bin/sh`.
-A newline in the value fails the run.
+A newline or a carriage return in the value fails the run.

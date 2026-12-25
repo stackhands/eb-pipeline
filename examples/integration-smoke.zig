@@ -11,8 +11,8 @@
 //! CVMFS_HTTP_PROXY is bind-mounted into the client configuration when it is set.
 //! Otherwise, http_proxy or HTTP_PROXY is bind-mounted when one of those is set.
 //! A host with none of those variables keeps the image configuration.
-//! That file is a single-quoted assignment, because CernVM-FS sources it with /bin/sh.
-//! A newline in the value fails the run.
+//! The assignment is single-quoted, because CernVM-FS sources the proxy file with /bin/sh.
+//! A newline or a carriage return in the value fails the run.
 //! The container home is set with --home.
 //! Apptainer 1.6 ignores --env HOME.
 //! A colon in the home path fails the run, because Apptainer treats --home as a source and destination pair.
@@ -1008,7 +1008,7 @@ fn classifyProxy(value: []const u8) ProxyPick {
 }
 
 /// CernVM-FS sources the client configuration with /bin/sh.
-/// Single quotes keep `$`, backticks, backslashes, `;`, and `|` literal.
+/// Single quotes keep `$`, backticks, and backslashes literal.
 fn proxyConfText(a: Allocator, value: []const u8) Allocator.Error![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(a);
@@ -1082,7 +1082,7 @@ fn maybeReexec(s: *Smoke, init: []const u8, eessi_version: []const u8) void {
     const proxy: ?ProxyBind = switch (hostCvmfsProxy(s.get("CVMFS_HTTP_PROXY"), s.get("http_proxy"), s.get("HTTP_PROXY"))) {
         .none => null,
         .rejected => {
-            s.err("CVMFS_HTTP_PROXY, http_proxy, or HTTP_PROXY contains a newline.\n", .{});
+            s.err("CVMFS_HTTP_PROXY, http_proxy, or HTTP_PROXY contains a newline or a carriage return.\n", .{});
             s.fail(1);
         },
         .ok => |value| blk: {
@@ -1123,7 +1123,7 @@ pub fn containerHome(value: ?[]const u8) error{BadHome}![]const u8 {
 /// The image installs the CernVM-FS configuration and the cvmfs2 binary, and it does not mount the repository.
 /// The arguments pass --fusemount for software.eessi.io and bind /var/run/cvmfs and /var/lib/cvmfs.
 /// A host proxy is bind-mounted into default.d, because --cleanenv drops it.
-/// The container home is --home.
+/// The container home is set with --home.
 /// Apptainer 1.6 ignores --env HOME.
 /// A colon in the path is a source and destination pair, so that path is refused.
 /// A path that is not absolute, or that contains a newline, is refused.
