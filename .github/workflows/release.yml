@@ -1,10 +1,7 @@
 name: release
-# On a tag vX.Y.Z: refuse a tag whose commit is not on main, a tag that
-# differs from the build.zig.zon version or has no CHANGELOG.md section, build
-# static musl archives on each architecture and a glibc 2.34 archive (with the
-# static musl eb-pipeline bundled as eb-pipeline-guest-init) with Zig 0.17.1,
-# attest every archive, and open a DRAFT release with the archives, their
-# checksums and the tag's changelog notes. Publishing the draft stays manual.
+# On a tag vX.Y.Z: check the tag, build static musl archives on each architecture
+# and a glibc 2.34 archive (with the static musl eb-pipeline bundled as
+# eb-pipeline-guest-init) with Zig 0.17.1, and draft the release.
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
@@ -17,45 +14,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  guard:
-    name: tag, version and notes
+  tag:
+    uses: stackhands/.github/.github/workflows/release-tag.yml@7189dd95a7ce3a9d205ac6550e6f61c969262bb8 # main
+
+  test:
+    name: tests, completions and sources
+    needs: tag
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
-      # Full history: the ancestry check below needs origin/main.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
-      # A release is cut from reviewed history only. This step catches a tag
-      # pushed on the wrong commit by mistake; a tag on a commit that edits
-      # this file can drop the step, which is what the tag ruleset and the
-      # `release` environment of the publish job are for (RELEASING.md).
-      - name: tagged commit is on main
-        run: |
-          if ! git merge-base --is-ancestor "${GITHUB_SHA}" origin/main; then
-            echo "::error::tag ${GITHUB_REF_NAME} points at ${GITHUB_SHA}, which is not an ancestor of origin/main; merge the release commit to main, then tag that commit"
-            exit 1
-          fi
-      - name: tag equals the build.zig.zon version
-        run: |
-          zon=$(sed -nE 's/^ *\.version = "([^"]+)".*/\1/p' build.zig.zon)
-          if [ -z "${zon}" ]; then echo "no .version in build.zig.zon"; exit 1; fi
-          if [ "${GITHUB_REF_NAME}" != "v${zon}" ]; then
-            echo "tag ${GITHUB_REF_NAME} does not equal v${zon} from build.zig.zon"; exit 1
-          fi
-      # The notes are the tag's section of CHANGELOG.md, "## X.Y.Z" or
-      # "## [X.Y.Z] - date"; a tag without one is not released.
-      - name: release notes from CHANGELOG.md
-        run: |
-          v="${GITHUB_REF_NAME#v}"
-          awk -v v="$v" '/^## /{ if (on) exit; h = $0; sub(/^## \[?/, "", h); sub(/[] ].*$/, "", h); on = (h == v); next } on' CHANGELOG.md > release-notes.md
-          if ! grep -q '[^[:space:]]' release-notes.md; then echo "CHANGELOG.md has no section for ${v}"; exit 1; fi
-          cat release-notes.md
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: release-notes
-          path: release-notes.md
       # No Zig cache in a release job: a cache entry is writable by any
       # workflow run on the default branch, and a release builds from source.
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
@@ -81,13 +51,12 @@ jobs:
           ./zig-out/bin/eb-pipeline completions --shell zsh --out-dir cli-assets/completions
           ./zig-out/bin/eb-pipeline completions --shell fish --out-dir cli-assets/completions
           ./zig-out/bin/eb-pipeline man --out-dir cli-assets/man/man1
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: cli-assets
-          path: cli-assets/
-      - name: build source archive
+      # A release asset is a file, so the completions and the man page go in one archive.
+      - name: archive the completions, the man page and the sources
         run: |
           mkdir -p source-dist
+          tar -C cli-assets --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 \
+            -czf source-dist/eb-pipeline-cli-assets.tar.gz completions man
           git archive --format=tar.gz --prefix="eb-pipeline-${GITHUB_REF_NAME#v}/" "${GITHUB_SHA}" -o source-dist/source.tar.gz
           (cd source-dist && sha256sum --binary source.tar.gz > source.tar.gz.sha256)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -97,7 +66,7 @@ jobs:
 
   build-local:
     name: build ${{ matrix.target }}
-    needs: guard
+    needs: test
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
@@ -162,7 +131,7 @@ jobs:
   # so NSS answers.
   build-glibc:
     name: build x86_64-unknown-linux-gnu (glibc 2.34)
-    needs: [guard, build-local]
+    needs: build-local
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     env:
@@ -251,59 +220,18 @@ jobs:
 
   publish:
     name: attest and draft release
-    needs: [guard, build-local, build-glibc]
-    runs-on: ubuntu-22.04
-    timeout-minutes: 15
-    # The only job with write permissions runs in the `release` environment:
-    # its required reviewer and tag rule are repository settings, outside the
-    # reach of a workflow file edited on the tagged commit.
+    needs: [build-local, build-glibc]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # The required reviewer and the tag rule of the environment are settings of the
+    # repository. An edited workflow on a tagged commit cannot change them.
     environment: release
     permissions:
       contents: write
       id-token: write
       attestations: write
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      - uses: stackhands/.github/.github/actions/release@7189dd95a7ce3a9d205ac6550e6f61c969262bb8 # main
         with:
-          pattern: artifacts-build-*
-          path: artifacts
-          merge-multiple: true
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: release-notes
-          path: notes
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: cli-assets
-          path: cli-assets
-      # A release asset is a file: the completions and the man page go in one
-      # archive.
-      - name: archive the completions and the man page
-        run: |
-          tar -C cli-assets --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 \
-            -czf artifacts/eb-pipeline-cli-assets.tar.gz completions man
-          tar -tzf artifacts/eb-pipeline-cli-assets.tar.gz
-      - name: check assets and write sha256.sum
-        working-directory: artifacts
-        run: |
-          ls -l
-          for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-unknown-linux-gnu; do
-            test -f "eb-pipeline-${t}.tar.xz" || { echo "missing archive for ${t}"; exit 1; }
-          done
-          for f in *.sha256; do sha256sum --check "$f"; done
-          rm -f sha256.sum
-          sha256sum --binary eb-pipeline-*.tar.xz eb-pipeline-cli-assets.tar.gz source.tar.gz > sha256.sum
-          cat sha256.sum
-          test "$(wc -l < sha256.sum)" -eq 5
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: |
-            artifacts/*.tar.xz
-            artifacts/eb-pipeline-cli-assets.tar.gz
-            artifacts/source.tar.gz
-      # A draft: release assets cannot change once a release is published,
-      # so every asset is attached before a person publishes it.
-      - name: draft release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "${GITHUB_REF_NAME}" artifacts/* --repo "${GITHUB_REPOSITORY}" --target "${GITHUB_SHA}" --title "${GITHUB_REF_NAME}" --notes-file notes/release-notes.md --draft
+          artifacts: artifacts-build-*
+          draft: true
