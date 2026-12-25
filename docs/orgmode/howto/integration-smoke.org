@@ -28,7 +28,8 @@ The workflow =.github/workflows/integration-smoke.yml= is limited to a weekly sc
   The container home is set with =--home=.
   Apptainer 1.6 ignores =--env HOME=.
   A colon in the home path fails the run, because Apptainer treats =--home= as a source and destination pair.
-  A path that is not absolute, or that contains a newline, fails the run.
+  A relative home path is resolved against the working directory.
+  A newline or a carriage return in the home path fails the run.
   An empty or unset =HOME= uses =/tmp=.
 - Network access to the GitHub release assets of eb-pipeline, eb-local, eb-keep-logs, eb-staged-rebuild, eessi-arch-guard and eb-stack.
 - The local build uses Zig 0.17.1, the version the workflow passes to =mlugg/setup-zig=.

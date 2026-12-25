@@ -16,7 +16,8 @@
 //! The container home is set with --home.
 //! Apptainer 1.6 ignores --env HOME.
 //! A colon in the home path fails the run, because Apptainer treats --home as a source and destination pair.
-//! A path that is not absolute, or that contains a newline, fails the run.
+//! A relative home path is resolved against the working directory.
+//! A newline or a carriage return in the home path fails the run.
 //! An empty or unset HOME uses /tmp.
 //!
 //! SMOKE_WORK is the directory for downloads, the prefix and the logs.
@@ -1054,6 +1055,11 @@ fn maybeReexec(s: *Smoke, init: []const u8, eessi_version: []const u8) void {
         s.err("EESSI init {s} is not readable, and apptainer is not installed.\n", .{init});
         s.fail(1);
     };
+    const cwd = std.process.currentPathAlloc(s.io, s.a) catch s.fail(1);
+    const home = containerHome(s.a, s.get("HOME"), cwd) catch {
+        s.err("HOME must not contain a colon, a newline, or a carriage return.\n", .{});
+        s.fail(1);
+    };
     // The client image includes curl and has no xz, so tar cannot extract a .tar.xz archive there.
     // The host downloads and extracts the tools, and the re-exec reuses that bindir.
     ensureTools(s);
@@ -1065,10 +1071,6 @@ fn maybeReexec(s: *Smoke, init: []const u8, eessi_version: []const u8) void {
     const lib_dir = s.path("cvmfs-lib");
     s.mkdirp(run_dir);
     s.mkdirp(lib_dir);
-    const home = containerHome(s.get("HOME")) catch {
-        s.err("HOME must be an absolute path and must not contain a colon or a newline.\n", .{});
-        s.fail(1);
-    };
     // --cleanenv drops the host proxy, and CernVM-FS does not read http_proxy.
     const proxy: ?ProxyBind = switch (hostCvmfsProxy(s.get("CVMFS_HTTP_PROXY"), s.get("http_proxy"), s.get("HTTP_PROXY"))) {
         .none => null,
@@ -1102,12 +1104,15 @@ fn homePathRejected(home: []const u8) bool {
 
 /// The container home is the host HOME.
 /// An empty or unset HOME uses /tmp.
-/// A colon, a newline, or a path that is not absolute is refused.
-pub fn containerHome(value: ?[]const u8) error{BadHome}![]const u8 {
+/// A relative HOME is resolved against the working directory.
+/// A colon, a newline, or a carriage return is refused.
+pub fn containerHome(a: Allocator, value: ?[]const u8, cwd: []const u8) (Allocator.Error || error{BadHome})![]const u8 {
     const raw = value orelse "";
     if (raw.len == 0) return "/tmp";
-    if (homePathRejected(raw)) return error.BadHome;
-    return raw;
+    if (std.mem.indexOfAny(u8, raw, ":\n\r") != null) return error.BadHome;
+    const home = try workDir(a, cwd, raw);
+    if (homePathRejected(home)) return error.BadHome;
+    return home;
 }
 
 /// Returns the apptainer exec arguments for the re-exec in the EESSI client image.
@@ -1117,7 +1122,7 @@ pub fn containerHome(value: ?[]const u8) error{BadHome}![]const u8 {
 /// The container home is set with --home.
 /// Apptainer 1.6 ignores --env HOME.
 /// A colon in the path is a source and destination pair, so that path is refused.
-/// A path that is not absolute, or that contains a newline, is refused.
+/// A path that is not absolute, or that contains a newline or a carriage return, is refused.
 pub fn reexecArgv(
     a: Allocator,
     apptainer: []const u8,
@@ -1791,18 +1796,20 @@ test "reexec bind-mounts a host CernVM-FS proxy" {
 }
 
 test "container home refuses a path that --home would split" {
-    try std.testing.expectEqualStrings("/tmp", try containerHome(null));
-    try std.testing.expectEqualStrings("/tmp", try containerHome(""));
-    try std.testing.expectEqualStrings("/home/builder", try containerHome("/home/builder"));
-    try std.testing.expectError(error.BadHome, containerHome("home/builder"));
-    try std.testing.expectError(error.BadHome, containerHome("/tmp/a:b"));
-    try std.testing.expectError(error.BadHome, containerHome("/tmp/a:b:/tmp/a:b"));
-    try std.testing.expectError(error.BadHome, containerHome("/tmp/a\nb"));
-    try std.testing.expectError(error.BadHome, containerHome("/tmp/a\rb"));
-
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
+    try std.testing.expectEqualStrings("/tmp", try containerHome(a, null, "/tmp/work"));
+    try std.testing.expectEqualStrings("/tmp", try containerHome(a, "", "/tmp/work"));
+    try std.testing.expectEqualStrings("/home/builder", try containerHome(a, "/home/builder", "/tmp/work"));
+    try std.testing.expectEqualStrings("/tmp/work/home/builder", try containerHome(a, "home/builder", "/tmp/work"));
+    try std.testing.expectEqualStrings("/tmp/work/b", try containerHome(a, "a/../b", "/tmp/work"));
+    try std.testing.expectError(error.BadHome, containerHome(a, "/tmp/a:b", "/tmp/work"));
+    try std.testing.expectError(error.BadHome, containerHome(a, "/tmp/a:b:/tmp/a:b", "/tmp/work"));
+    try std.testing.expectError(error.BadHome, containerHome(a, "home", "/tmp/a:b"));
+    try std.testing.expectError(error.BadHome, containerHome(a, "/tmp/a\nb", "/tmp/work"));
+    try std.testing.expectError(error.BadHome, containerHome(a, "/tmp/a\rb", "/tmp/work"));
+
     const bad = [_][]const u8{ "", "relative", "/tmp/a:b", "/tmp/a\nb" };
     for (bad) |home| {
         try std.testing.expectError(error.BadHome, reexecArgv(a, "/usr/bin/apptainer", "/tmp/work", "/tmp/work/cvmfs-run", "/tmp/work/cvmfs-lib", "2026.06", home, "/tmp/work/integration-smoke", null));

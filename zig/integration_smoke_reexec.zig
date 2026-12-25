@@ -153,7 +153,8 @@ test "host download follows apptainer and precedes the re-exec" {
         "//! The container home is set with --home.",
         "//! Apptainer 1.6 ignores --env HOME.",
         "//! A colon in the home path fails the run, because Apptainer treats --home as a source and destination pair.",
-        "//! A path that is not absolute, or that contains a newline, fails the run.",
+        "//! A relative home path is resolved against the working directory.",
+        "//! A newline or a carriage return in the home path fails the run.",
         "//! An empty or unset HOME uses /tmp.",
     });
     try expectOrder(howto, &.{
@@ -165,7 +166,8 @@ test "host download follows apptainer and precedes the re-exec" {
         "The container home is set with =--home=.",
         "Apptainer 1.6 ignores =--env HOME=.",
         "A colon in the home path fails the run, because Apptainer treats =--home= as a source and destination pair.",
-        "A path that is not absolute, or that contains a newline, fails the run.",
+        "A relative home path is resolved against the working directory.",
+        "A newline or a carriage return in the home path fails the run.",
         "An empty or unset =HOME= uses =/tmp=.",
     });
 
