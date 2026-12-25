@@ -19,6 +19,9 @@ The workflow =.github/workflows/integration-smoke.yml= is limited to a weekly sc
   It fusemounts =software.eessi.io=.
   That image has no curl and no xz.
   The program downloads the tools on the host before the re-exec.
+  =CVMFS_HTTP_PROXY= is bind-mounted into the client configuration when it is set.
+  Otherwise, =http_proxy= or =HTTP_PROXY= is bind-mounted when one of those is set.
+  A host with none of those variables keeps the image configuration.
 - Network access to the GitHub release assets of eb-pipeline, eb-local, eb-keep-logs, eb-staged-rebuild, eessi-arch-guard and eb-stack.
 - The local build uses Zig 0.17.1, the version the workflow passes to =mlugg/setup-zig=.
 

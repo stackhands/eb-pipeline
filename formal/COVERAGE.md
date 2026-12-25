@@ -805,6 +805,10 @@ Each model-checker invocation passes `-noGenerateSpecTE`.
 `formal/IntegrationSmoke.lean` covers `run` in `examples/integration-smoke.zig`.
 `stepMayFollow` returns true when the earlier step's rank is below the later step's rank.
 `load_follows_download` says download stays ahead of loading EESSI.
+On a host with no mount, `maybeReexec` downloads the tools before the re-exec.
+The inner `run` reuses those tools and then loads EESSI.
+Download stays ahead of that load.
+`installTool` still verifies the checksum before it installs a release, and the inner run does not install again.
 `done_follows_cvmfs` says the cvmfs step stays ahead of the done step.
 `download_does_not_follow_done` says a finished run stays past download.
 `steps_increase` says each step in the run follows the one before it.

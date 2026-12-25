@@ -7,6 +7,9 @@
 //! A missing apptainer fails the run.
 //! Set SMOKE_EESSI_VIA=host to refuse that re-exec.
 //! The default, and SMOKE_EESSI_VIA=apptainer, take that path when the init file is not readable.
+//! CVMFS_HTTP_PROXY is bind-mounted into the client configuration when it is set.
+//! Otherwise, http_proxy or HTTP_PROXY is bind-mounted when one of those is set.
+//! A host with none of those variables keeps the image configuration.
 //!
 //! SMOKE_WORK is the directory for downloads, the prefix and the logs.
 //! SMOKE_EESSI_VERSION defaults to 2026.06, the stack eb-local 3.x extends.
@@ -25,6 +28,7 @@ const EnvMap = std.process.Environ.Map;
 const default_eessi_version = "2026.06";
 const client_image = "docker://ghcr.io/eessi/client:rocky8";
 const eessi_fuse = "container:cvmfs2 software.eessi.io /cvmfs/software.eessi.io";
+const cvmfs_proxy_dest = "/etc/cvmfs/default.d/90-eb-pipeline-proxy.conf";
 const published_tools = [_][]const u8{ "eessi-arch-guard", "eb-local", "eb-keep-logs", "eb-staged-rebuild", "eb-pipeline", "eb-stack" };
 
 const Ran = struct {
@@ -982,6 +986,35 @@ fn joinQuoted(s: *Smoke, argv: []const []const u8) []const u8 {
 
 // ---- apptainer ----
 
+pub const ProxyPick = union(enum) {
+    none,
+    ok: []const u8,
+    rejected,
+};
+
+fn classifyProxy(value: []const u8) ProxyPick {
+    if (value.len == 0) return .none;
+    if (std.mem.indexOfAny(u8, value, "\n\r\"") != null) return .rejected;
+    return .{ .ok = value };
+}
+
+/// CernVM-FS does not read http_proxy. Prefer an explicit CVMFS_HTTP_PROXY.
+pub fn hostCvmfsProxy(cvmfs: ?[]const u8, http_lower: ?[]const u8, http_upper: ?[]const u8) ProxyPick {
+    if (cvmfs) |value| {
+        const pick = classifyProxy(value);
+        if (pick != .none) return pick;
+    }
+    if (http_lower) |value| {
+        const pick = classifyProxy(value);
+        if (pick != .none) return pick;
+    }
+    if (http_upper) |value| {
+        const pick = classifyProxy(value);
+        if (pick != .none) return pick;
+    }
+    return .none;
+}
+
 fn maybeReexec(s: *Smoke, init: []const u8, eessi_version: []const u8) void {
     if (readable(s.a, init)) return;
     const via = s.get("SMOKE_EESSI_VIA") orelse "";
@@ -1015,13 +1048,32 @@ fn maybeReexec(s: *Smoke, init: []const u8, eessi_version: []const u8) void {
     s.mkdirp(run_dir);
     s.mkdirp(lib_dir);
     const home = s.get("HOME") orelse "/tmp";
-    const argv = reexecArgv(s.a, apptainer, s.work, run_dir, lib_dir, eessi_version, home, inside_exe) catch s.fail(1);
+    // --cleanenv drops the host proxy, and CernVM-FS does not read http_proxy.
+    const proxy: ?ProxyBind = switch (hostCvmfsProxy(s.get("CVMFS_HTTP_PROXY"), s.get("http_proxy"), s.get("HTTP_PROXY"))) {
+        .none => null,
+        .rejected => {
+            s.err("CVMFS_HTTP_PROXY, http_proxy, or HTTP_PROXY contains a newline or a double quote.\n", .{});
+            s.fail(1);
+        },
+        .ok => |value| blk: {
+            const conf = s.path("cvmfs-proxy.conf");
+            s.writeFile(conf, s.format("CVMFS_HTTP_PROXY=\"{s}\"\n", .{value}));
+            break :blk .{ .value = value, .conf = conf };
+        },
+    };
+    const argv = reexecArgv(s.a, apptainer, s.work, run_dir, lib_dir, eessi_version, home, inside_exe, proxy) catch s.fail(1);
     const code = s.call(argv);
     std.process.exit(code);
 }
 
+pub const ProxyBind = struct {
+    value: []const u8,
+    conf: []const u8,
+};
+
 /// The client image ships CernVM-FS configuration and the `cvmfs2` binary.
 /// Apptainer still has to fusemount the repository and bind a writable cache.
+/// A host proxy is bind-mounted into default.d, because --cleanenv drops it.
 pub fn reexecArgv(
     a: Allocator,
     apptainer: []const u8,
@@ -1031,6 +1083,7 @@ pub fn reexecArgv(
     eessi_version: []const u8,
     home: []const u8,
     inside_exe: []const u8,
+    proxy: ?ProxyBind,
 ) Allocator.Error![]const []const u8 {
     var list: std.ArrayList([]const u8) = .empty;
     try list.append(a, apptainer);
@@ -1044,6 +1097,10 @@ pub fn reexecArgv(
     try list.append(a, try std.fmt.allocPrint(a, "{s}:/var/run/cvmfs", .{run_dir}));
     try list.append(a, "--bind");
     try list.append(a, try std.fmt.allocPrint(a, "{s}:/var/lib/cvmfs", .{lib_dir}));
+    if (proxy) |p| {
+        try list.append(a, "--bind");
+        try list.append(a, try std.fmt.allocPrint(a, "{s}:{s}", .{ p.conf, cvmfs_proxy_dest }));
+    }
     try list.append(a, "--env");
     try list.append(a, "SMOKE_INSIDE_APPTAINER=1");
     try list.append(a, "--env");
@@ -1596,7 +1653,7 @@ test "reexec fusemounts the published EESSI client image" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
-    const argv = try reexecArgv(a, "/usr/bin/apptainer", "/tmp/work", "/tmp/work/cvmfs-run", "/tmp/work/cvmfs-lib", "2026.06", "/tmp/home", "/tmp/work/integration-smoke");
+    const argv = try reexecArgv(a, "/usr/bin/apptainer", "/tmp/work", "/tmp/work/cvmfs-run", "/tmp/work/cvmfs-lib", "2026.06", "/tmp/home", "/tmp/work/integration-smoke", null);
     const want = [_][]const u8{
         "/usr/bin/apptainer",
         "exec",
@@ -1631,4 +1688,45 @@ test "reexec fusemounts the published EESSI client image" {
     try std.testing.expectEqualStrings(client_image, argv[argv.len - 2]);
     try std.testing.expectEqualStrings("/tmp/work/integration-smoke", argv[argv.len - 1]);
     try std.testing.expectEqualStrings("docker://ghcr.io/eessi/client:rocky8", client_image);
+    for (argv) |arg| {
+        try std.testing.expect(std.mem.indexOf(u8, arg, cvmfs_proxy_dest) == null);
+    }
+}
+
+test "reexec bind-mounts a host CernVM-FS proxy" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    try std.testing.expect(hostCvmfsProxy(null, null, null) == .none);
+    try std.testing.expect(hostCvmfsProxy("", "", null) == .none);
+    const preferred = hostCvmfsProxy("DIRECT", "http://other:3128", null);
+    try std.testing.expect(preferred == .ok);
+    try std.testing.expectEqualStrings("DIRECT", preferred.ok);
+    const from_lower = hostCvmfsProxy(null, "http://proxy.example:3128", "http://upper:3128");
+    try std.testing.expect(from_lower == .ok);
+    try std.testing.expectEqualStrings("http://proxy.example:3128", from_lower.ok);
+    const from_upper = hostCvmfsProxy("", null, "http://upper.example:8080");
+    try std.testing.expect(from_upper == .ok);
+    try std.testing.expectEqualStrings("http://upper.example:8080", from_upper.ok);
+    try std.testing.expect(hostCvmfsProxy("http://bad.example:3128\n", "http://ok:3128", null) == .rejected);
+    try std.testing.expect(hostCvmfsProxy(null, "http://bad\"example:3128", null) == .rejected);
+
+    const argv = try reexecArgv(a, "/usr/bin/apptainer", "/tmp/work", "/tmp/work/cvmfs-run", "/tmp/work/cvmfs-lib", "2026.06", "/tmp/home", "/tmp/work/integration-smoke", .{
+        .value = "http://proxy.example:3128",
+        .conf = "/tmp/work/cvmfs-proxy.conf",
+    });
+    const bind = "/tmp/work/cvmfs-proxy.conf:" ++ cvmfs_proxy_dest;
+    const image_at = for (argv, 0..) |arg, i| {
+        if (std.mem.eql(u8, arg, client_image)) break i;
+    } else unreachable;
+    const bind_at = for (argv, 0..) |arg, i| {
+        if (std.mem.eql(u8, arg, bind)) break i;
+    } else unreachable;
+    const fuse_at = for (argv, 0..) |arg, i| {
+        if (std.mem.eql(u8, arg, eessi_fuse)) break i;
+    } else unreachable;
+    try std.testing.expect(bind_at < image_at);
+    try std.testing.expect(fuse_at < image_at);
+    try std.testing.expectEqualStrings(client_image, argv[argv.len - 2]);
+    try std.testing.expectEqualStrings("/tmp/work/integration-smoke", argv[argv.len - 1]);
 }
