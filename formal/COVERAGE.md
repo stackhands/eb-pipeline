@@ -975,3 +975,125 @@ The model checker reports that `MachineIsAccepted` is violated after 169 generat
 The model checker reports that `FailedUnameFails` is violated after 97 generated states and 97 distinct states at depth 3.
 `formal/IntegrationSmokeInputs-broken-work.cfg` sets `KeepRelativeWork`.
 The model checker reports that `WorkIsAbsolute` is violated after 49 generated states and 49 distinct states at depth 2.
+
+`formal/FuzzInputs.lean` covers `staysInside` in `zig/fuzz_scratch.zig`, `writeJsonString` in `zig/common.zig`, `fromHex32` in `zig/attest.zig`, `parseReport` and `parseItem` in `zig/batch.zig`, `trimUnicode` in `zig/list.zig`, `digestFromLog` in `zig/resume.zig`, `EnvMap.put` in `zig/resolve.zig` and the `zig build fuzz` step.
+`scratch_gate_stays_inside` says an accepted fuzz open stays inside the scratch root.
+`scratch_gate_refuses_link` says a symbolic link on the way is refused.
+`json_string_round_trip` says a written JSON string reads back as the same bytes.
+`hex_round_trip` says lowercase hexadecimal reads back and an uppercase digit is refused.
+`report_exit_fits` says an accepted batch report `exit_code` fits in 32 bits.
+`fuzz_step_is_safe` says the fuzz step uses safe optimization.
+`fuzz_step_is_bounded` says the default fuzz limit is from 1 to 1000000.
+`corpus_then_empty_replayed` says the corpus is replayed and then the empty input.
+`trim_keeps_invalid_tail` says an invalid UTF-8 tail is kept and the trim returns.
+`trim_drops_trailing_whitespace` says valid Unicode whitespace at the end is still trimmed.
+`rejected_item_releases_argv` says a rejected `parseItem` releases `argv`.
+`rejected_item_releases_env` says a rejected `parseItem` releases `env_map`.
+`accepted_item_hands_over` says an accepted `parseItem` hands `argv` and `env_map` to the caller.
+`digest_releases_log_text` says `digestFromLog` releases the log text on every return.
+`digest_releases_hash_file` says `digestFromLog` releases the hash file on every return.
+`digest_releases_os_error` says `digestFromLog` releases a formatted OS error.
+`digest_hands_result` says `digestFromLog` hands its digest or its message to the caller.
+`duplicate_env_releases_spare_key` says `EnvMap.put` releases the spare key copy of a duplicate key.
+`duplicate_env_releases_replaced_value` says `EnvMap.put` releases the value a duplicate key replaces.
+`duplicate_env_keeps_latest` says a duplicate key stores the latest value.
+`gzip_round_trip_agrees` says the archive check accepts a gzip of a tar exactly when it accepts that tar.
+`gunzip_refuses_non_gzip` says the archive check refuses a `.tar.gz` whose bytes lack the gzip magic.
+`gunzip_refuses_trailing_bytes` says the archive check refuses a gzip followed by trailing bytes.
+`split_args_keeps_plain_token` says `splitArgs` keeps a plain token as one word.
+`shell_parse_names_shells` says `Shell.parse` names bash, zsh and fish and refuses any other name.
+`lmod_reads_status_document` says `parseLmodJson` reads an Lmod document whose status is true.
+`manifest_absolute_directory_refused` says the manifest gate refuses an absolute directory.
+Each of the twenty-seven `formal/FuzzInputs-broken-*.lean` files changes one part of that model and keeps one theorem.
+Lean rejects each of those files.
+`formal/ComparatorChallenges/` holds the trusted statements of those theorems.
+`zig build comparator` checks `formal/FuzzInputs.lean` against them.
+
+`formal/FuzzInputs.tla` models the fuzz step, the JSON string encoder and the batch report exit code.
+`formal/FuzzInputs.cfg` satisfies `TypeOK`, `FuzzUsesSafe`, `FuzzBounded`, `CorpusReplayed`, `JsonRoundTrip` and `ReportExitFits`.
+The model checker finds 320 initial states, 1280 generated states and 960 distinct states.
+The depth of that search is 3.
+`formal/FuzzInputs-broken-type.cfg` violates `TypeOK`.
+`formal/FuzzInputs-broken-safe.cfg` violates `FuzzUsesSafe`.
+`formal/FuzzInputs-broken-bound.cfg` violates `FuzzBounded`.
+`formal/FuzzInputs-broken-corpus.cfg` violates `CorpusReplayed`.
+`formal/FuzzInputs-broken-json.cfg` violates `JsonRoundTrip`.
+`formal/FuzzInputs-broken-exit.cfg` violates `ReportExitFits`.
+
+`formal/ScratchGate.tla` models `staysInside` in `zig/fuzz_scratch.zig`.
+`ScratchStaysInside` says an opened fuzz path stays inside the scratch root.
+`LinkRefused` says a symbolic link is not opened.
+`AbsoluteManifestRefused` says an absolute manifest directory is not opened.
+`formal/ScratchGate.cfg` satisfies `TypeOK`, `ScratchStaysInside`, `LinkRefused` and `AbsoluteManifestRefused`.
+The model checker finds 5 initial states, 15 generated states and 10 distinct states.
+The depth of that search is 2.
+`formal/ScratchGate-broken-type.cfg` violates `TypeOK`.
+`formal/ScratchGate-broken-open.cfg` violates `ScratchStaysInside`.
+`formal/ScratchGate-broken-link.cfg` violates `LinkRefused`.
+`formal/ScratchGate-broken-absolute.cfg` violates `AbsoluteManifestRefused`.
+
+`formal/TrimUnicode.tla` models the trailing trim of `trimUnicode` in `zig/list.zig`.
+`TrimNoAbort` says the trim returns on every input.
+`InvalidTailKept` says an invalid UTF-8 tail is kept.
+`TrailingSpaceTrimmed` says valid Unicode whitespace at the end is trimmed.
+`formal/TrimUnicode.cfg` satisfies `TypeOK`, `TrimNoAbort`, `InvalidTailKept` and `TrailingSpaceTrimmed`.
+The model checker finds 399 initial states, 1197 generated states and 798 distinct states.
+The depth of that search is 2.
+`formal/TrimUnicode-broken-type.cfg` violates `TypeOK`.
+`formal/TrimUnicode-broken-abort.cfg` violates `TrimNoAbort`.
+`formal/TrimUnicode-broken-tail.cfg` violates `InvalidTailKept`.
+`formal/TrimUnicode-broken-space.cfg` violates `TrailingSpaceTrimmed`.
+
+`formal/LeakRelease.tla` models the owned memory of `parseItem` in `zig/batch.zig` and `digestFromLog` in `zig/resume.zig`.
+`RejectedItemReleasesArgv` and `RejectedItemReleasesEnv` say a rejected `parseItem` releases `argv` and `env_map`.
+`AcceptedItemHandsOver` says an accepted `parseItem` hands both to the caller.
+`DigestReleasesLog`, `DigestReleasesHash` and `DigestReleasesOsError` say `digestFromLog` releases the log text, the hash file and a formatted OS error.
+`DigestHandsResult` says `digestFromLog` hands its digest or its message to the caller.
+`formal/LeakRelease.cfg` satisfies `TypeOK` and those seven properties.
+The model checker finds 1920 initial states, 5760 generated states and 3840 distinct states.
+The depth of that search is 2.
+`formal/LeakRelease-broken-type.cfg` violates `TypeOK`.
+`formal/LeakRelease-broken-argv.cfg` violates `RejectedItemReleasesArgv`.
+`formal/LeakRelease-broken-env.cfg` violates `RejectedItemReleasesEnv`.
+`formal/LeakRelease-broken-hand.cfg` violates `AcceptedItemHandsOver`.
+`formal/LeakRelease-broken-log.cfg` violates `DigestReleasesLog`.
+`formal/LeakRelease-broken-hash.cfg` violates `DigestReleasesHash`.
+`formal/LeakRelease-broken-os.cfg` violates `DigestReleasesOsError`.
+`formal/LeakRelease-broken-result.cfg` violates `DigestHandsResult`.
+
+`formal/EnvPut.tla` models `EnvMap.put` in `zig/resolve.zig` for two puts.
+`DuplicateReleasesSpareKey` says a duplicate key releases the spare key copy.
+`DuplicateReleasesReplacedValue` says a duplicate key releases the value it replaces.
+`DuplicateKeepsLatest` says a duplicate key stores the latest value.
+`formal/EnvPut.cfg` satisfies `TypeOK` and those three properties.
+The model checker finds 16 initial states, 48 generated states and 32 distinct states.
+The depth of that search is 2.
+`formal/EnvPut-broken-type.cfg` violates `TypeOK`.
+`formal/EnvPut-broken-key.cfg` violates `DuplicateReleasesSpareKey`.
+`formal/EnvPut-broken-value.cfg` violates `DuplicateReleasesReplacedValue`.
+`formal/EnvPut-broken-latest.cfg` violates `DuplicateKeepsLatest`.
+
+`formal/ArchiveGzip.tla` models `check` in `zig/cvmfs_archive.zig` for plain and gzip archives.
+`GzipRoundTrip` says a gzip of a tar is accepted exactly when that tar is accepted.
+`NotGzipRefused` says a `.tar.gz` without the gzip magic is refused.
+`TrailingRefused` says a gzip followed by trailing bytes is refused.
+`formal/ArchiveGzip.cfg` satisfies `TypeOK`, `GzipRoundTrip`, `NotGzipRefused` and `TrailingRefused`.
+The model checker finds 6 initial states, 18 generated states and 12 distinct states.
+The depth of that search is 2.
+`formal/ArchiveGzip-broken-type.cfg` violates `TypeOK`.
+`formal/ArchiveGzip-broken-gzip.cfg` violates `GzipRoundTrip`.
+`formal/ArchiveGzip-broken-notgzip.cfg` violates `NotGzipRefused`.
+`formal/ArchiveGzip-broken-trailing.cfg` violates `TrailingRefused`.
+
+`formal/Words.tla` models `splitArgs` in `zig/list.zig`.
+It also models `Shell.parse` in `zig/completions.zig` and `parseLmodJson` in `zig/exec.zig`.
+`PlainTokenKept` says `splitArgs` keeps a plain token as one word.
+`ShellNamed` says `Shell.parse` names bash, zsh and fish.
+`LmodStatusRead` says `parseLmodJson` reads an Lmod document whose status is true.
+`formal/Words.cfg` satisfies `TypeOK`, `PlainTokenKept`, `ShellNamed` and `LmodStatusRead`.
+The model checker finds 108 initial states, 324 generated states and 216 distinct states.
+The depth of that search is 2.
+`formal/Words-broken-type.cfg` violates `TypeOK`.
+`formal/Words-broken-split.cfg` violates `PlainTokenKept`.
+`formal/Words-broken-shell.cfg` violates `ShellNamed`.
+`formal/Words-broken-lmod.cfg` violates `LmodStatusRead`.

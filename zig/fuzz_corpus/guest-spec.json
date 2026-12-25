@@ -1,0 +1,1 @@
+{"schema":"eb-pipeline-guest-job-1","cwd":"/","argv":["/bin/true"],"env":{"A":"1"},"mkdirs":["/w"],"checks":[["/bin/true"]]}

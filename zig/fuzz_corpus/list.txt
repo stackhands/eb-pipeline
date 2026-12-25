@@ -1,0 +1,3 @@
+# builds
+Foo-1.0.eb --try-amend=toolchain=foss,2025a
+Bar-2.0.eb '--amend=a=b c' "x'y"

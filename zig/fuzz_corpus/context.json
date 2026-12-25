@@ -1,0 +1,1 @@
+{"argv":["/bin/true","--list=x"],"cluster":"example","cpu_target":"x86_64/intel/icelake","footprint_inodes":120000,"job_id":"29050001","job_start":1762732800,"list_path":"/w/list","margin_inodes":100000,"prefix":"/sw/2026","source_paths":["/w/src"]}

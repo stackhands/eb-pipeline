@@ -1,0 +1,33 @@
+#+TITLE: Fuzz the pipeline inputs
+#+OPTIONS: toc:nil todo:nil num:nil author:nil title:nil
+#+STARTUP: content
+
+* Fuzz the pipeline inputs
+
+Use this to run the fuzz tests of eb-pipeline.
+The tests feed arbitrary bytes to the parsers, decoders and encoders of eb-pipeline.
+Every test that opens a path keeps that open inside its scratch tree.
+
+** Steps
+
+1. Run the bounded fuzz step:
+
+   #+begin_src sh
+   zig build fuzz
+   #+end_src
+
+   The step compiles the fuzz tests in =safe= optimization and passes =--fuzz=1000=.
+   =-Dfuzz-limit=N= changes that limit, from 1 to 1000000.
+
+2. Run each fuzz test once over its corpus:
+
+   #+begin_src sh
+   zig build test
+   #+end_src
+
+The seed inputs are in =zig/fuzz_corpus/=.
+=zig/fuzz_corpus/list-invalid-tail.bin= is the input that stopped =parseList= on an invalid UTF-8 tail.
+=zig/fuzz_corpus.zig= frames each seed for =std.testing.Smith.slice=.
+=staysInside= in =zig/fuzz_scratch.zig= refuses a NUL byte, an absolute path, a =..= that leaves the scratch root, and a symbolic link.
+=zig/fuzz_corpus/list-nonlead.bin= holds the bytes =ff 80=, an invalid lead byte followed by a continuation byte.
+=zig/fuzz_corpus/manifest-abs.json= names an absolute directory, and the manifest gate refuses it.

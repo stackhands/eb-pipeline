@@ -92,10 +92,9 @@ pub fn workspaceKey(a: Allocator, repo: []const u8) Allocator.Error![]u8 {
 
 pub fn load(a: Allocator, path: []const u8) !LoadResult {
     const text = eb.readTextFile(a, path, 64 * 1024 * 1024) catch |err| {
-        const detail = if (zc.sys.asError(err)) |se| try eb.formatOsError(a, se) else if (err == error.NotRegularFile) "not a regular file" else @errorName(err);
         return .{ .err = .{
             .code = eb.Exit.usage,
-            .msg = try std.fmt.allocPrint(a, "cannot read {s}: {s}", .{ path, detail }),
+            .msg = try readFailure(a, path, err, true),
         } };
     };
 
@@ -180,14 +179,18 @@ pub fn load(a: Allocator, path: []const u8) !LoadResult {
     } };
 }
 
+/// Read the digest named by `log_path` and `hashes_path`.
+/// The log must contain one `incomplete=0` count.
+/// The hash file must be non-empty.
+/// The returned digest is lowercase hex, and both files are released before return.
 pub fn digestFromLog(a: Allocator, log_path: []const u8, hashes_path: []const u8) !DigestResult {
     const text = eb.readTextFile(a, log_path, 64 * 1024 * 1024) catch |err| {
-        const detail = if (zc.sys.asError(err)) |se| try eb.formatOsError(a, se) else if (err == error.NotRegularFile) "not a regular file" else @errorName(err);
         return .{ .err = .{
             .code = eb.Exit.failed,
-            .msg = try std.fmt.allocPrint(a, "cannot read {s}: {s}", .{ log_path, detail }),
+            .msg = try readFailure(a, log_path, err, true),
         } };
     };
+    defer a.free(text);
 
     const incomplete = switch (try incompleteOf(a, text)) {
         .ok => |n| n,
@@ -201,12 +204,12 @@ pub fn digestFromLog(a: Allocator, log_path: []const u8, hashes_path: []const u8
     }
 
     const bytes = eb.readRegularFile(a, hashes_path, 64 * 1024 * 1024) catch |err| {
-        const detail = if (zc.sys.asError(err)) |se| try eb.formatOsError(a, se) else @errorName(err);
         return .{ .err = .{
             .code = eb.Exit.failed,
-            .msg = try std.fmt.allocPrint(a, "cannot read {s}: {s}", .{ hashes_path, detail }),
+            .msg = try readFailure(a, hashes_path, err, false),
         } };
     };
+    defer a.free(bytes);
     if (bytes.len == 0) {
         return .{ .err = .{
             .code = eb.Exit.refused,
@@ -216,6 +219,15 @@ pub fn digestFromLog(a: Allocator, log_path: []const u8, hashes_path: []const u8
 
     const dig = eb.sha256Hex(bytes);
     return .{ .ok = try a.dupe(u8, &dig) };
+}
+
+/// Copy `err` into `cannot read <path>: ...` and release a formatted errno.
+/// `not_regular` selects the digest-log wording for `error.NotRegularFile`.
+fn readFailure(a: Allocator, path: []const u8, err: anyerror, not_regular: bool) ![]u8 {
+    const owned = if (zc.sys.asError(err)) |se| try eb.formatOsError(a, se) else null;
+    defer if (owned) |detail| a.free(detail);
+    const detail: []const u8 = owned orelse if (not_regular and err == error.NotRegularFile) "not a regular file" else @errorName(err);
+    return std.fmt.allocPrint(a, "cannot read {s}: {s}", .{ path, detail });
 }
 
 fn incompleteOf(a: Allocator, log_text: []const u8) !union(enum) { ok: usize, err: []u8 } {

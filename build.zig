@@ -56,6 +56,71 @@ fn addDecideLean(b: *std.Build, step: *std.Build.Step, install: *std.Build.Step,
     step.dependOn(&run.step);
 }
 
+/// The module graph of the fuzz tests in `zig/fuzz_test.zig`, compiled with
+/// `optimize`.
+fn fuzzModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, build_options_mod: *std.Build.Module) *std.Build.Module {
+    const common = b.dependency("zig_common", .{ .target = target, .optimize = optimize });
+    const zig_common_mod = common.module("zig_common");
+    const shared_mod = b.createModule(.{
+        .root_source_file = b.path("zig/common.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "zig_common", .module = zig_common_mod },
+            .{ .name = "build_options", .module = build_options_mod },
+        },
+    });
+    const list_mod = b.createModule(.{
+        .root_source_file = b.path("zig/list.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const easystack_mod = b.createModule(.{
+        .root_source_file = b.path("zig/easystack.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "zig_common", .module = zig_common_mod },
+            .{ .name = "eb_common", .module = shared_mod },
+            .{ .name = "list", .module = list_mod },
+        },
+    });
+    const archive_mod = b.createModule(.{
+        .root_source_file = b.path("zig/cvmfs_archive.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "zig_common", .module = zig_common_mod },
+            .{ .name = "eb_common", .module = shared_mod },
+        },
+    });
+    return b.createModule(.{
+        .root_source_file = b.path("zig/fuzz_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "zig_common", .module = zig_common_mod },
+            .{ .name = "build_options", .module = build_options_mod },
+            .{ .name = "eb_common", .module = shared_mod },
+            .{ .name = "list", .module = list_mod },
+            .{ .name = "easystack", .module = easystack_mod },
+            .{ .name = "cvmfs_archive", .module = archive_mod },
+        },
+    });
+}
+
+// FuzzInputs imports ComparatorChallenges.Model.
+// `lake lean` builds that import. Plain `lean` does not search the package.
+fn addLakeLean(b: *std.Build, step: *std.Build.Step, install: *std.Build.Step, file: []const u8) void {
+    const run = b.addSystemCommand(&.{ "lake", "lean", file });
+    run.setCwd(b.path("formal"));
+    run.has_side_effects = true;
+    run.step.dependOn(install);
+    run.expectExitCode(0);
+    step.dependOn(&run.step);
+}
+
 /// Build the seven executables of `eb-pipeline` on top of `zig-common`
 /// (static musl by default, or dynamic glibc when targeting `*-gnu*` for
 /// NSS user/group lookup), install shell completions and the section 1 man
@@ -836,6 +901,109 @@ pub fn build(b: *std.Build) void {
     addListingTlc(b, formal, tla_jar, "formal/IntegrationSmokeInputs.tla", "formal/IntegrationSmokeInputs-broken-uname.cfg", ".zig-cache/tlc-integration-smoke-inputs-uname", 12, "Invariant FailedUnameFails is violated");
     addListingTlc(b, formal, tla_jar, "formal/IntegrationSmokeInputs.tla", "formal/IntegrationSmokeInputs-broken-work.cfg", ".zig-cache/tlc-integration-smoke-inputs-work", 12, "Invariant WorkIsAbsolute is violated");
 
+    addLakeLean(b, formal, &lean_install.step, "FuzzInputs.lean");
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/Model.lean");
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/Scratch.lean");
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/Codecs.lean");
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/FuzzStep.lean");
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/Trim.lean");
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/Leaks.lean");
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/Archive.lean");
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/Words.lean");
+    for ([_][]const u8{
+        "FuzzInputs-broken-gate.lean",
+        "FuzzInputs-broken-link.lean",
+        "FuzzInputs-broken-json.lean",
+        "FuzzInputs-broken-hex.lean",
+        "FuzzInputs-broken-exit.lean",
+        "FuzzInputs-broken-safe.lean",
+        "FuzzInputs-broken-bound.lean",
+        "FuzzInputs-broken-corpus.lean",
+        "FuzzInputs-broken-tail.lean",
+        "FuzzInputs-broken-space.lean",
+        "FuzzInputs-broken-argv.lean",
+        "FuzzInputs-broken-env.lean",
+        "FuzzInputs-broken-hand.lean",
+        "FuzzInputs-broken-log.lean",
+        "FuzzInputs-broken-hash.lean",
+        "FuzzInputs-broken-os.lean",
+        "FuzzInputs-broken-result.lean",
+        "FuzzInputs-broken-dupkey.lean",
+        "FuzzInputs-broken-dupval.lean",
+        "FuzzInputs-broken-latest.lean",
+        "FuzzInputs-broken-gzip.lean",
+        "FuzzInputs-broken-notgzip.lean",
+        "FuzzInputs-broken-trailing.lean",
+        "FuzzInputs-broken-split.lean",
+        "FuzzInputs-broken-shell.lean",
+        "FuzzInputs-broken-lmod.lean",
+        "FuzzInputs-broken-manifest.lean",
+    }) |file| addDecideLean(b, formal, &lean_install.step, file);
+    addListingTlc(b, formal, tla_jar, "formal/FuzzInputs.tla", "formal/FuzzInputs.cfg", ".zig-cache/tlc-fuzz-inputs", 0, "Model checking completed. No error has been found.");
+    addListingTlc(b, formal, tla_jar, "formal/FuzzInputs.tla", "formal/FuzzInputs-broken-type.cfg", ".zig-cache/tlc-fuzz-inputs-type", 12, "Invariant TypeOK is violated");
+    addListingTlc(b, formal, tla_jar, "formal/FuzzInputs.tla", "formal/FuzzInputs-broken-safe.cfg", ".zig-cache/tlc-fuzz-inputs-safe", 12, "Invariant FuzzUsesSafe is violated");
+    addListingTlc(b, formal, tla_jar, "formal/FuzzInputs.tla", "formal/FuzzInputs-broken-bound.cfg", ".zig-cache/tlc-fuzz-inputs-bound", 12, "Invariant FuzzBounded is violated");
+    addListingTlc(b, formal, tla_jar, "formal/FuzzInputs.tla", "formal/FuzzInputs-broken-corpus.cfg", ".zig-cache/tlc-fuzz-inputs-corpus", 12, "Invariant CorpusReplayed is violated");
+    addListingTlc(b, formal, tla_jar, "formal/FuzzInputs.tla", "formal/FuzzInputs-broken-exit.cfg", ".zig-cache/tlc-fuzz-inputs-exit", 12, "Invariant ReportExitFits is violated");
+    addListingTlc(b, formal, tla_jar, "formal/FuzzInputs.tla", "formal/FuzzInputs-broken-json.cfg", ".zig-cache/tlc-fuzz-inputs-json", 12, "Invariant JsonRoundTrip is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ScratchGate.tla", "formal/ScratchGate.cfg", ".zig-cache/tlc-scratch-gate", 0, "Model checking completed. No error has been found.");
+    addListingTlc(b, formal, tla_jar, "formal/ScratchGate.tla", "formal/ScratchGate-broken-type.cfg", ".zig-cache/tlc-scratch-gate-type", 12, "Invariant TypeOK is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ScratchGate.tla", "formal/ScratchGate-broken-open.cfg", ".zig-cache/tlc-scratch-gate-open", 12, "Invariant ScratchStaysInside is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ScratchGate.tla", "formal/ScratchGate-broken-link.cfg", ".zig-cache/tlc-scratch-gate-link", 12, "Invariant LinkRefused is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ScratchGate.tla", "formal/ScratchGate-broken-absolute.cfg", ".zig-cache/tlc-scratch-gate-absolute", 12, "Invariant AbsoluteManifestRefused is violated");
+    addListingTlc(b, formal, tla_jar, "formal/TrimUnicode.tla", "formal/TrimUnicode.cfg", ".zig-cache/tlc-trim-unicode", 0, "Model checking completed. No error has been found.");
+    addListingTlc(b, formal, tla_jar, "formal/TrimUnicode.tla", "formal/TrimUnicode-broken-type.cfg", ".zig-cache/tlc-trim-unicode-type", 12, "Invariant TypeOK is violated");
+    addListingTlc(b, formal, tla_jar, "formal/TrimUnicode.tla", "formal/TrimUnicode-broken-abort.cfg", ".zig-cache/tlc-trim-unicode-abort", 12, "Invariant TrimNoAbort is violated");
+    addListingTlc(b, formal, tla_jar, "formal/TrimUnicode.tla", "formal/TrimUnicode-broken-tail.cfg", ".zig-cache/tlc-trim-unicode-tail", 12, "Invariant InvalidTailKept is violated");
+    addListingTlc(b, formal, tla_jar, "formal/TrimUnicode.tla", "formal/TrimUnicode-broken-space.cfg", ".zig-cache/tlc-trim-unicode-space", 12, "Invariant TrailingSpaceTrimmed is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LeakRelease.tla", "formal/LeakRelease.cfg", ".zig-cache/tlc-leak-release", 0, "Model checking completed. No error has been found.");
+    addListingTlc(b, formal, tla_jar, "formal/LeakRelease.tla", "formal/LeakRelease-broken-type.cfg", ".zig-cache/tlc-leak-release-type", 12, "Invariant TypeOK is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LeakRelease.tla", "formal/LeakRelease-broken-argv.cfg", ".zig-cache/tlc-leak-release-argv", 12, "Invariant RejectedItemReleasesArgv is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LeakRelease.tla", "formal/LeakRelease-broken-env.cfg", ".zig-cache/tlc-leak-release-env", 12, "Invariant RejectedItemReleasesEnv is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LeakRelease.tla", "formal/LeakRelease-broken-hand.cfg", ".zig-cache/tlc-leak-release-hand", 12, "Invariant AcceptedItemHandsOver is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LeakRelease.tla", "formal/LeakRelease-broken-log.cfg", ".zig-cache/tlc-leak-release-log", 12, "Invariant DigestReleasesLog is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LeakRelease.tla", "formal/LeakRelease-broken-hash.cfg", ".zig-cache/tlc-leak-release-hash", 12, "Invariant DigestReleasesHash is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LeakRelease.tla", "formal/LeakRelease-broken-os.cfg", ".zig-cache/tlc-leak-release-os", 12, "Invariant DigestReleasesOsError is violated");
+    addListingTlc(b, formal, tla_jar, "formal/LeakRelease.tla", "formal/LeakRelease-broken-result.cfg", ".zig-cache/tlc-leak-release-result", 12, "Invariant DigestHandsResult is violated");
+    addListingTlc(b, formal, tla_jar, "formal/EnvPut.tla", "formal/EnvPut.cfg", ".zig-cache/tlc-env-put", 0, "Model checking completed. No error has been found.");
+    addListingTlc(b, formal, tla_jar, "formal/EnvPut.tla", "formal/EnvPut-broken-type.cfg", ".zig-cache/tlc-env-put-type", 12, "Invariant TypeOK is violated");
+    addListingTlc(b, formal, tla_jar, "formal/EnvPut.tla", "formal/EnvPut-broken-key.cfg", ".zig-cache/tlc-env-put-key", 12, "Invariant DuplicateReleasesSpareKey is violated");
+    addListingTlc(b, formal, tla_jar, "formal/EnvPut.tla", "formal/EnvPut-broken-value.cfg", ".zig-cache/tlc-env-put-value", 12, "Invariant DuplicateReleasesReplacedValue is violated");
+    addListingTlc(b, formal, tla_jar, "formal/EnvPut.tla", "formal/EnvPut-broken-latest.cfg", ".zig-cache/tlc-env-put-latest", 12, "Invariant DuplicateKeepsLatest is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ArchiveGzip.tla", "formal/ArchiveGzip.cfg", ".zig-cache/tlc-archive-gzip", 0, "Model checking completed. No error has been found.");
+    addListingTlc(b, formal, tla_jar, "formal/ArchiveGzip.tla", "formal/ArchiveGzip-broken-type.cfg", ".zig-cache/tlc-archive-gzip-type", 12, "Invariant TypeOK is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ArchiveGzip.tla", "formal/ArchiveGzip-broken-gzip.cfg", ".zig-cache/tlc-archive-gzip-gzip", 12, "Invariant GzipRoundTrip is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ArchiveGzip.tla", "formal/ArchiveGzip-broken-notgzip.cfg", ".zig-cache/tlc-archive-gzip-notgzip", 12, "Invariant NotGzipRefused is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ArchiveGzip.tla", "formal/ArchiveGzip-broken-trailing.cfg", ".zig-cache/tlc-archive-gzip-trailing", 12, "Invariant TrailingRefused is violated");
+    addListingTlc(b, formal, tla_jar, "formal/Words.tla", "formal/Words.cfg", ".zig-cache/tlc-words", 0, "Model checking completed. No error has been found.");
+    addListingTlc(b, formal, tla_jar, "formal/Words.tla", "formal/Words-broken-type.cfg", ".zig-cache/tlc-words-type", 12, "Invariant TypeOK is violated");
+    addListingTlc(b, formal, tla_jar, "formal/Words.tla", "formal/Words-broken-split.cfg", ".zig-cache/tlc-words-split", 12, "Invariant PlainTokenKept is violated");
+    addListingTlc(b, formal, tla_jar, "formal/Words.tla", "formal/Words-broken-shell.cfg", ".zig-cache/tlc-words-shell", 12, "Invariant ShellNamed is violated");
+    addListingTlc(b, formal, tla_jar, "formal/Words.tla", "formal/Words-broken-lmod.cfg", ".zig-cache/tlc-words-lmod", 12, "Invariant LmodStatusRead is violated");
+
+    const comparator_mode = b.option([]const u8, "comparator-mode", "auto, comparator or fallback") orelse "auto";
+    if (!std.mem.eql(u8, comparator_mode, "auto") and !std.mem.eql(u8, comparator_mode, "comparator") and !std.mem.eql(u8, comparator_mode, "fallback")) {
+        std.debug.print("-Dcomparator-mode must be auto, comparator or fallback, found {s}\n", .{comparator_mode});
+        std.process.exit(1);
+    }
+    const comparator_mod = b.createModule(.{
+        .root_source_file = b.path("formal/comparator_check.zig"),
+        .target = b.graph.host,
+        .optimize = .safe,
+    });
+    const comparator_exe = b.addExecutable(.{ .name = "comparator-check", .root_module = comparator_mod });
+    const comparator_run = b.addRunArtifact(comparator_exe);
+    comparator_run.addArg(comparator_mode);
+    comparator_run.setCwd(b.path("formal"));
+    comparator_run.has_side_effects = true;
+    comparator_run.expectExitCode(0);
+    comparator_run.step.dependOn(&lean_install.step);
+    const comparator_unit = b.addRunArtifact(b.addTest(.{ .root_module = comparator_mod }));
+    const comparator = b.step("comparator", "Check the Lean 4 solutions against formal/ComparatorChallenges/");
+    comparator.dependOn(&comparator_unit.step);
+    comparator.dependOn(&comparator_run.step);
+    formal.dependOn(comparator);
+
     const test_step = b.step("test", "Run Zig unit tests for eb-pipeline modules");
     for ([_]*std.Build.Module{
         shared_mod,
@@ -857,4 +1025,37 @@ pub fn build(b: *std.Build) void {
         const unit = b.addTest(.{ .root_module = m });
         test_step.dependOn(&b.addRunArtifact(unit).step);
     }
+    const fuzz_replay = b.addTest(.{ .root_module = fuzzModule(b, target, optimize, build_options_mod) });
+    test_step.dependOn(&b.addRunArtifact(fuzz_replay).step);
+
+    // Debug mode in Zig 0.17.1 can stop the fuzzer with "pcs_len was zero",
+    // so the fuzz tests are compiled in safe optimization.
+    const fuzz_tests = b.addTest(.{ .root_module = fuzzModule(b, target, .safe, build_options_mod) });
+    const run_fuzz_tests = b.addRunArtifact(fuzz_tests);
+    b.step("fuzz-tests", "Run the fuzz tests in safe optimization, fuzzing under --fuzz").dependOn(&run_fuzz_tests.step);
+
+    const fuzz_limit = b.option(u32, "fuzz-limit", "Iterations of zig build fuzz, from 1 to 1000000") orelse 1000;
+    if (fuzz_limit == 0 or fuzz_limit > 1_000_000) {
+        std.debug.print("-Dfuzz-limit must be from 1 to 1000000, found {d}\n", .{fuzz_limit});
+        std.process.exit(1);
+    }
+    // Zig 0.17.1 hides -Doptimize when preferred_optimize_mode is set.
+    // --release=safe selects that preferred mode, which is safe.
+    const fuzz_run = b.addSystemCommand(&.{
+        b.graph.zig_exe,
+        "build",
+        "fuzz-tests",
+        "--release=safe",
+        b.fmt("--fuzz={d}", .{fuzz_limit}),
+        "--summary",
+        "all",
+    });
+    if (!target.query.isNative()) {
+        const triple = target.result.zigTriple(b.allocator) catch @panic("out of memory");
+        fuzz_run.addArg(b.fmt("-Dtarget={s}", .{triple}));
+    }
+    fuzz_run.setCwd(b.path("."));
+    fuzz_run.has_side_effects = true;
+    fuzz_run.expectExitCode(0);
+    b.step("fuzz", "Fuzz the eb-pipeline parsers in safe optimization with a bounded --fuzz limit").dependOn(&fuzz_run.step);
 }
