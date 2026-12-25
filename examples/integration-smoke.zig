@@ -14,12 +14,12 @@
 //! The assignment is single-quoted, because CernVM-FS sources the proxy file with /bin/sh.
 //! The run fails on a newline, a carriage return, a single quote, or a tab.
 //! BashOptionsManager prints the value with an unquoted echo.
-//! That echo drops a leading or trailing space, collapses a repeated space, and turns a tab into a space.
-//! It also expands an asterisk, a question mark, or an opening bracket, so the run fails on those bytes.
+//! That echo drops a leading or trailing space, collapses a repeated space, and turns an interior tab into a space.
+//! An asterisk, a question mark, or an opening bracket expands when a name in the config directory matches, so the run fails on those bytes.
 //! A first word that is a dash followed only by n, e, and E is an echo flag.
 //! When that word contains n, echo prints no newline and cvmfs2 -o parse waits.
 //! Echo clears the value when the flag contains no n.
-//! One internal space separates CernVM-FS proxy entries and stays allowed.
+//! One internal space stays allowed, because that echo keeps a single space.
 //! A rejected proxy value fails the run before the tool download.
 //! The container home is set with --home.
 //! Apptainer 1.6 ignores --env HOME.
@@ -1015,7 +1015,7 @@ fn classifyProxy(value: []const u8) ProxyPick {
     // cvmfs2 -o parse reprints an embedded single quote as \' inside single quotes.
     // config.sh eval stops on that line and leaves CVMFS_HTTP_PROXY empty.
     // BashOptionsManager prints the value with an unquoted echo.
-    // That echo drops a leading or trailing space, collapses a repeated space, and turns a tab into a space.
+    // That echo drops a leading or trailing space, collapses a repeated space, and turns an interior tab into a space.
     // It also expands *, ?, and [ when a name in the config directory matches.
     // A first word that is a dash followed only by n, e, and E is an echo flag.
     // When that word contains n, echo prints no newline and cvmfs2 -o parse waits.
@@ -1812,6 +1812,8 @@ test "reexec bind-mounts a host CernVM-FS proxy" {
     try std.testing.expect(hostCvmfsProxy(null, "-eE", null) == .rejected);
     try std.testing.expect(hostCvmfsProxy(null, "-n http://x", null) == .rejected);
     try std.testing.expect(hostCvmfsProxy(null, "-e http://a\\b", null) == .rejected);
+    try std.testing.expect(hostCvmfsProxy(null, "-eee", null) == .rejected);
+    try std.testing.expect(hostCvmfsProxy(null, "-nnn", null) == .rejected);
     const spaced = hostCvmfsProxy(null, "http://a:1; http://b:2", null);
     try std.testing.expect(spaced == .ok);
     try std.testing.expectEqualStrings("http://a:1; http://b:2", spaced.ok);
@@ -1833,6 +1835,12 @@ test "reexec bind-mounts a host CernVM-FS proxy" {
     const glued = hostCvmfsProxy(null, "-nhttp://x", null);
     try std.testing.expect(glued == .ok);
     try std.testing.expectEqualStrings("-nhttp://x", glued.ok);
+    const dash_x = hostCvmfsProxy(null, "-x http://proxy.example:3128", null);
+    try std.testing.expect(dash_x == .ok);
+    try std.testing.expectEqualStrings("-x http://proxy.example:3128", dash_x.ok);
+    const upper_n = hostCvmfsProxy(null, "-N", null);
+    try std.testing.expect(upper_n == .ok);
+    try std.testing.expectEqualStrings("-N", upper_n.ok);
     const dollar = hostCvmfsProxy(null, "http://user:p$ass@proxy.example:3128", null);
     try std.testing.expect(dollar == .ok);
     try std.testing.expectEqualStrings("http://user:p$ass@proxy.example:3128", dollar.ok);
