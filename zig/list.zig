@@ -72,9 +72,11 @@ pub fn trimUnicode(s: []const u8) []const u8 {
     }
     var end: usize = s.len;
     while (end > start) {
-        // Walk back to UTF-8 codepoint start.
+        // utf8Decode asserts unless the slice length matches a real lead byte.
         var prev = end - 1;
         while (prev > start and (s[prev] & 0xC0) == 0x80) : (prev -= 1) {}
+        const len = std.unicode.utf8ByteSequenceLength(s[prev]) catch break;
+        if (prev + len != end) break;
         const cp = std.unicode.utf8Decode(s[prev..end]) catch break;
         if (!isUnicodeWhitespace(cp)) break;
         end = prev;
@@ -268,6 +270,21 @@ test "listWord round-trips through parseList for bare, quoted, and mixed quotes"
         try std.testing.expectEqual(@as(usize, 1), parsed.len);
         try std.testing.expectEqual(@as(usize, 1), parsed[0].args.len);
         try std.testing.expectEqualStrings(w, parsed[0].args[0]);
+    }
+}
+
+test "trimUnicode keeps an invalid UTF-8 tail and still trims Unicode whitespace" {
+    try std.testing.expectEqualStrings("a\x80", trimUnicode("a\x80"));
+    try std.testing.expectEqualStrings("\x80a", trimUnicode("\x80a"));
+    try std.testing.expectEqualStrings("a", trimUnicode("\xc2\xa0a\xc2\xa0"));
+    const nonlead = @embedFile("fuzz_corpus/list-nonlead.bin");
+    try std.testing.expectEqualStrings(nonlead, trimUnicode(nonlead));
+    try std.testing.expectEqualStrings(nonlead, trimUnicode(" \xff\x80 "));
+    const crash = @embedFile("fuzz_corpus/list-invalid-tail.bin");
+    try std.testing.expectEqualStrings(crash, trimUnicode(crash));
+    switch (try parseList(std.testing.allocator, crash)) {
+        .ok => |lines| freeLines(std.testing.allocator, lines),
+        .err => |msg| std.testing.allocator.free(msg),
     }
 }
 

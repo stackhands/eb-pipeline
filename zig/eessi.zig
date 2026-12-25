@@ -112,6 +112,7 @@ pub fn moduleTableSha256(a: Allocator, env: *const resolve.EnvMap) !?[]const u8 
 /// Parse NUL-separated `KEY=VALUE\0` environment bytes.
 pub fn parseEnv0(a: Allocator, bytes: []const u8) !resolve.EnvMap {
     var map: resolve.EnvMap = .{};
+    errdefer map.deinit(a);
     var it = std.mem.splitScalar(u8, bytes, 0);
     while (it.next()) |kv| {
         if (kv.len == 0) continue;

@@ -13,7 +13,7 @@ on the tag and:
    bundling the static musl `eb-pipeline` as `eb-pipeline-guest-init`) with
    Zig 0.17.1; each archive must contain every binary named in
    `.github/release-binaries.txt`, and that list must match the executables
-   declared in `build.zig`;
+   installed by `build.zig`;
 3. checks each per-archive `.sha256` and writes `sha256.sum` over all three
    binary archives, `eb-pipeline-cli-assets.tar.gz` and `source.tar.gz`;
 4. attaches a build provenance attestation to every archive;

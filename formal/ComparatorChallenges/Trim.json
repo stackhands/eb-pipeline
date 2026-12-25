@@ -1,0 +1,15 @@
+{
+  "challenge_module": "ComparatorChallenges.Trim",
+  "solution_module": "FuzzInputs",
+  "theorem_names": [
+    "trim_keeps_invalid_tail",
+    "trim_drops_trailing_whitespace"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": false
+}

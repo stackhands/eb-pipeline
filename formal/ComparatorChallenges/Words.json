@@ -1,0 +1,16 @@
+{
+  "challenge_module": "ComparatorChallenges.Words",
+  "solution_module": "FuzzInputs",
+  "theorem_names": [
+    "split_args_keeps_plain_token",
+    "shell_parse_names_shells",
+    "lmod_reads_status_document"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": false
+}

@@ -29,9 +29,10 @@ A release writes the fragments into =CHANGELOG.md=, as [[https://github.com/stac
 With Zig 0.17.1 and Python 3 + pytest, from the top of the repository:
 
 #+begin_src bash
-zig fmt --check build.zig build.zig.zon zig
+zig fmt --check build.zig build.zig.zon zig examples formal/comparator_check.zig
 zig build --summary all
 zig build test --summary all
+zig build fuzz --summary all
 EB_PIPELINE_TEST_BIN_DIR=$PWD/zig-out/bin pytest -q tests/
 #+end_src
 
