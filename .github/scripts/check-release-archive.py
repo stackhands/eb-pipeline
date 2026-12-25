@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Fail when a release archive misses a declared binary.
 
-The declaration file is also checked against the executables declared in
-build.zig, so the release check fails when a new Zig binary is added without
+The declaration file is also checked against the executables that build.zig
+installs, so the release check fails when a new Zig binary is added without
 updating .github/release-binaries.txt.
 """
 
@@ -16,9 +16,10 @@ import tarfile
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 ADD_EXE_NAME_RE = re.compile(
-    r'b\.addExecutable\(\.\{[^}]*?\.name\s*=\s*"([^"]+)"',
+    r'const\s+(\w+)\s*=\s*b\.addExecutable\(\.\{[^}]*?\.name\s*=\s*"([^"]+)"',
     re.S,
 )
+INSTALL_ARTIFACT_RE = re.compile(r"b\.installArtifact\((\w+)\)")
 
 
 def read_declared(path: pathlib.Path) -> list[str]:
@@ -42,7 +43,8 @@ def read_declared(path: pathlib.Path) -> list[str]:
 def workspace_bins(build_zig: pathlib.Path | None = None) -> list[str]:
     path = build_zig or (REPO_ROOT / "build.zig")
     text = path.read_text(encoding="utf-8")
-    bins = set(ADD_EXE_NAME_RE.findall(text))
+    installed = set(INSTALL_ARTIFACT_RE.findall(text))
+    bins = {name for var, name in ADD_EXE_NAME_RE.findall(text) if var in installed}
     if not bins:
         print(f"no executables declared in {path}", file=sys.stderr)
         sys.exit(1)
