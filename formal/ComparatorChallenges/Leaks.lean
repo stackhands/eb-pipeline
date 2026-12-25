@@ -1,10 +1,5 @@
 import ComparatorChallenges.Model
 
-/-
-  Trusted statements for Leaks.
-  The solution module FuzzInputs proves these statements.
--/
-
 theorem rejected_item_releases_argv (x y z : Arg) (e : EnvSpec) :
     (itemModel [x, y, z] e).out = .rejected → (itemModel [x, y, z] e).argv = .released := by
   sorry

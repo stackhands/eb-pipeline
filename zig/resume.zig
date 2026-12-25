@@ -221,8 +221,6 @@ pub fn digestFromLog(a: Allocator, log_path: []const u8, hashes_path: []const u8
     return .{ .ok = try a.dupe(u8, &dig) };
 }
 
-/// Copy `err` into `cannot read <path>: ...` and release a formatted errno.
-/// `not_regular` selects the digest-log wording for `error.NotRegularFile`.
 fn readFailure(a: Allocator, path: []const u8, err: anyerror, not_regular: bool) ![]u8 {
     const owned = if (zc.sys.asError(err)) |se| try eb.formatOsError(a, se) else null;
     defer if (owned) |detail| a.free(detail);

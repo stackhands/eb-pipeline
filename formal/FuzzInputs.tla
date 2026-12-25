@@ -1,8 +1,5 @@
 ---- MODULE FuzzInputs ----
 \* Models the fuzz build step and the codecs the fuzz tests check.
-\* The fuzz step runs in safe optimization with a bounded limit.
-\* writeJsonString in zig/common.zig round trips.
-\* parseReport in zig/batch.zig keeps exit_code inside 32 bits.
 EXTENDS Naturals, Sequences
 
 CONSTANTS Mode, Limit, ReplayEmpty, JsonDrops, ExitWide, TypeBroken

@@ -64,7 +64,6 @@ fn fixed(s: Scratch, gpa: std.mem.Allocator, name: []const u8) ![]u8 {
     return (try s.join(gpa, name)) orelse error.OutsideScratch;
 }
 
-/// Read `path` with every file reader. `path` came from `Scratch.join`.
 fn readAll(s: Scratch, gpa: std.mem.Allocator, path: []const u8, hashes: []const u8) !void {
     try testing.expect(s.holds(path));
     switch (try eb.readJsonOutput(gpa, path, "fuzz")) {
@@ -202,7 +201,6 @@ test "fuzz the archive check reads any archive bytes" {
     try testing.fuzz({}, fuzzArchive, .{ .corpus = &archive_seeds });
 }
 
-/// True when the manifest `text` names no directory outside the scratch tree.
 fn manifestStays(s: Scratch, a: std.mem.Allocator, text: []const u8) bool {
     const v = std.json.parseFromSliceLeaky(std.json.Value, a, text, .{ .duplicate_field_behavior = .@"error" }) catch return true;
     if (v != .object) return true;
@@ -268,8 +266,6 @@ test "staysInside refuses a NUL byte, an absolute path, a climb and a symbolic l
     try testing.expect((try s.join(a, "..")) == null);
 }
 
-/// Run `digestFromLog` on `std.testing.allocator`, release what it returns
-/// and require the outcome `want_ok`.
 fn digestReleases(log_path: []const u8, hashes_path: []const u8, want_ok: bool) !void {
     const gpa = testing.allocator;
     switch (try resume_mod.digestFromLog(gpa, log_path, hashes_path)) {
@@ -301,13 +297,10 @@ test "digestFromLog frees the formatted OS error, the log text and the hash file
     const dir = try fixed(s, gpa, "d");
     defer gpa.free(dir);
 
-    // A missing log and a log that is a directory format an OS error.
     try digestReleases(missing, hash_path, false);
     try digestReleases(dir, hash_path, false);
-    // The log text was read before the hash file failed.
     try digestReleases(log_path, missing, false);
     try digestReleases(log_path, dir, false);
-    // Both files were read and the digest is returned.
     try digestReleases(log_path, hash_path, true);
 
     try s.write("hashes", "");
@@ -336,7 +329,6 @@ test "load frees the formatted OS error when the result is missing" {
 
 const flate = std.compress.flate;
 
-/// Write `value` as octal digits into `dst` and end it with a NUL.
 fn octalField(dst: []u8, value: usize) void {
     var v = value;
     dst[dst.len - 1] = 0;
@@ -348,7 +340,6 @@ fn octalField(dst: []u8, value: usize) void {
     }
 }
 
-/// A ustar archive of one file named `file` whose bytes are `payload`.
 fn oneFileTar(a: std.mem.Allocator, payload: []const u8) ![]u8 {
     const data_blocks = (payload.len + 511) / 512;
     const out = try a.alloc(u8, (1 + data_blocks + 2) * 512);
@@ -371,7 +362,6 @@ fn oneFileTar(a: std.mem.Allocator, payload: []const u8) ![]u8 {
     return out;
 }
 
-/// One gzip member holding `plain`.
 fn gzipBytes(a: std.mem.Allocator, plain: []const u8) ![]u8 {
     const window = try a.alloc(u8, flate.max_window_len);
     defer a.free(window);
@@ -383,7 +373,6 @@ fn gzipBytes(a: std.mem.Allocator, plain: []const u8) ![]u8 {
     return aw.toOwnedSlice();
 }
 
-/// Store `bytes` as the only archive `name` in `ingest` and run the archive check.
 fn checkStored(s: Scratch, a: std.mem.Allocator, name: []const u8, bytes: []const u8) !archive.CheckResult {
     s.remove("ingest/cache.tar");
     s.remove("ingest/cache.tar.gz");

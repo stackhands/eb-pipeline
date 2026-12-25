@@ -56,8 +56,6 @@ fn addDecideLean(b: *std.Build, step: *std.Build.Step, install: *std.Build.Step,
     step.dependOn(&run.step);
 }
 
-/// The module graph of the fuzz tests in `zig/fuzz_test.zig`, compiled with
-/// `optimize`.
 fn fuzzModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, build_options_mod: *std.Build.Module) *std.Build.Module {
     const common = b.dependency("zig_common", .{ .target = target, .optimize = optimize });
     const zig_common_mod = common.module("zig_common");

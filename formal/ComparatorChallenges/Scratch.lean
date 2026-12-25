@@ -1,10 +1,5 @@
 import ComparatorChallenges.Model
 
-/-
-  Trusted statements for Scratch.
-  The solution module FuzzInputs proves these statements.
--/
-
 theorem scratch_gate_stays_inside (nul absolute : Bool) (x y z : Part) :
     gate true ⟨nul, absolute, [x, y, z]⟩ = true → leaves ⟨nul, absolute, [x, y, z]⟩ = false := by
   sorry

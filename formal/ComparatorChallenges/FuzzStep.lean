@@ -1,10 +1,5 @@
 import ComparatorChallenges.Model
 
-/-
-  Trusted statements for FuzzStep.
-  The solution module FuzzInputs proves these statements.
--/
-
 theorem fuzz_step_is_safe : fuzzMode = .safe := by
   sorry
 

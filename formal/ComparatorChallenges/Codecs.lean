@@ -1,10 +1,5 @@
 import ComparatorChallenges.Model
 
-/-
-  Trusted statements for Codecs.
-  The solution module FuzzInputs proves these statements.
--/
-
 theorem json_string_round_trip (x y z : Byte) :
     readJson (writeJson [x, y, z]) = [x, y, z] := by
   sorry

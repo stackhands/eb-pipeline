@@ -1,9 +1,5 @@
 ---- MODULE ScratchGate ----
 \* Models staysInside in zig/fuzz_scratch.zig.
-\* A fuzz open of a path with a NUL byte, an absolute path, a climb out of
-\* the scratch root, or a symbolic link is refused.
-\* manifestStays in zig/fuzz_files_test.zig uses that gate, so an absolute
-\* manifest directory is not opened.
 EXTENDS Naturals
 
 CONSTANTS Gate, RefuseLink, RefuseAbsolute, TypeBroken

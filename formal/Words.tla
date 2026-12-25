@@ -1,9 +1,6 @@
 ---- MODULE Words ----
 \* Models splitArgs in zig/list.zig, Shell.parse in zig/completions.zig
 \* and parseLmodJson in zig/exec.zig.
-\* splitArgs keeps a plain token as one word.
-\* Shell.parse names bash, zsh and fish.
-\* parseLmodJson reads an Lmod document whose status is true.
 EXTENDS Naturals, Sequences
 
 CONSTANTS CutPlain, AcceptOther, AcceptNoStatus, TypeBroken

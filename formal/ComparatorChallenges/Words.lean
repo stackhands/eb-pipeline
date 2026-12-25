@@ -1,10 +1,5 @@
 import ComparatorChallenges.Model
 
-/-
-  Trusted statements for Words.
-  The solution module FuzzInputs proves these statements.
--/
-
 theorem split_args_keeps_plain_token (x y z : ArgByte) :
     plainToken [x, y, z] = true → splitArgsModel [x, y, z] = [[x, y, z]] := by
   sorry

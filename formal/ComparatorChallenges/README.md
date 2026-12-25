@@ -11,7 +11,7 @@ Each challenge module imports it and states its theorems with `sorry`.
 | `Codecs.lean` | `json_string_round_trip`, `hex_round_trip`, `report_exit_fits` |
 | `FuzzStep.lean` | `fuzz_step_is_safe`, `fuzz_step_is_bounded`, `corpus_then_empty_replayed` |
 | `Trim.lean` | `trim_keeps_invalid_tail`, `trim_drops_trailing_whitespace` |
-| `Leaks.lean` | `rejected_item_releases_argv`, `rejected_item_releases_env`, `accepted_item_hands_over`, `digest_releases_log_text`, `digest_releases_hash_file`, `digest_releases_os_error`, `digest_hands_result` |
+| `Leaks.lean` | `rejected_item_releases_argv`, `rejected_item_releases_env`, `accepted_item_hands_over`, `digest_releases_log_text`, `digest_releases_hash_file`, `digest_releases_os_error`, `digest_hands_result`, `duplicate_env_releases_spare_key`, `duplicate_env_releases_replaced_value`, `duplicate_env_keeps_latest` |
 | `Archive.lean` | `gzip_round_trip_agrees`, `gunzip_refuses_non_gzip`, `gunzip_refuses_trailing_bytes` |
 | `Words.lean` | `split_args_keeps_plain_token`, `shell_parse_names_shells`, `lmod_reads_status_document` |
 

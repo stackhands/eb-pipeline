@@ -73,7 +73,6 @@ pub fn trimUnicode(s: []const u8) []const u8 {
     var end: usize = s.len;
     while (end > start) {
         // utf8Decode asserts unless the slice length matches a real lead byte.
-        // An invalid tail is not whitespace, so trimming stops there.
         var prev = end - 1;
         while (prev > start and (s[prev] & 0xC0) == 0x80) : (prev -= 1) {}
         const len = std.unicode.utf8ByteSequenceLength(s[prev]) catch break;

@@ -590,8 +590,6 @@ test "parseReport refuses an exit_code wider than 32 bits" {
     try std.testing.expectEqual(@as(i32, -1), report.items[0].exit_code);
 }
 
-/// Parse `text` as one batch item on `std.testing.allocator` and require a
-/// refusal whose message ends in `want`.
 fn expectItemRefused(text: []const u8, want: []const u8) !void {
     const gpa = std.testing.allocator;
     const parsed = try std.json.parseFromSlice(std.json.Value, gpa, text, .{});

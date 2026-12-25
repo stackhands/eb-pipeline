@@ -1,7 +1,5 @@
 ---- MODULE ArchiveGzip ----
 \* Models check in zig/cvmfs_archive.zig for plain and gzip archives.
-\* A gzip of a tar that the check accepts is accepted.
-\* A .tar.gz without the gzip magic, and a gzip followed by trailing bytes, are refused.
 EXTENDS Naturals
 
 CONSTANTS GzipAgrees, RefuseNotGzip, RefuseTrailing, TypeBroken

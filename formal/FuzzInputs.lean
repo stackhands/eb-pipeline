@@ -1,21 +1,5 @@
 import ComparatorChallenges.Model
 
-/-
-  Fuzz inputs and the fuzz build step.
-  staysInside in zig/fuzz_scratch.zig keeps a fuzz open inside the scratch root.
-  writeJsonString in zig/common.zig and fromHex32 in zig/attest.zig round trip.
-  parseReport in zig/batch.zig keeps exit_code inside 32 bits.
-  trimUnicode in zig/list.zig keeps an invalid UTF-8 tail and trims trailing Unicode whitespace.
-  The fuzz build step uses safe optimization and a bounded limit.
-  A rejected parseItem in zig/batch.zig releases argv and env_map.
-  digestFromLog in zig/resume.zig releases the log text, the hash file and a formatted OS error.
-  EnvMap.put in zig/resolve.zig releases the copies a duplicate key replaces and keeps the latest value.
-  check in zig/cvmfs_archive.zig accepts a gzip of a tar it accepts and refuses a .tar.gz that is not gzip.
-  splitArgs in zig/list.zig keeps a plain token as one word.
-  Shell.parse in zig/completions.zig names bash, zsh and fish.
-  parseLmodJson in zig/exec.zig reads an Lmod document whose status is true.
--/
-
 theorem scratch_gate_stays_inside (nul absolute : Bool) (x y z : Part) :
     gate true ⟨nul, absolute, [x, y, z]⟩ = true → leaves ⟨nul, absolute, [x, y, z]⟩ = false := by
   cases nul <;> cases absolute <;> cases x <;> cases y <;> cases z <;> decide

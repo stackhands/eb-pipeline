@@ -103,8 +103,6 @@ fn exportModule(ctx: Ctx, module: []const u8, theorems: []const []const u8, out_
     return text;
 }
 
-/// The lines of an export that state the theorems: every line except the
-/// `axiom` lines.
 fn statementLines(gpa: std.mem.Allocator, text: []const u8) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);

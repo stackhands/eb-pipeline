@@ -1,10 +1,5 @@
 import ComparatorChallenges.Model
 
-/-
-  Trusted statements for Trim.
-  The solution module FuzzInputs proves these statements.
--/
-
 theorem trim_keeps_invalid_tail (x y z : Octet) :
     keepsInvalid [x] = true ∧ keepsInvalid [x, y] = true ∧ keepsInvalid [x, y, z] = true := by
   sorry

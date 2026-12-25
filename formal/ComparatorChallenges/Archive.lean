@@ -1,10 +1,5 @@
 import ComparatorChallenges.Model
 
-/-
-  Trusted statements for Archive.
-  The solution module FuzzInputs proves these statements.
--/
-
 theorem gzip_round_trip_agrees (t : Tar) :
     archiveCheck .tarGz (.gzip t) = archiveCheck .tar (.plain t) := by
   sorry

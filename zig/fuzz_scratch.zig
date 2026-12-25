@@ -39,7 +39,6 @@ pub fn scratchBase(buf: *[sys.path_max]u8) ![]const u8 {
 /// `link` to `..`, the symbolic link `out` to `/`, and the directory `ingest`.
 pub const Scratch = struct {
     gpa: Allocator,
-    /// Absolute canonical path of the scratch root.
     root: []u8,
     fd: sys.fd_t,
 

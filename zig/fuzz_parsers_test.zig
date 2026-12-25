@@ -60,7 +60,6 @@ const words_seeds = list_seeds ++ [_][]const u8{
     corpus.seed("lmod.json"),
 };
 
-/// True when `s` is one word of printable ASCII with no quote.
 fn plainToken(s: []const u8) bool {
     if (s.len == 0) return false;
     for (s) |c| {

@@ -1,8 +1,5 @@
 ---- MODULE LeakRelease ----
 \* Models the owned memory of parseItem in zig/batch.zig and digestFromLog in zig/resume.zig.
-\* A rejected parseItem releases argv and env_map, and an accepted one hands them over.
-\* digestFromLog releases the log text, the hash file and a formatted OS error.
-\* load in zig/resume.zig shares the release of a formatted OS error.
 EXTENDS Naturals, Sequences
 
 CONSTANTS ReleaseArgv, ReleaseEnv, HandItem, ReleaseLog, ReleaseHash, ReleaseOs, HandDigest, TypeBroken

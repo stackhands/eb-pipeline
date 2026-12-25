@@ -1,7 +1,5 @@
 ---- MODULE TrimUnicode ----
 \* Models the trailing trim of trimUnicode in zig/list.zig.
-\* An invalid UTF-8 tail is kept and decoding does not abort.
-\* Valid Unicode whitespace at the end is trimmed.
 EXTENDS Naturals, Sequences
 
 CONSTANTS Guarded, DropUnicode, TypeBroken

@@ -1,7 +1,5 @@
 ---- MODULE EnvPut ----
 \* Models EnvMap.put in zig/resolve.zig for two puts.
-\* A duplicate key releases the spare key copy and the replaced value.
-\* The stored value is the latest one.
 EXTENDS Naturals
 
 CONSTANTS ReleaseSpare, ReleaseOld, KeepLatest, TypeBroken
