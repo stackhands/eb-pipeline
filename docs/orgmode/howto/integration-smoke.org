@@ -4,37 +4,97 @@
 
 * Run the integration smoke
 
-Check that the published releases of the stackhands tools still compose, on a GitHub-hosted runner, with the European Environment for Scientific Software Installations (EESSI) mounted.
+Check that the published releases of the stackhands tools still compose.
+The run uses a GitHub-hosted runner with the European Environment for Scientific Software Installations (EESSI) mounted.
 
-The check is =examples/integration-smoke.sh=. It is slow, because it mounts CernVM-FS and builds a package, so the workflow =.github/workflows/integration-smoke.yml= is limited to a weekly schedule and a manual start.
+The check is the Zig executable built from =examples/integration-smoke.zig=.
+It is slow, because it mounts CernVM-FS and builds a package.
+The workflow =.github/workflows/integration-smoke.yml= is limited to a weekly schedule and a manual start.
 
 ** Before you start
 
-- A Linux host that can mount =software.eessi.io=, or Apptainer, so the script can run the same steps in the EESSI client image.
+- A Linux host that can mount =software.eessi.io=, or Apptainer 1.0 or newer with the fusemount option.
+  The host also needs curl, tar and xz.
+  Apptainer fusemounts =software.eessi.io= in the EESSI client image =docker://ghcr.io/eessi/client:rocky8=.
+  That image includes curl and has no xz.
+  With no mount, a missing apptainer fails the run before the tool download.
+  The program downloads the tools on the host and extracts them there before the re-exec.
+  Apptainer runs the steps after that download in the image.
+  =CVMFS_HTTP_PROXY= is bind-mounted into the client configuration when it is set.
+  Otherwise, =http_proxy= or =HTTP_PROXY= is bind-mounted when one of those is set.
+  A host with none of those variables keeps the image configuration.
+  The assignment is single-quoted, because CernVM-FS sources the proxy file with =/bin/sh=.
+  The run fails on a newline, a carriage return, a NUL byte, a single quote, or a tab.
+  =BashOptionsManager= prints the value with an unquoted echo.
+  That echo drops a leading or trailing space or tab and collapses an interior run of spaces or tabs to one space.
+  An asterisk, a question mark, or an opening bracket expands when a file name in a parsed config directory matches.
+  The run fails on those bytes.
+  A first word that is a dash followed only by n, e, and E is an echo flag.
+  Echo drops every leading word of that form.
+  Echo prints the words after the last dropped word.
+  In the dropped words, e turns backslash escapes on, E turns them off, and the last of those letters wins.
+  When a dropped word contains n, echo adds no newline after the printed words.
+  With escapes on, backslash-c ends the output and adds no newline.
+  When the echoed output contains a newline, cvmfs2 -o parse keeps the first line.
+  An empty first line leaves the value empty.
+  When the echoed output has no newline, cvmfs2 -o parse waits.
+  When no word remains and no dropped word contains n, echo leaves the value empty.
+  eessi.io.conf stores DIRECT when the value is empty and the client profile is single.
+  Parsing replaces @fqrn@ with the fully qualified repository name and @org@ with the unqualified repository name.
+  The run fails on those two templates.
+  One internal space stays allowed, because that echo keeps a single space.
+  A rejected proxy value fails the run before the tool download.
+  The container home is set with =--home=.
+  Apptainer 1.6 ignores =--env HOME=.
+  A colon in the home path fails the run, because Apptainer treats =--home= as a source and destination pair.
+  A relative home path is resolved against the working directory.
+  A newline or a carriage return in the home path fails the run.
+  An empty or unset =HOME= uses =/tmp=.
 - Network access to the GitHub release assets of eb-pipeline, eb-local, eb-keep-logs, eb-staged-rebuild, eessi-arch-guard and eb-stack.
+- The local build uses Zig 0.17.1, the version the workflow passes to =mlugg/setup-zig=.
 
-The workflow uses [[https://github.com/eessi/github-action-eessi][eessi/github-action-eessi]] v3.4.0, which mounts the repositories with [[https://github.com/cvmfs-contrib/github-action-cvmfs][cvmfs-contrib/github-action-cvmfs]] v5.5 and then initializes EESSI 2026.06. That is the stack the published eb-local extends.
+The workflow uses [[https://github.com/eessi/github-action-eessi][eessi/github-action-eessi]] v3.4.0, which mounts the repositories with [[https://github.com/cvmfs-contrib/github-action-cvmfs][cvmfs-contrib/github-action-cvmfs]] v5.5 and then initializes EESSI 2026.06.
+That is the stack the published eb-local extends.
 
 ** Steps
 
 1. Start the workflow from the Actions tab, or wait for the weekly run.
-   On a machine where =/cvmfs/software.eessi.io= is already mounted, run the script directly:
+   On a machine where =/cvmfs/software.eessi.io= is already mounted, build the executable and run it:
 
    #+begin_src bash
-   bash examples/integration-smoke.sh
+   zig build smoke
+   ./zig-out/bin/integration-smoke
    #+end_src
 
-   =SMOKE_WORK= is the directory for the downloads, the install prefix and the logs. =SMOKE_EESSI_VERSION= selects the EESSI version; the default is 2026.06.
+   =SMOKE_WORK= is the directory for the downloads, the install prefix and the logs.
+   =SMOKE_EESSI_VERSION= selects the EESSI version; the default is 2026.06.
 
-2. The script downloads the latest release of each tool, checks the published checksum, and puts the binaries on =PATH=.
+2. The program downloads the latest release of each tool.
+   It checks the published checksum.
+   It puts the binaries on =PATH=.
    Those binaries come from the published release assets, rather than from a compile of this checkout.
-3. It loads EESSI and runs =eessi-arch-guard --shell=. The guard's =EESSI_SOFTWARE_SUBDIR= is the CPU target the rest of the run uses.
-4. =eb-local eb= installs =SmokeStamp=, a one-file easyconfig. That command loads EESSI-extend and runs EasyBuild into =SMOKE_WORK/prefix=. =eb-local <easyconfig>= is the form used inside a Slurm allocation; a GitHub-hosted runner has none, and that form stops before EasyBuild starts.
-5. The script then runs a second easyconfig that fails, keeps that log with =eb-keep-logs failed=, and prunes a sample log tree with =eb-keep-logs rotate=.
-6. It runs =eb-staged-rebuild run= so the same install is built in a staged tree and swapped into place, then =eb-pipeline check= and the =eb-stack stack shard= command that =eb-pipeline plan= prints for that site.
+3. It loads EESSI and runs =eessi-arch-guard --shell=.
+   The guard's =EESSI_SOFTWARE_SUBDIR= is the CPU target the rest of the run uses.
+4. =eb-local eb= installs =SmokeStamp=, a one-file easyconfig.
+   That command loads EESSI-extend and runs EasyBuild into =SMOKE_WORK/prefix=.
+   =eb-local <easyconfig>= is the form used inside a Slurm allocation.
+   A GitHub-hosted runner has no Slurm allocation.
+   That form stops before EasyBuild starts.
+5. The program then runs a second easyconfig that fails.
+   =eb-keep-logs failed= keeps that log.
+   =eb-keep-logs rotate= prunes a sample log tree.
+6. It runs =eb-staged-rebuild run=.
+   The same install is built in a staged tree and swapped into place.
+   The staged =eb= gets =--umask=077=, =--sticky-bit= and =--read-only-installdir=.
+   Those are the settings EESSI-extend uses for a user prefix.
+   A plain stage is mode 0755, and the live tree is mode 1500, so the publish would refuse it.
+   It then runs =eb-pipeline check= and the =eb-stack stack shard= command that =eb-pipeline plan= prints for that site.
 7. It runs =eb-cvmfs= against a stub =cvmfs_server= that records =list=, =transaction=, the synchronization and =publish=.
 
 ** Check that it worked
 
-The script's last lines are =integration smoke passed=, the CPU target, and the release tag of each tool.
-A run that stops earlier names the step. =eb-cvmfs= is taken from the published eb-pipeline archive; a release that does not include that binary stops the script at that step and lists the files the archive did contain.
+The program's last lines are =integration smoke passed=, the CPU target, and the release tag of each tool.
+A run that stops earlier names the step.
+=eb-cvmfs= comes from the published eb-pipeline archive.
+A release whose archive has no such binary stops at that step.
+The program then lists the files the archive contained.

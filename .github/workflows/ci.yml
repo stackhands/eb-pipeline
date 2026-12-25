@@ -38,7 +38,7 @@ jobs:
       - name: Install pytest
         run: python -m pip install --disable-pip-version-check pytest
       - name: Zig formatting
-        run: zig fmt --check build.zig build.zig.zon zig
+        run: zig fmt --check build.zig build.zig.zon zig examples
       - name: Build static binaries
         run: zig build --summary all
       - name: Zig unit tests
