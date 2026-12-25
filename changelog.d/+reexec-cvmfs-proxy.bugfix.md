@@ -13,5 +13,7 @@ When that word contains n, echo prints no newline and cvmfs2 -o parse waits.
 When that word contains no n and no later word remains, echo leaves the value empty.
 The EESSI single profile then stores DIRECT.
 When the word contains e or E, e turns backslash escapes on, E turns them off, and the last of those letters wins.
+Parsing replaces @fqrn@ with the repository name and @org@ with the organization.
+The run fails on those two templates.
 One internal space stays allowed, because that echo keeps a single space.
 A rejected proxy value fails the run before the tool download.

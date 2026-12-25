@@ -23,6 +23,8 @@
 //! When that word contains no n and no later word remains, echo leaves the value empty.
 //! The EESSI single profile then stores DIRECT.
 //! When the word contains e or E, e turns backslash escapes on, E turns them off, and the last of those letters wins.
+//! Parsing replaces @fqrn@ with the repository name and @org@ with the organization.
+//! The run fails on those two templates.
 //! One internal space stays allowed, because that echo keeps a single space.
 //! A rejected proxy value fails the run before the tool download.
 //! The container home is set with --home.
@@ -1028,11 +1030,14 @@ fn classifyProxy(value: []const u8) ProxyPick {
     // When that word contains no n and no later word remains, echo leaves the value empty.
     // The EESSI single profile then stores DIRECT.
     // When the word contains e or E, e turns backslash escapes on, E turns them off, and the last of those letters wins.
+    // Parsing replaces @fqrn@ with the repository name and @org@ with the organization.
+    // The run fails on those two templates.
     if (std.mem.indexOfAny(u8, value, "\n\r'\t*?[") != null) return .rejected;
     if (value[0] == ' ' or value[value.len - 1] == ' ') return .rejected;
     if (std.mem.indexOf(u8, value, "  ") != null) return .rejected;
     const end = std.mem.indexOfScalar(u8, value, ' ') orelse value.len;
     if (echoFlag(value[0..end])) return .rejected;
+    if (proxyTemplateRewritten(value)) return .rejected;
     return .{ .ok = value };
 }
 
@@ -1042,6 +1047,24 @@ fn echoFlag(word: []const u8) bool {
         if (byte != 'n' and byte != 'e' and byte != 'E') return false;
     }
     return true;
+}
+
+// CernVM-FS replaces @fqrn@ and @org@ after the unquoted echo.
+// An unknown @name@ and a single @ stay as they are.
+fn proxyTemplateRewritten(value: []const u8) bool {
+    var i: usize = 0;
+    while (i < value.len) {
+        if (value[i] != '@') {
+            i += 1;
+            continue;
+        }
+        const start = i + 1;
+        const close = std.mem.indexOfScalar(u8, value[start..], '@') orelse return false;
+        const name = value[start .. start + close];
+        if (std.mem.eql(u8, name, "fqrn") or std.mem.eql(u8, name, "org")) return true;
+        i = start + close + 1;
+    }
+    return false;
 }
 
 /// CernVM-FS sources the client configuration with /bin/sh.
@@ -1099,7 +1122,7 @@ fn maybeReexec(s: *Smoke, init: []const u8, eessi_version: []const u8) void {
     const proxy_value: ?[]const u8 = switch (hostCvmfsProxy(s.get("CVMFS_HTTP_PROXY"), s.get("http_proxy"), s.get("HTTP_PROXY"))) {
         .none => null,
         .rejected => {
-            s.err("CVMFS_HTTP_PROXY, http_proxy, or HTTP_PROXY contains a newline, a carriage return, a single quote, a tab, a leading or trailing space, a repeated space, an asterisk, a question mark, an opening bracket, or an echo flag as its first word.\n", .{});
+            s.err("CVMFS_HTTP_PROXY, http_proxy, or HTTP_PROXY contains a newline, a carriage return, a single quote, a tab, a leading or trailing space, a repeated space, an asterisk, a question mark, an opening bracket, an echo flag as its first word, or an @fqrn@ or @org@ template.\n", .{});
             s.fail(1);
         },
         .ok => |value| value,
@@ -1849,6 +1872,27 @@ test "reexec bind-mounts a host CernVM-FS proxy" {
     const upper_n = hostCvmfsProxy(null, "-N", null);
     try std.testing.expect(upper_n == .ok);
     try std.testing.expectEqualStrings("-N", upper_n.ok);
+    try std.testing.expect(hostCvmfsProxy(null, "http://x@fqrn@y", null) == .rejected);
+    try std.testing.expect(hostCvmfsProxy(null, "http://@org@:3128", null) == .rejected);
+    try std.testing.expect(hostCvmfsProxy(null, "http://@org@:@fqrn@/x", null) == .rejected);
+    try std.testing.expect(hostCvmfsProxy(null, "http://user:p@org@proxy.example:3128", null) == .rejected);
+    try std.testing.expect(hostCvmfsProxy(null, "http://user:p@fqrn@proxy.example:3128", null) == .rejected);
+    try std.testing.expect(hostCvmfsProxy(null, "@org@@", null) == .rejected);
+    const userinfo = hostCvmfsProxy(null, "http://user:pass@proxy.example:3128", null);
+    try std.testing.expect(userinfo == .ok);
+    try std.testing.expectEqualStrings("http://user:pass@proxy.example:3128", userinfo.ok);
+    const unknown_template = hostCvmfsProxy(null, "http://x@foo@y", null);
+    try std.testing.expect(unknown_template == .ok);
+    try std.testing.expectEqualStrings("http://x@foo@y", unknown_template.ok);
+    const doubled = hostCvmfsProxy(null, "@@org@@", null);
+    try std.testing.expect(doubled == .ok);
+    try std.testing.expectEqualStrings("@@org@@", doubled.ok);
+    const doubled_tail = hostCvmfsProxy(null, "@@org@", null);
+    try std.testing.expect(doubled_tail == .ok);
+    try std.testing.expectEqualStrings("@@org@", doubled_tail.ok);
+    const upper_template = hostCvmfsProxy(null, "http://x@FQRN@y", null);
+    try std.testing.expect(upper_template == .ok);
+    try std.testing.expectEqualStrings("http://x@FQRN@y", upper_template.ok);
     const dollar = hostCvmfsProxy(null, "http://user:p$ass@proxy.example:3128", null);
     try std.testing.expect(dollar == .ok);
     try std.testing.expectEqualStrings("http://user:p$ass@proxy.example:3128", dollar.ok);
