@@ -1843,6 +1843,9 @@ test "reexec bind-mounts a host CernVM-FS proxy" {
     try std.testing.expect(hostCvmfsProxy(null, "http://proxy.example/o'brien:3128", null) == .rejected);
     try std.testing.expect(hostCvmfsProxy(null, "AB\x00CD", null) == .rejected);
     try std.testing.expect(hostCvmfsProxy(null, "\x00", null) == .rejected);
+    try std.testing.expect(hostCvmfsProxy(null, "\x00AB", null) == .rejected);
+    try std.testing.expect(hostCvmfsProxy(null, "AB\x00", null) == .rejected);
+    try std.testing.expect(hostCvmfsProxy("\x00cd", "http://ok:3128", null) == .rejected);
     try std.testing.expect(hostCvmfsProxy(null, " http://proxy.example:3128", null) == .rejected);
     try std.testing.expect(hostCvmfsProxy(null, "http://proxy.example:3128 ", null) == .rejected);
     try std.testing.expect(hostCvmfsProxy(null, "http://a:1;  http://b:2", null) == .rejected);
