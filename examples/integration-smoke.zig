@@ -4,7 +4,7 @@
 //! On a host with no mount, and outside GitHub Actions, an installed apptainer runs this program inside the EESSI client image.
 //! That re-exec fusemounts software.eessi.io.
 //! A missing apptainer fails the run before that re-exec and before the tool download.
-//! The client image has no curl and no xz, so that download runs on the host.
+//! The client image includes curl and has no xz, so that download and its extraction run on the host.
 //! Set SMOKE_EESSI_VIA=host to refuse that re-exec.
 //! The default, and SMOKE_EESSI_VIA=apptainer, take that path when the init file is not readable.
 //! A SMOKE_EESSI_VIA value other than host or apptainer fails when the init file is not readable.
@@ -614,14 +614,15 @@ fn loadEessi(s: *Smoke, init: []const u8, load_easybuild: bool) void {
         writeFd(2, "{s}", .{ran.stderr});
         s.fail(ran.code);
     }
-    var next = EnvMap.init(s.a);
+    // Refill the process map in place. The runtime frees it after main returns.
+    // A replacement allocated by the arena makes that free use a dead allocator.
+    s.env.clearRetainingCapacity();
     var it = std.mem.splitScalar(u8, ran.stdout, 0);
     while (it.next()) |kv| {
         if (kv.len == 0) continue;
         const eq = std.mem.indexOfScalar(u8, kv, '=') orelse continue;
-        next.put(kv[0..eq], kv[eq + 1 ..]) catch s.fail(1);
+        s.env.put(kv[0..eq], kv[eq + 1 ..]) catch s.fail(1);
     }
-    s.env.* = next;
 }
 
 fn applyGuard(s: *Smoke, text: []const u8) void {
@@ -1038,7 +1039,8 @@ fn maybeReexec(s: *Smoke, init: []const u8, eessi_version: []const u8) void {
         s.err("EESSI init {s} is not readable, and apptainer is not installed.\n", .{init});
         s.fail(1);
     };
-    // The client image has no curl and no xz. Download here so the re-exec can reuse this bindir.
+    // The client image includes curl and has no xz, so tar cannot extract a .tar.xz archive there.
+    // The host downloads and extracts the tools, and the re-exec reuses that bindir.
     ensureTools(s);
     s.say("no host mount; running the same program in the EESSI client image", .{});
     const inside_exe = s.path("integration-smoke");
@@ -1227,7 +1229,8 @@ pub fn workDir(a: Allocator, cwd: []const u8, dir: []const u8) Allocator.Error![
 }
 
 fn absoluteWork(s: *Smoke, dir: []const u8) []const u8 {
-    if (std.fs.path.isAbsolute(dir)) return dir;
+    // An absolute SMOKE_WORK value aliases the environment map, which loadEessi refills.
+    if (std.fs.path.isAbsolute(dir)) return s.a.dupe(u8, dir) catch s.fail(1);
     const cwd = std.process.currentPathAlloc(s.io, s.a) catch s.fail(1);
     return workDir(s.a, cwd, dir) catch s.fail(1);
 }
@@ -1287,14 +1290,16 @@ fn run(s: *Smoke) void {
     s.writeFile(s.path("arch-guard.shell"), s.format("{s}\n", .{guard_text}));
     applyGuard(s, guard_text);
     s.set("PATH", s.format("{s}:{s}", .{ bindir, s.get("PATH") orelse "" }));
-    const cpu = s.get("EESSI_SOFTWARE_SUBDIR") orelse {
+    const cpu_live = s.get("EESSI_SOFTWARE_SUBDIR") orelse {
         s.err("eessi-arch-guard left EESSI_SOFTWARE_SUBDIR unset\n", .{});
         s.fail(1);
     };
-    if (cpu.len == 0) {
+    if (cpu_live.len == 0) {
         s.err("eessi-arch-guard left EESSI_SOFTWARE_SUBDIR unset\n", .{});
         s.fail(1);
     }
+    // The second EESSI load refills the process map, and this path is still needed then.
+    const cpu = s.a.dupe(u8, cpu_live) catch s.fail(1);
     const target = std.mem.replaceOwned(u8, s.a, cpu, "/", "-") catch s.fail(1);
     s.say("target {s} (cpu_target {s})", .{ target, cpu });
     s.writeFile(s.path("cpu-target.txt"), s.format("{s}\n", .{cpu}));

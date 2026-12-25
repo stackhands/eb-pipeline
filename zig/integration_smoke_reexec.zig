@@ -148,14 +148,14 @@ test "host download follows apptainer and precedes the re-exec" {
         "//! On a host with no mount, and outside GitHub Actions, an installed apptainer runs this program inside the EESSI client image.",
         "//! That re-exec fusemounts software.eessi.io.",
         "//! A missing apptainer fails the run before that re-exec and before the tool download.",
-        "//! The client image has no curl and no xz, so that download runs on the host.",
+        "//! The client image includes curl and has no xz, so that download and its extraction run on the host.",
         "//! CVMFS_HTTP_PROXY is bind-mounted into the client configuration when it is set.",
     });
     try expectOrder(howto, &.{
         "Apptainer fusemounts =software.eessi.io= in the EESSI client image =docker://ghcr.io/eessi/client:rocky8=.",
-        "That image has no curl and no xz.",
+        "That image includes curl and has no xz.",
         "With no mount, a missing apptainer fails the run before the tool download.",
-        "The program downloads the tools on the host before the re-exec.",
+        "The program downloads the tools on the host and extracts them there before the re-exec.",
         "=CVMFS_HTTP_PROXY= is bind-mounted into the client configuration when it is set.",
     });
 
