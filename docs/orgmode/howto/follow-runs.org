@@ -4,12 +4,12 @@
 
 * Follow runs through their summaries
 
-See how the last runs of a site went, list each package whose status is not =success= with its log, and have each run post its summary to a webhook.
+See how the last runs of a site went, list each package whose status is not =success= with its log, compare the newest run with an earlier one, and have each run post its summary to a webhook.
 
 ** Before you start
 
 - A site file whose =[filesystems] log_root= holds the run directories, where each run writes =summary.json= and =summary.html=.
-- For steps 4 and 5, curl on the =PATH= of the build account, and an =http://= or =https://= URL that takes a JSON POST; for step 5, Python 3.
+- For steps 5 and 6, curl on the =PATH= of the build account, and an =http://= or =https://= URL that takes a JSON POST; for step 6, Python 3.
 
 The output on this page comes from =docs/examples/summary.sh=, which runs both targets of a copy of the site file of [[file:build-from-ci.org][Build a list on every target from continuous integration]] with the =local= scheduler, its paths under =$WORK= and the stand-in =eb= of the [[file:../tutorials/first-build-list.org][tutorial]], which fails the lines whose easyconfig starts with =Broken-=.
 
@@ -69,7 +69,26 @@ The output on this page comes from =docs/examples/summary.sh=, which runs both t
    =--format json --lines= prints one status document, and each listed target gains =lines=, those unfinished packages in the order of the summary.
    The length of =lines= on a target is the number of its packages whose status is not =success=.
 
-4. To have each run post its summary, add a =[notify]= table that names the variable holding the URL of the webhook, which keeps the URL out of the site file:
+4. Compare the newest run with an earlier one:
+
+   #+begin_src bash
+   eb-pipeline status --site site.toml --compare 20261117_090000
+   #+end_src
+
+   #+begin_example
+   20261117_120000 compared with 20261117_090000
+     TARGET  EASYCONFIG                     UNIT  PHASE  NEWEST  NAMED
+     zen4    Example-1.0-GCCcore-15.2.0.eb  all   build  absent  success
+   #+end_example
+
+   The newest run is the newest log stamp under the log root.
+   A package line names the target, the easyconfig, the unit, the phase, the status on the newest run and the status on the named run.
+   =zen4= is =absent= on =20261117_120000=, which did not build that target, and =success= on =20261117_090000=.
+   =--last=, =--problems-only= and =--lines= leave the compared runs as the newest run and the named run.
+   The comparison is read-only and writes no result file.
+   =--format json= prints one document whose =kind= is =status-compare=, as [[file:../reference/run-summary.org][The run summary]] shows.
+
+5. To have each run post its summary, add a =[notify]= table that names the variable holding the URL of the webhook, which keeps the URL out of the site file:
 
    #+begin_src bash
    sed -n "/^\[notify\]/,\$p" notify.toml
@@ -94,7 +113,7 @@ The output on this page comes from =docs/examples/summary.sh=, which runs both t
 
    Then set the variable where eb-pipeline runs, as in the crontab or the CI job that starts it.
 
-5. Before the real webhook, try the table against a listener on the build host.
+6. Before the real webhook, try the table against a listener on the build host.
    =listen.py= takes one POST on =127.0.0.1:8765=, prints what it got, and exits:
 
    #+INCLUDE: "follow-runs/listen.py" src python
@@ -242,9 +261,9 @@ With no lines left after classification, =stack oom= is not started.
 | =INFO [status] -: no runs under LOG_ROOT=                                                                                    | No run has written under the =log_root= of the site file: none has run yet, or the runs use another site file. | Give =status= the site file that the runs use.                                       |
 | =RUN  no summary.json: the run is still going, or ended before writing one=                                                  | The run has not ended, or it stopped before it wrote its summary.                                              | Wait for the run to end, or read the logs in its run directory.                      |
 | =ERROR [main] -: cannot write run summary: PATH: ERROR=                                                                      | The run could not write its summary.                                                                           | Fix what =ERROR= names, such as the permissions or the free space of the log root.   |
-| =WARN [notify] TARGET: SUMMARY_WEBHOOK is unset or empty; nothing sent=                                                      | The variable that =webhook_env= names is not set where eb-pipeline runs.                                       | Set it there, as step 4 says.                                                        |
+| =WARN [notify] TARGET: SUMMARY_WEBHOOK is unset or empty; nothing sent=                                                      | The variable that =webhook_env= names is not set where eb-pipeline runs.                                       | Set it there, as step 5 says.                                                        |
 | =WARN [notify] TARGET: the URL in SUMMARY_WEBHOOK must start with http:// or https://; nothing sent=                         | The variable holds something other than a URL with its scheme.                                                 | Put the URL of the webhook in it, with =https://= or =http://=.                      |
-| =WARN [notify] TARGET: POST of summary.json to URL failed: curl exited 7: ERROR=                                             | Nothing took the connection at the host and port of the URL.                                                   | Check the URL, and that the service of the webhook, or the listener of step 5, runs. |
+| =WARN [notify] TARGET: POST of summary.json to URL failed: curl exited 7: ERROR=                                             | Nothing took the connection at the host and port of the URL.                                                   | Check the URL, and that the service of the webhook, or the listener of step 6, runs. |
 | =WARN [notify] TARGET: POST of summary.json to URL failed: curl exited 22: curl: (22) The requested URL returned error: 500= | The webhook answered with an HTTP error.                                                                       | Read what its service logged for the POST.                                           |
 
 A summary that cannot be written fails the run. A summary that is not sent leaves the exit status of the run as it was.

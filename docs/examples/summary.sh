@@ -7,7 +7,8 @@
 # two runs wrote together, a run that cannot write one, and the POST of the
 # summary that a [notify] table asks for, with a stand-in for curl that
 # writes its arguments and its standard input to curl.log; then the last
-# runs, the unfinished packages of one with status --lines, and a POST
+# runs, the unfinished packages of one with status --lines, the text and
+# JSON comparison of the newest run with 20261117_090000, and a POST
 # through curl to follow-runs/listen.py, which takes one on 127.0.0.1:8765.
 # shellcheck disable=SC2016 # commands stay quoted as the pages show them
 # shellcheck source-path=SCRIPTDIR source=lib.sh
@@ -111,6 +112,26 @@ expect_line '    Broken-1.0-GCCcore-15.2.0.eb  failed  $WORK/site/logs/20261117_
 run 'eb-pipeline status --site site.toml --lines --last 1 --format json'
 expect_status 0
 expect_line '            "lines": ['
+
+run 'eb-pipeline status --site site.toml --compare 20261117_090000'
+expect_status 0
+expect_line '20261117_120000 compared with 20261117_090000'
+expect_line '  TARGET  EASYCONFIG                     UNIT  PHASE  NEWEST  NAMED'
+expect_line '  zen4    Example-1.0-GCCcore-15.2.0.eb  all   build  absent  success'
+
+run 'eb-pipeline status --site site.toml --compare 20261117_090000 --format json'
+expect_status 0
+expect_line '  "kind": "status-compare",'
+expect_line '  "log_root": "$WORK/site/logs",'
+expect_line '  "newest": "20261117_120000",'
+expect_line '  "compare": "20261117_090000",'
+expect_line '      "compared_status": "success",'
+expect_line '      "easyconfig": "Example-1.0-GCCcore-15.2.0.eb",'
+expect_line '      "phase": "build",'
+expect_line '      "status": "absent",'
+expect_line '      "target": "zen4",'
+expect_line '      "unit": "all"'
+expect_line '  "schema_version": 1'
 
 rm bin/curl
 cp "$pages/howto/follow-runs/listen.py" .

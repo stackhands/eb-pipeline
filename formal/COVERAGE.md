@@ -800,4 +800,81 @@ The model checker reports that `TargetPrecedesPackage` is violated after 12 gene
 The model checker reports that `RunLineStays` is violated after 16 generated states and 14 distinct states at depth 5.
 `formal/StatusLineOrder-broken-errline.cfg` sets `ErrorBecomesRun`.
 The model checker reports that `ErrorLineStays` is violated after 5 generated states and 5 distinct states at depth 2.
+
+`formal/StatusCompare.lean` checks `differingPackages` and `compareRuns` in `zig/summary.zig`.
+`compareRuns` takes the newest log stamp under the log root from `selectedRuns` with last count 1 and problems-only off.
+`--target` narrows both summaries and does not replace that stamp with an older run.
+`newest_run_is_the_greatest_stamp` says the newest run is the greatest log stamp.
+`empty_log_root_has_no_newest` says an empty log root has no newest run.
+`flags_keep_the_newest_and_the_named_run` says `--last`, `--problems-only` and `--lines` leave the newest run and the named run.
+`formal/StatusCompare-broken-newest.lean` picks the least stamp.
+`formal/StatusCompare-broken-flags.lean` lets those flags pick the least stamp.
+`cmdStatus` in `zig/eb_pipeline.zig` passes `--compare` to `compareRuns`.
+A package identity is the target, the easyconfig, the unit and the phase.
+`differingPackages` reports an identity when the two runs carry different statuses for it.
+A package that only one run has is reported, and the missing side is absent.
+`a_run_compared_with_itself_reports_no_differing_package` says `differing sample sample = []`.
+`a_changed_status_is_a_differing_package` says a status change on identity 1 is the only difference.
+`a_package_only_one_run_has_differs` says identities 1 and 3 differ when the other run has only identity 2.
+`a_list_compared_with_itself_reports_no_differing_package` says `differing pkgs pkgs = []` for every list of packages.
+`formal/StatusCompare-broken-self.lean` reports every identity, and Lean rejects `a_run_compared_with_itself_reports_no_differing_package`.
+The theorem text is the same as in `formal/StatusCompare.lean`.
+`formal/StatusCompare.tla` is the Temporal Logic of Actions model of `differingPackages` and `compareRuns` in `zig/summary.zig`.
+`WritesNoResultFile` says the comparison does not add `result.json`.
+`Compare` leaves the file set unchanged when `WriteResult` is false.
+`SelfReportsNoDifference` says a comparison of a run with itself reports no differing package.
+`NewestIsNewestStamp` says the compared run is stamp 2, the newest log stamp.
+`FlagsKeepComparedRuns` says `--last`, `--problems-only` and `--lines` leave that newest stamp in place.
+`formal/StatusCompare.cfg` sets `WriteResult`, `ReportSame`, `PickOlder` and `ApplyFlags` to false.
+The model checker finds 16 initial states, generates 48 states, finds 32 distinct states, and reaches depth 2.
+`formal/StatusCompare-broken-write.cfg` sets `WriteResult` to true.
+The model checker reports that `WritesNoResultFile` is violated, with `phase = "done"` and `files = {"summary.json", "result.json"}`.
+That search generates 17 states, finds 17 distinct states, and reaches depth 2.
+`formal/StatusCompare-broken-self.cfg` sets `ReportSame` to true.
+The model checker reports that `SelfReportsNoDifference` is violated.
+That search generates 25 states, finds 25 distinct states, and reaches depth 2.
+`formal/StatusCompare-broken-newest.cfg` sets `PickOlder` to true.
+The model checker reports that `NewestIsNewestStamp` is violated by the initial state, with `newest = 1`.
+`formal/StatusCompare-broken-flags.cfg` sets `ApplyFlags` to true.
+The model checker reports that `FlagsKeepComparedRuns` is violated, with `flag = "last"` and `newest = 1`.
+That search generates 17 states, finds 17 distinct states, and reaches depth 2.
+`target_does_not_replace_the_newest_stamp` says `--target` leaves the newest stamp in place when that run has no directory and the named run has one.
+`a_compared_run_with_no_directory_is_refused` says either compared run with no directory for `--target` is refused.
+`a_compared_summary_with_no_entry_is_refused` says either compared summary with no entry for that target is refused when both directories exist.
+`formal/StatusCompare-broken-target-stamp.lean` replaces the newest stamp with the named stamp.
+Lean rejects `target_does_not_replace_the_newest_stamp`.
+The theorem text is the same as in `formal/StatusCompare.lean`.
+`formal/StatusCompare-broken-target-dir.lean` ignores a missing target directory.
+Lean rejects `a_compared_run_with_no_directory_is_refused`.
+The theorem text is the same as in `formal/StatusCompare.lean`.
+`formal/StatusCompare-broken-target-entry.lean` ignores a missing summary entry.
+Lean rejects `a_compared_summary_with_no_entry_is_refused`.
+The theorem text is the same as in `formal/StatusCompare.lean`.
+`formal/StatusCompareTarget.tla` is the Temporal Logic of Actions model of `narrowComparable` and `loadComparable` in `zig/summary.zig`.
+`compareRuns` calls `selectedRuns` before those checks.
+`TargetKeepsNewestStamp` says `--target` leaves stamp 2, the newest log stamp.
+`MissingDirectoryExits` says a compared run with no directory for `--target` exits 1.
+`MissingEntryExits` says a compared summary with no entry for that target exits 1.
+`formal/StatusCompareTarget.cfg` sets `ReplaceNewest`, `IgnoreMissingDir` and `IgnoreMissingEntry` to false.
+The model checker finds 40 initial states, generates 120 states, finds 80 distinct states, and reaches depth 2.
+`formal/StatusCompareTarget-broken-stamp.cfg` sets `ReplaceNewest` to true.
+The model checker reports that `TargetKeepsNewestStamp` is violated, with `newest = 1`.
+That search generates 63 states, finds 63 distinct states, and reaches depth 2.
+`formal/StatusCompareTarget-broken-dir.cfg` sets `IgnoreMissingDir` to true.
+The model checker reports that `MissingDirectoryExits` is violated, with `code = 0`, `dirN = FALSE` and `dirA = FALSE`.
+That search generates 66 states, finds 66 distinct states, and reaches depth 2.
+`formal/StatusCompareTarget-broken-entry.cfg` sets `IgnoreMissingEntry` to true.
+The model checker reports that `MissingEntryExits` is violated, with `code = 0`, `dirN = TRUE` and `dirA = TRUE`.
+That search generates 71 states, finds 71 distinct states, and reaches depth 2.
+`a_missing_summary_names_the_run_that_lacks_it` says a compared run with no `summary.json` is reported with that run's stamp, for the newest run and for the named run.
+`formal/StatusCompare-broken-missing.lean` drops the stamp from the named run's missing-summary error.
+Lean rejects `a_missing_summary_names_the_run_that_lacks_it`.
+The theorem text is the same as in `formal/StatusCompare.lean`.
+`formal/StatusCompareMissing.tla` is the Temporal Logic of Actions model of the missing-summary error of `loadComparable` and `compareRuns` in `zig/summary.zig`.
+`MissingSummaryNamesRun` says the error names the stamp of the run that has no `summary.json`.
+`formal/StatusCompareMissing.cfg` sets `DropStamp` to false.
+The model checker finds 4 initial states, generates 12 states, finds 8 distinct states, and reaches depth 2.
+`formal/StatusCompareMissing-broken-stamp.cfg` sets `DropStamp` to true.
+The model checker reports that `MissingSummaryNamesRun` is violated, with `report = -1`.
+That search generates 7 states, finds 7 distinct states, and reaches depth 2.
 Each model-checker invocation passes `-noGenerateSpecTE`.
