@@ -762,6 +762,25 @@ pub fn build(b: *std.Build) void {
     addListingTlc(b, formal, tla_jar, "formal/StatusLineOrder.tla", "formal/StatusLineOrder-broken-target.cfg", ".zig-cache/tlc-status-line-order-target", 12, "Invariant TargetPrecedesPackage is violated");
     addListingTlc(b, formal, tla_jar, "formal/StatusLineOrder.tla", "formal/StatusLineOrder-broken-run.cfg", ".zig-cache/tlc-status-line-order-run", 12, "Invariant RunLineStays is violated");
     addListingTlc(b, formal, tla_jar, "formal/StatusLineOrder.tla", "formal/StatusLineOrder-broken-errline.cfg", ".zig-cache/tlc-status-line-order-errline", 12, "Invariant ErrorLineStays is violated");
+    addListingLean(b, formal, &lean_install.step, "StatusCompare.lean", false);
+    addDecideLean(b, formal, &lean_install.step, "StatusCompare-broken-self.lean");
+    addDecideLean(b, formal, &lean_install.step, "StatusCompare-broken-newest.lean");
+    addDecideLean(b, formal, &lean_install.step, "StatusCompare-broken-flags.lean");
+    addDecideLean(b, formal, &lean_install.step, "StatusCompare-broken-target-stamp.lean");
+    addDecideLean(b, formal, &lean_install.step, "StatusCompare-broken-target-dir.lean");
+    addDecideLean(b, formal, &lean_install.step, "StatusCompare-broken-target-entry.lean");
+    addDecideLean(b, formal, &lean_install.step, "StatusCompare-broken-missing.lean");
+    addListingTlc(b, formal, tla_jar, "formal/StatusCompare.tla", "formal/StatusCompare.cfg", ".zig-cache/tlc-status-compare", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/StatusCompare.tla", "formal/StatusCompare-broken-write.cfg", ".zig-cache/tlc-status-compare-write", 12, "Invariant WritesNoResultFile is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusCompare.tla", "formal/StatusCompare-broken-self.cfg", ".zig-cache/tlc-status-compare-self", 12, "Invariant SelfReportsNoDifference is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusCompare.tla", "formal/StatusCompare-broken-newest.cfg", ".zig-cache/tlc-status-compare-newest", 12, "Invariant NewestIsNewestStamp is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusCompare.tla", "formal/StatusCompare-broken-flags.cfg", ".zig-cache/tlc-status-compare-flags", 12, "Invariant FlagsKeepComparedRuns is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusCompareTarget.tla", "formal/StatusCompareTarget.cfg", ".zig-cache/tlc-status-compare-target", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/StatusCompareTarget.tla", "formal/StatusCompareTarget-broken-stamp.cfg", ".zig-cache/tlc-status-compare-target-stamp", 12, "Invariant TargetKeepsNewestStamp is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusCompareTarget.tla", "formal/StatusCompareTarget-broken-dir.cfg", ".zig-cache/tlc-status-compare-target-dir", 12, "Invariant MissingDirectoryExits is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusCompareTarget.tla", "formal/StatusCompareTarget-broken-entry.cfg", ".zig-cache/tlc-status-compare-target-entry", 12, "Invariant MissingEntryExits is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusCompareMissing.tla", "formal/StatusCompareMissing.cfg", ".zig-cache/tlc-status-compare-missing", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/StatusCompareMissing.tla", "formal/StatusCompareMissing-broken-stamp.cfg", ".zig-cache/tlc-status-compare-missing-stamp", 12, "Invariant MissingSummaryNamesRun is violated");
 
     const test_step = b.step("test", "Run Zig unit tests for eb-pipeline modules");
     for ([_]*std.Build.Module{

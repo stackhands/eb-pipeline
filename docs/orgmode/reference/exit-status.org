@@ -26,7 +26,7 @@ An error that ends a command is written to stderr as =ERROR [main] -: MESSAGE=.
 
 *** 0
 
-- =check=, =schema=, =init=, =explain=, =targets=, =status= and =plan= did what they were asked; =status= also when the log root holds no run.
+- =check=, =schema=, =init=, =explain=, =targets=, =status= and =plan= did what they were asked; =status= without =--compare= also when the log root holds no run.
 - =run --dry-run= printed its commands, or a resume preview printed =[resume] UNIT: skip= or =[resume] UNIT: rebuild= for each unit.
 - =run=: no line failed, was refused or is pending, and no phase failed.
   A deselected line, a phase that is not configured, an =unsharded= shard phase and a =logs= phase that another rotation made =skipped= all leave the status at 0.
@@ -52,6 +52,7 @@ An error that ends a command is written to stderr as =ERROR [main] -: MESSAGE=.
 - =plan= or =run=: =[attest]= is enabled and =rfc9162-sidecar= could not be started or exited with a status other than 0.
 - =verify=: the inclusion proof does not meet its checkpoint, or the blob file does not match the proof.
 - =status=: the log root could not be read.
+- =status --compare=: the log root holds no run, the named run is absent, a compared summary cannot be read, a compared run has no directory for =--target=, or a compared summary has no entry for that target.
 - =watch=: the rebuild exited 1; an eb-stack call failed, or what it wrote could not be read; or the record, the state file, the plan or the rebuild list could not be read or written.
 - =audit=: =--out-dir= or its working directory could not be created, an =eb-stack= subcommand exited non-zero or its log could not be read, a rebuild list could not be copied, or =--strict= saw one or more backport items.
 
@@ -61,6 +62,7 @@ So does a summary that cannot be sent to the webhook of =[notify]=, as [[file:ru
 *** 2
 
 - The command line has an unknown option, lacks a required one, or gives a value that is not allowed, such as a =--log-stamp= that is not a date and time in Coordinated Universal Time (UTC).
+- =status --compare=: the stamp is outside =YYYYMMDD_HHMMSS=.
 - The site file cannot be read, is not valid, or is not valid after the =EB_PIPELINE__= variables are applied.
 - An =EB_PIPELINE__= variable is set that =site.env_overrides= of the site file does not allow.
 - The target is not one of the site file's.

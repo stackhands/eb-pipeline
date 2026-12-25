@@ -86,6 +86,25 @@ pub const RunEntry = struct {
     },
 };
 
+/// Status recorded when a package is present on only one of the two runs.
+pub const absentPackageStatus = "absent";
+
+/// One package whose status differs between the newest run and the named run.
+pub const ComparedPackage = struct {
+    target: []const u8,
+    easyconfig: []const u8,
+    unit: []const u8,
+    phase: []const u8,
+    status: []const u8,
+    compared_status: []const u8,
+};
+
+/// The newest run and the packages whose statuses differ from the named run.
+pub const CompareResult = struct {
+    newest: []const u8,
+    rows: []const ComparedPackage,
+};
+
 pub fn statusOf(code: i32) []const u8 {
     return switch (code) {
         0 => "success",
@@ -819,6 +838,271 @@ pub fn statusJsonWith(a: Allocator, log_root: []const u8, run_list: []const RunE
     }
     try out.print(a, ",\n  \"schema_version\": {d}\n}}\n", .{SCHEMA_VERSION});
     return out.toOwnedSlice(a);
+}
+
+const SeenPackage = struct {
+    target: []const u8,
+    package: PackageSummary,
+};
+
+fn flattenPackages(a: Allocator, summary: *const Summary) Allocator.Error![]SeenPackage {
+    var out: std.ArrayList(SeenPackage) = .empty;
+    for (summary.targets) |t| {
+        for (t.packages) |pk| {
+            try out.append(a, .{ .target = t.name, .package = pk });
+        }
+    }
+    return out.toOwnedSlice(a);
+}
+
+fn samePackage(left: SeenPackage, right: SeenPackage) bool {
+    return std.mem.eql(u8, left.target, right.target) and
+        std.mem.eql(u8, left.package.easyconfig, right.package.easyconfig) and
+        std.mem.eql(u8, left.package.unit, right.package.unit) and
+        std.mem.eql(u8, left.package.phase, right.package.phase);
+}
+
+fn comparedFrom(item: SeenPackage, status: []const u8, compared_status: []const u8) ComparedPackage {
+    return .{
+        .target = item.target,
+        .easyconfig = item.package.easyconfig,
+        .unit = item.package.unit,
+        .phase = item.package.phase,
+        .status = status,
+        .compared_status = compared_status,
+    };
+}
+
+/// The packages whose statuses differ between `newest` and `prior`.
+pub fn differingPackages(a: Allocator, newest: *const Summary, prior: *const Summary) Allocator.Error![]ComparedPackage {
+    const left = try flattenPackages(a, newest);
+    const right = try flattenPackages(a, prior);
+    const used = try a.alloc(bool, right.len);
+    @memset(used, false);
+    var rows: std.ArrayList(ComparedPackage) = .empty;
+    for (left) |item| {
+        var match: ?usize = null;
+        for (right, 0..) |other, idx| {
+            if (used[idx]) continue;
+            if (!samePackage(item, other)) continue;
+            match = idx;
+            break;
+        }
+        if (match) |idx| {
+            used[idx] = true;
+            if (std.mem.eql(u8, item.package.status, right[idx].package.status)) continue;
+            try rows.append(a, comparedFrom(item, item.package.status, right[idx].package.status));
+        } else {
+            try rows.append(a, comparedFrom(item, item.package.status, absentPackageStatus));
+        }
+    }
+    for (right, 0..) |other, idx| {
+        if (used[idx]) continue;
+        try rows.append(a, comparedFrom(other, absentPackageStatus, other.package.status));
+    }
+    return rows.toOwnedSlice(a);
+}
+
+/// The text of `status --compare` names the two runs.
+/// When a package differs, it prints one column header and one line for each differing package.
+pub fn compareText(a: Allocator, newest_stamp: []const u8, stamp: []const u8, rows: []const ComparedPackage) Allocator.Error![]u8 {
+    var target_w: usize = 0;
+    var easy_w: usize = 0;
+    var unit_w: usize = 0;
+    var phase_w: usize = 0;
+    var status_w: usize = 0;
+    for (rows) |row| {
+        target_w = @max(target_w, row.target.len);
+        easy_w = @max(easy_w, row.easyconfig.len);
+        unit_w = @max(unit_w, row.unit.len);
+        phase_w = @max(phase_w, row.phase.len);
+        status_w = @max(status_w, row.status.len);
+    }
+    var out: std.ArrayList(u8) = .empty;
+    try out.print(a, "{s} compared with {s}\n", .{ newest_stamp, stamp });
+    if (rows.len > 0) {
+        target_w = @max(target_w, "TARGET".len);
+        easy_w = @max(easy_w, "EASYCONFIG".len);
+        unit_w = @max(unit_w, "UNIT".len);
+        phase_w = @max(phase_w, "PHASE".len);
+        status_w = @max(status_w, "NEWEST".len);
+        try out.appendSlice(a, "  ");
+        try appendPaddedLeft(&out, a, "TARGET", target_w);
+        try out.appendSlice(a, "  ");
+        try appendPaddedLeft(&out, a, "EASYCONFIG", easy_w);
+        try out.appendSlice(a, "  ");
+        try appendPaddedLeft(&out, a, "UNIT", unit_w);
+        try out.appendSlice(a, "  ");
+        try appendPaddedLeft(&out, a, "PHASE", phase_w);
+        try out.appendSlice(a, "  ");
+        try appendPaddedLeft(&out, a, "NEWEST", status_w);
+        try out.appendSlice(a, "  NAMED\n");
+    }
+    for (rows) |row| {
+        try out.appendSlice(a, "  ");
+        try appendPaddedLeft(&out, a, row.target, target_w);
+        try out.appendSlice(a, "  ");
+        try appendPaddedLeft(&out, a, row.easyconfig, easy_w);
+        try out.appendSlice(a, "  ");
+        try appendPaddedLeft(&out, a, row.unit, unit_w);
+        try out.appendSlice(a, "  ");
+        try appendPaddedLeft(&out, a, row.phase, phase_w);
+        try out.appendSlice(a, "  ");
+        try appendPaddedLeft(&out, a, row.status, status_w);
+        try out.appendSlice(a, "  ");
+        try out.appendSlice(a, row.compared_status);
+        try out.append(a, '\n');
+    }
+    return out.toOwnedSlice(a);
+}
+
+/// The `status --compare --format json` document.
+pub fn compareJson(
+    a: Allocator,
+    log_root: []const u8,
+    newest_stamp: []const u8,
+    stamp: []const u8,
+    rows: []const ComparedPackage,
+) Allocator.Error![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(a, "{\n  \"kind\": \"status-compare\",\n  \"log_root\": ");
+    try eb.writeJsonString(&out, a, log_root);
+    try out.appendSlice(a, ",\n  \"newest\": ");
+    try eb.writeJsonString(&out, a, newest_stamp);
+    try out.appendSlice(a, ",\n  \"compare\": ");
+    try eb.writeJsonString(&out, a, stamp);
+    try out.appendSlice(a, ",\n  \"packages\": ");
+    if (rows.len == 0) {
+        try out.appendSlice(a, "[]");
+    } else {
+        try out.appendSlice(a, "[\n");
+        for (rows, 0..) |row, idx| {
+            if (idx > 0) try out.appendSlice(a, ",\n");
+            try out.appendSlice(a, "    {\n      \"compared_status\": ");
+            try eb.writeJsonString(&out, a, row.compared_status);
+            try out.appendSlice(a, ",\n      \"easyconfig\": ");
+            try eb.writeJsonString(&out, a, row.easyconfig);
+            try out.appendSlice(a, ",\n      \"phase\": ");
+            try eb.writeJsonString(&out, a, row.phase);
+            try out.appendSlice(a, ",\n      \"status\": ");
+            try eb.writeJsonString(&out, a, row.status);
+            try out.appendSlice(a, ",\n      \"target\": ");
+            try eb.writeJsonString(&out, a, row.target);
+            try out.appendSlice(a, ",\n      \"unit\": ");
+            try eb.writeJsonString(&out, a, row.unit);
+            try out.appendSlice(a, "\n    }");
+        }
+        try out.appendSlice(a, "\n  ]");
+    }
+    try out.print(a, ",\n  \"schema_version\": {d}\n}}\n", .{SCHEMA_VERSION});
+    return out.toOwnedSlice(a);
+}
+
+fn loadComparable(a: Allocator, log_root: []const u8, stamp: []const u8, target: ?[]const u8) !union(enum) { ok: Summary, err: []u8 } {
+    const dir = try std.fs.path.join(a, &.{ log_root, stamp });
+    const dir_st = zc.fsx.statAt(zc.fsx.cwd, dir, false) catch {
+        return .{ .err = try std.fmt.allocPrint(a, "no run {s} under {s}", .{ stamp, log_root }) };
+    };
+    if (!dir_st.isDir()) {
+        return .{ .err = try std.fmt.allocPrint(a, "no run {s} under {s}", .{ stamp, log_root }) };
+    }
+    if (target) |t| {
+        const tdir = try std.fs.path.join(a, &.{ dir, t });
+        const target_st = zc.fsx.statAt(zc.fsx.cwd, tdir, true) catch {
+            return .{ .err = try std.fmt.allocPrint(a, "{s} has no target directory `{s}`", .{ stamp, t }) };
+        };
+        if (!target_st.isDir()) {
+            return .{ .err = try std.fmt.allocPrint(a, "{s} has no target directory `{s}`", .{ stamp, t }) };
+        }
+    }
+    const json_path = try std.fs.path.join(a, &.{ dir, JSON });
+    // lstat only, so a dangling link is present. `read` opens with O_NOFOLLOW.
+    const exists = if (zc.fsx.statAt(zc.fsx.cwd, json_path, false)) |_| true else |_| false;
+    if (!exists) {
+        return .{ .err = try std.fmt.allocPrint(a, "{s}: no {s}: the run is still going, or ended before writing one", .{ stamp, JSON }) };
+    }
+    switch (try read(a, dir)) {
+        .err => |e| return .{ .err = e },
+        .ok => |s_in| {
+            if (target) |t| {
+                var filtered: std.ArrayList(TargetSummary) = .empty;
+                for (s_in.targets) |ts| {
+                    if (std.mem.eql(u8, ts.name, t)) try filtered.append(a, ts);
+                }
+                if (filtered.items.len == 0) {
+                    return .{ .err = try std.fmt.allocPrint(a, "{s} has no target `{s}`", .{ json_path, t }) };
+                }
+                var s = s_in;
+                s.targets = try filtered.toOwnedSlice(a);
+                return .{ .ok = s };
+            }
+            return .{ .ok = s_in };
+        },
+    }
+}
+
+fn narrowComparable(
+    a: Allocator,
+    dir: []const u8,
+    stamp: []const u8,
+    summary: Summary,
+    target: ?[]const u8,
+) !union(enum) { ok: Summary, err: []u8 } {
+    const t = target orelse return .{ .ok = summary };
+    const tdir = try std.fs.path.join(a, &.{ dir, t });
+    const target_st = zc.fsx.statAt(zc.fsx.cwd, tdir, true) catch {
+        return .{ .err = try std.fmt.allocPrint(a, "{s} has no target directory `{s}`", .{ stamp, t }) };
+    };
+    if (!target_st.isDir()) {
+        return .{ .err = try std.fmt.allocPrint(a, "{s} has no target directory `{s}`", .{ stamp, t }) };
+    }
+    var filtered: std.ArrayList(TargetSummary) = .empty;
+    for (summary.targets) |ts| {
+        if (std.mem.eql(u8, ts.name, t)) try filtered.append(a, ts);
+    }
+    if (filtered.items.len == 0) {
+        const json_path = try std.fs.path.join(a, &.{ dir, JSON });
+        return .{ .err = try std.fmt.allocPrint(a, "{s} has no target `{s}`", .{ json_path, t }) };
+    }
+    var narrowed = summary;
+    narrowed.targets = try filtered.toOwnedSlice(a);
+    return .{ .ok = narrowed };
+}
+
+/// Compare the package statuses of the newest run with the run named `stamp`.
+/// The newest run is the newest log stamp under `log_root`.
+pub fn compareRuns(
+    a: Allocator,
+    log_root: []const u8,
+    stamp: []const u8,
+    target: ?[]const u8,
+) !union(enum) { ok: CompareResult, err: []u8 } {
+    if (!eb.isLogStamp(stamp)) {
+        return .{ .err = try std.fmt.allocPrint(a, "invalid value '{s}' for '--compare <STAMP>'", .{stamp}) };
+    }
+    const newest_runs = switch (try selectedRuns(a, log_root, null, 1, false)) {
+        .ok => |runs| runs,
+        .err => |e| return .{ .err = e },
+    };
+    if (newest_runs.len == 0) {
+        return .{ .err = try std.fmt.allocPrint(a, "no runs under {s}", .{log_root}) };
+    }
+    const newest_entry = newest_runs[0];
+    const newest_summary = switch (newest_entry.summary) {
+        .err => |e| return .{ .err = try std.fmt.allocPrint(a, "{s}: {s}", .{ newest_entry.run, e }) },
+        .ok => |s| switch (try narrowComparable(a, newest_entry.dir, newest_entry.run, s, target)) {
+            .ok => |narrowed| narrowed,
+            .err => |e| return .{ .err = e },
+        },
+    };
+    const prior = switch (try loadComparable(a, log_root, stamp, target)) {
+        .ok => |s| s,
+        .err => |e| return .{ .err = e },
+    };
+    return .{ .ok = .{
+        .newest = newest_entry.run,
+        .rows = try differingPackages(a, &newest_summary, &prior),
+    } };
 }
 
 fn indent(out: *std.ArrayList(u8), a: Allocator, depth: usize) Allocator.Error!void {
@@ -2108,4 +2392,461 @@ test "status --lines lists unfinished packages under each target and keeps the r
     const list_at = std.mem.indexOf(u8, js, "\"list\":").?;
     try std.testing.expect(lines_at < list_at);
     try std.testing.expectEqual(unfinishedCount(&cpu_packages), cpu_lines.len);
+}
+
+fn compareSummary(run: []const u8, status: []const u8, targets: []const TargetSummary) Summary {
+    return .{
+        .schema_version = SCHEMA_VERSION,
+        .kind = "summary",
+        .tool = "eb-pipeline test",
+        .site = "example",
+        .run = run,
+        .updated_at = "2026-01-02T00:00:00Z",
+        .exit_code = 0,
+        .status = status,
+        .targets = targets,
+    };
+}
+
+fn packageOf(easyconfig: []const u8, unit: []const u8, phase: []const u8, status: []const u8) PackageSummary {
+    var package = linesPackage(easyconfig, status, "log");
+    package.unit = unit;
+    package.phase = phase;
+    return package;
+}
+
+test "a run compared with itself reports no differing package" {
+    const gpa = std.testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+
+    const packages = [_]PackageSummary{
+        linesPackage("Foo-1.0.eb", "success", "foo.log"),
+        linesPackage("Bar-2.0.eb", "failed", "bar.log"),
+        packageOf("Foo-1.0.eb", "gpu", "build", "pending"),
+    };
+    const targets = [_]TargetSummary{
+        linesTarget("cpu", "failed", 1, &.{}, &packages),
+    };
+    const summary = compareSummary("20260102_000000", "failed", &targets);
+    const rows = try differingPackages(a, &summary, &summary);
+    try std.testing.expectEqual(@as(usize, 0), rows.len);
+
+    const dup = [_]PackageSummary{
+        linesPackage("Foo-1.0.eb", "failed", "a.log"),
+        linesPackage("Foo-1.0.eb", "success", "b.log"),
+    };
+    const dup_summary = compareSummary("20260102_000000", "failed", &.{
+        linesTarget("cpu", "failed", 1, &.{}, &dup),
+    });
+    try std.testing.expectEqual(@as(usize, 0), (try differingPackages(a, &dup_summary, &dup_summary)).len);
+}
+
+test "status --compare reports a changed status and a package only one run has" {
+    const gpa = std.testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+
+    const newest_cpu = [_]PackageSummary{
+        linesPackage("Bar-2.0.eb", "failed", "bar.log"),
+        linesPackage("Foo-1.0.eb", "success", "foo.log"),
+        packageOf("New-1.0.eb", "all", "test", "pending"),
+    };
+    const newest_gpu = [_]PackageSummary{
+        linesPackage("Qux-4.0.eb", "success", "qux.log"),
+    };
+    const prior_cpu = [_]PackageSummary{
+        linesPackage("Foo-1.0.eb", "success", "foo.log"),
+        linesPackage("Bar-2.0.eb", "success", "bar.log"),
+        packageOf("Old-1.0.eb", "all", "build", "failed"),
+    };
+    const prior_gpu = [_]PackageSummary{
+        linesPackage("Qux-4.0.eb", "failed", "qux.log"),
+    };
+    const newest = compareSummary("20260103_000000", "failed", &.{
+        linesTarget("cpu", "failed", 1, &.{}, &newest_cpu),
+        linesTarget("gpu", "success", 0, &.{}, &newest_gpu),
+    });
+    const prior = compareSummary("20260101_000000", "failed", &.{
+        linesTarget("cpu", "failed", 1, &.{}, &prior_cpu),
+        linesTarget("gpu", "failed", 1, &.{}, &prior_gpu),
+    });
+    const rows = try differingPackages(a, &newest, &prior);
+    try std.testing.expectEqual(@as(usize, 4), rows.len);
+    try std.testing.expectEqualStrings("Bar-2.0.eb", rows[0].easyconfig);
+    try std.testing.expectEqualStrings("failed", rows[0].status);
+    try std.testing.expectEqualStrings("success", rows[0].compared_status);
+    try std.testing.expectEqualStrings("New-1.0.eb", rows[1].easyconfig);
+    try std.testing.expectEqualStrings("test", rows[1].phase);
+    try std.testing.expectEqualStrings("pending", rows[1].status);
+    try std.testing.expectEqualStrings(absentPackageStatus, rows[1].compared_status);
+    try std.testing.expectEqualStrings("Qux-4.0.eb", rows[2].easyconfig);
+    try std.testing.expectEqualStrings("gpu", rows[2].target);
+    try std.testing.expectEqualStrings("success", rows[2].status);
+    try std.testing.expectEqualStrings("failed", rows[2].compared_status);
+    try std.testing.expectEqualStrings("Old-1.0.eb", rows[3].easyconfig);
+    try std.testing.expectEqualStrings(absentPackageStatus, rows[3].status);
+    try std.testing.expectEqualStrings("failed", rows[3].compared_status);
+
+    const text = try compareText(a, "20260103_000000", "20260101_000000", rows);
+    const expected =
+        \\20260103_000000 compared with 20260101_000000
+        \\  TARGET  EASYCONFIG  UNIT  PHASE  NEWEST   NAMED
+        \\  cpu     Bar-2.0.eb  all   build  failed   success
+        \\  cpu     New-1.0.eb  all   test   pending  absent
+        \\  gpu     Qux-4.0.eb  all   build  success  failed
+        \\  cpu     Old-1.0.eb  all   build  absent   failed
+        \\
+    ;
+    try std.testing.expectEqualStrings(expected, text);
+
+    const self = try compareText(a, "20260103_000000", "20260103_000000", &.{});
+    try std.testing.expectEqualStrings("20260103_000000 compared with 20260103_000000\n", self);
+
+    const js = try compareJson(a, "logs", "20260103_000000", "20260101_000000", rows);
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, a, js, .{});
+    const doc = parsed.object;
+    try std.testing.expectEqualStrings("status-compare", doc.get("kind").?.string);
+    try std.testing.expectEqual(@as(i64, SCHEMA_VERSION), doc.get("schema_version").?.integer);
+    try std.testing.expectEqualStrings("20260103_000000", doc.get("newest").?.string);
+    try std.testing.expectEqualStrings("20260101_000000", doc.get("compare").?.string);
+    try std.testing.expectEqual(@as(usize, 4), doc.get("packages").?.array.items.len);
+    const first = doc.get("packages").?.array.items[0].object;
+    try std.testing.expectEqualStrings("failed", first.get("status").?.string);
+    try std.testing.expectEqualStrings("success", first.get("compared_status").?.string);
+    const kind_at = std.mem.indexOf(u8, js, "\"kind\":").?;
+    const root_at = std.mem.indexOf(u8, js, "\"log_root\":").?;
+    const newest_at = std.mem.indexOf(u8, js, "\"newest\":").?;
+    const compare_at = std.mem.indexOf(u8, js, "\"compare\":").?;
+    const packages_at = std.mem.indexOf(u8, js, "\"packages\":").?;
+    const schema_at = std.mem.indexOf(u8, js, "\"schema_version\":").?;
+    try std.testing.expect(kind_at < root_at and root_at < newest_at and newest_at < compare_at);
+    try std.testing.expect(compare_at < packages_at and packages_at < schema_at);
+    const compared_at = std.mem.indexOf(u8, js, "\"compared_status\":").?;
+    const easy_at = std.mem.indexOf(u8, js, "\"easyconfig\":").?;
+    const phase_at = std.mem.indexOf(u8, js, "\"phase\":").?;
+    const status_at = std.mem.indexOf(u8, js, "\"status\":").?;
+    const target_at = std.mem.indexOf(u8, js, "\"target\":").?;
+    const unit_at = std.mem.indexOf(u8, js, "\"unit\":").?;
+    try std.testing.expect(compared_at < easy_at and easy_at < phase_at and phase_at < status_at);
+    try std.testing.expect(status_at < target_at and target_at < unit_at);
+    try std.testing.expect(std.mem.endsWith(u8, js, "}\n"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, js, "\"schema_version\""));
+
+    const empty = try compareJson(a, "logs", "20260103_000000", "20260103_000000", &.{});
+    const empty_doc = (try std.json.parseFromSliceLeaky(std.json.Value, a, empty, .{})).object;
+    try std.testing.expectEqual(@as(usize, 0), empty_doc.get("packages").?.array.items.len);
+}
+
+fn sortedNames(gpa: Allocator, dir: []const u8) ![][]u8 {
+    const entries = eb.listDirEntries(gpa, dir) catch return error.TestUnexpectedResult;
+    defer gpa.free(entries);
+    const names = try gpa.alloc([]u8, entries.len);
+    for (entries, 0..) |entry, idx| names[idx] = entry.name;
+    std.mem.sort([]u8, names, {}, struct {
+        fn lt(_: void, x: []u8, y: []u8) bool {
+            return std.mem.order(u8, x, y) == .lt;
+        }
+    }.lt);
+    return names;
+}
+
+fn freeNames(gpa: Allocator, names: [][]u8) void {
+    for (names) |name| gpa.free(name);
+    gpa.free(names);
+}
+
+fn expectNames(before: [][]u8, after: [][]u8) !void {
+    try std.testing.expectEqual(before.len, after.len);
+    for (before, after) |left, right| try std.testing.expectEqualStrings(left, right);
+}
+
+fn replaceOnce(a: Allocator, text: []const u8, from: []const u8, to: []const u8) ![]u8 {
+    const at = std.mem.indexOf(u8, text, from) orelse return error.TestUnexpectedResult;
+    return std.fmt.allocPrint(a, "{s}{s}{s}", .{ text[0..at], to, text[at + from.len ..] });
+}
+
+test "compareRuns reads two runs and writes no result file" {
+    const gpa = std.testing.allocator;
+    const root = try testingScratch(gpa, "cmp");
+    defer {
+        eb.removeTree(gpa, root);
+        gpa.free(root);
+    }
+    const logs = try joinName(gpa, root, "logs");
+    defer gpa.free(logs);
+    try mkdirOne(logs);
+    try makeRun(gpa, logs, "20260101_000000", summary_ok);
+    const newer = try replaceOnce(
+        gpa,
+        summary_ok,
+        "\"easyconfig\":\"Example-1.0.eb\",\"unit\":\"all\",\"phase\":\"build\",\"status\":\"success\"",
+        "\"easyconfig\":\"Example-1.0.eb\",\"unit\":\"all\",\"phase\":\"build\",\"status\":\"failed\"",
+    );
+    defer gpa.free(newer);
+    try makeRun(gpa, logs, "20260102_000000", newer);
+    const old_dir = try joinName(gpa, logs, "20260101_000000");
+    defer gpa.free(old_dir);
+    const new_dir = try joinName(gpa, logs, "20260102_000000");
+    defer gpa.free(new_dir);
+    const cpu_dir = try joinName(gpa, new_dir, "cpu");
+    defer gpa.free(cpu_dir);
+    const old_cpu = try joinName(gpa, old_dir, "cpu");
+    defer gpa.free(old_cpu);
+    const gpu_dir = try joinName(gpa, new_dir, "gpu");
+    defer gpa.free(gpu_dir);
+    try mkdirOne(cpu_dir);
+    try mkdirOne(old_cpu);
+    try mkdirOne(gpu_dir);
+
+    const before_root = try sortedNames(gpa, logs);
+    defer freeNames(gpa, before_root);
+    const before_new = try sortedNames(gpa, new_dir);
+    defer freeNames(gpa, before_new);
+    const before_old = try sortedNames(gpa, old_dir);
+    defer freeNames(gpa, before_old);
+
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    switch (try compareRuns(a, logs, "20260101_000000", null)) {
+        .err => |e| {
+            std.debug.print("{s}\n", .{e});
+            return error.TestUnexpectedResult;
+        },
+        .ok => |got| {
+            try std.testing.expectEqualStrings("20260102_000000", got.newest);
+            try std.testing.expectEqual(@as(usize, 1), got.rows.len);
+            try std.testing.expectEqualStrings("cpu", got.rows[0].target);
+            try std.testing.expectEqualStrings("Example-1.0.eb", got.rows[0].easyconfig);
+            try std.testing.expectEqualStrings("all", got.rows[0].unit);
+            try std.testing.expectEqualStrings("build", got.rows[0].phase);
+            try std.testing.expectEqualStrings("failed", got.rows[0].status);
+            try std.testing.expectEqualStrings("success", got.rows[0].compared_status);
+        },
+    }
+    switch (try compareRuns(a, logs, "20260102_000000", null)) {
+        .err => |e| {
+            std.debug.print("{s}\n", .{e});
+            return error.TestUnexpectedResult;
+        },
+        .ok => |got| try std.testing.expectEqual(@as(usize, 0), got.rows.len),
+    }
+    switch (try compareRuns(a, logs, "20260101_000000", "cpu")) {
+        .err => |e| {
+            std.debug.print("{s}\n", .{e});
+            return error.TestUnexpectedResult;
+        },
+        .ok => |got| try std.testing.expectEqual(@as(usize, 1), got.rows.len),
+    }
+    switch (try compareRuns(a, logs, "20260103_000000", null)) {
+        .ok => return error.TestUnexpectedResult,
+        .err => |e| try std.testing.expect(std.mem.indexOf(u8, e, "no run 20260103_000000 under") != null),
+    }
+    switch (try compareRuns(a, logs, "../20260101_000000", null)) {
+        .ok => return error.TestUnexpectedResult,
+        .err => |e| try std.testing.expect(std.mem.indexOf(u8, e, "invalid value '../20260101_000000'") != null),
+    }
+    switch (try compareRuns(a, logs, "20260102_000000", "gpu")) {
+        .ok => return error.TestUnexpectedResult,
+        .err => |e| try std.testing.expect(std.mem.indexOf(u8, e, "has no target `gpu`") != null),
+    }
+    const empty_logs = try joinName(gpa, root, "empty");
+    defer gpa.free(empty_logs);
+    try mkdirOne(empty_logs);
+    switch (try compareRuns(a, empty_logs, "20260101_000000", null)) {
+        .ok => return error.TestUnexpectedResult,
+        .err => |e| try std.testing.expect(std.mem.indexOf(u8, e, "no runs under") != null),
+    }
+
+    const after_root = try sortedNames(gpa, logs);
+    defer freeNames(gpa, after_root);
+    const after_new = try sortedNames(gpa, new_dir);
+    defer freeNames(gpa, after_new);
+    const after_old = try sortedNames(gpa, old_dir);
+    defer freeNames(gpa, after_old);
+    try expectNames(before_root, after_root);
+    try expectNames(before_new, after_new);
+    try expectNames(before_old, after_old);
+    for (after_root) |name| try std.testing.expect(!std.mem.eql(u8, name, "result.json"));
+    for (after_new) |name| try std.testing.expect(!std.mem.eql(u8, name, "result.json"));
+    for (after_old) |name| try std.testing.expect(!std.mem.eql(u8, name, "result.json"));
+}
+
+test "compareRuns keeps the newest log stamp when an older run failed or the target is elsewhere" {
+    const gpa = std.testing.allocator;
+    const root = try testingScratch(gpa, "cmpnew");
+    defer {
+        eb.removeTree(gpa, root);
+        gpa.free(root);
+    }
+    const logs = try joinName(gpa, root, "logs");
+    defer gpa.free(logs);
+    try mkdirOne(logs);
+    const failed = try replaceOnce(
+        gpa,
+        summary_ok,
+        "\"easyconfig\":\"Example-1.0.eb\",\"unit\":\"all\",\"phase\":\"build\",\"status\":\"success\"",
+        "\"easyconfig\":\"Example-1.0.eb\",\"unit\":\"all\",\"phase\":\"build\",\"status\":\"failed\"",
+    );
+    defer gpa.free(failed);
+    try makeRun(gpa, logs, "20260101_000000", summary_ok);
+    try makeRun(gpa, logs, "20260102_000000", failed);
+    try makeRun(gpa, logs, "20260103_000000", summary_ok);
+    const notes = try joinName(gpa, logs, "notes");
+    defer gpa.free(notes);
+    try mkdirOne(notes);
+    const decoy = try joinName(gpa, logs, "20260104_000000");
+    defer gpa.free(decoy);
+    try writeBytes(decoy, "not a directory");
+    const old_cpu = try joinName(gpa, logs, "20260101_000000/cpu");
+    defer gpa.free(old_cpu);
+    const mid_cpu = try joinName(gpa, logs, "20260102_000000/cpu");
+    defer gpa.free(mid_cpu);
+    try mkdirOne(old_cpu);
+    try mkdirOne(mid_cpu);
+
+    const before = try sortedNames(gpa, logs);
+    defer freeNames(gpa, before);
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    switch (try compareRuns(a, logs, "20260101_000000", null)) {
+        .err => |e| {
+            std.debug.print("{s}\n", .{e});
+            return error.TestUnexpectedResult;
+        },
+        .ok => |got| {
+            try std.testing.expectEqualStrings("20260103_000000", got.newest);
+            try std.testing.expectEqual(@as(usize, 0), got.rows.len);
+        },
+    }
+    switch (try compareRuns(a, logs, "20260101_000000", "cpu")) {
+        .ok => return error.TestUnexpectedResult,
+        .err => |e| try std.testing.expect(std.mem.indexOf(u8, e, "20260103_000000 has no target directory `cpu`") != null),
+    }
+    switch (try compareRuns(a, logs, "20260103_000000", null)) {
+        .err => |e| {
+            std.debug.print("{s}\n", .{e});
+            return error.TestUnexpectedResult;
+        },
+        .ok => |got| {
+            try std.testing.expectEqualStrings("20260103_000000", got.newest);
+            try std.testing.expectEqual(@as(usize, 0), got.rows.len);
+        },
+    }
+    const after = try sortedNames(gpa, logs);
+    defer freeNames(gpa, after);
+    try expectNames(before, after);
+    for (after) |name| try std.testing.expect(!std.mem.eql(u8, name, "result.json"));
+}
+
+test "compareRuns refuses a missing target directory or summary entry on either run" {
+    const gpa = std.testing.allocator;
+    const root = try testingScratch(gpa, "cmptgt");
+    defer {
+        eb.removeTree(gpa, root);
+        gpa.free(root);
+    }
+    const logs = try joinName(gpa, root, "logs");
+    defer gpa.free(logs);
+    try mkdirOne(logs);
+    const gpu = try replaceOnce(gpa, summary_ok, "\"name\":\"cpu\"", "\"name\":\"gpu\"");
+    defer gpa.free(gpu);
+    try makeRun(gpa, logs, "20260101_000000", summary_ok);
+    try makeRun(gpa, logs, "20260102_000000", summary_ok);
+    const named_cpu = try joinName(gpa, logs, "20260101_000000/cpu");
+    defer gpa.free(named_cpu);
+    const newest_cpu = try joinName(gpa, logs, "20260102_000000/cpu");
+    defer gpa.free(newest_cpu);
+    const named_json = try joinName(gpa, logs, "20260101_000000/" ++ JSON);
+    defer gpa.free(named_json);
+    const newest_json = try joinName(gpa, logs, "20260102_000000/" ++ JSON);
+    defer gpa.free(newest_json);
+    try mkdirOne(named_cpu);
+
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    switch (try compareRuns(a, logs, "20260101_000000", "cpu")) {
+        .ok => return error.TestUnexpectedResult,
+        .err => |e| try std.testing.expect(std.mem.indexOf(u8, e, "20260102_000000 has no target directory `cpu`") != null),
+    }
+    try mkdirOne(newest_cpu);
+    eb.removeTree(gpa, named_cpu);
+    switch (try compareRuns(a, logs, "20260101_000000", "cpu")) {
+        .ok => return error.TestUnexpectedResult,
+        .err => |e| try std.testing.expect(std.mem.indexOf(u8, e, "20260101_000000 has no target directory `cpu`") != null),
+    }
+    try mkdirOne(named_cpu);
+    try writeBytes(newest_json, gpu);
+    switch (try compareRuns(a, logs, "20260101_000000", "cpu")) {
+        .ok => return error.TestUnexpectedResult,
+        .err => |e| try std.testing.expect(std.mem.indexOf(u8, e, "20260102_000000/summary.json has no target `cpu`") != null),
+    }
+    try writeBytes(newest_json, summary_ok);
+    try writeBytes(named_json, gpu);
+    switch (try compareRuns(a, logs, "20260101_000000", "cpu")) {
+        .ok => return error.TestUnexpectedResult,
+        .err => |e| try std.testing.expect(std.mem.indexOf(u8, e, "20260101_000000/summary.json has no target `cpu`") != null),
+    }
+    const after = try sortedNames(gpa, logs);
+    defer freeNames(gpa, after);
+    for (after) |name| try std.testing.expect(!std.mem.eql(u8, name, "result.json"));
+}
+
+test "compareRuns names the run that has not written summary.json" {
+    const gpa = std.testing.allocator;
+    const root = try testingScratch(gpa, "cmpmiss");
+    defer {
+        eb.removeTree(gpa, root);
+        gpa.free(root);
+    }
+    const logs = try joinName(gpa, root, "logs");
+    defer gpa.free(logs);
+    try mkdirOne(logs);
+    try makeRun(gpa, logs, "20260102_000000", summary_ok);
+    const named = try joinName(gpa, logs, "20260101_000000");
+    defer gpa.free(named);
+    try mkdirOne(named);
+    const named_cpu = try joinName(gpa, named, "cpu");
+    defer gpa.free(named_cpu);
+    try mkdirOne(named_cpu);
+    const newest = try joinName(gpa, logs, "20260103_000000");
+    defer gpa.free(newest);
+    try mkdirOne(newest);
+    const newest_cpu = try joinName(gpa, newest, "cpu");
+    defer gpa.free(newest_cpu);
+    try mkdirOne(newest_cpu);
+
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const missing = "no summary.json: the run is still going, or ended before writing one";
+
+    switch (try compareRuns(a, logs, "20260102_000000", null)) {
+        .ok => return error.TestUnexpectedResult,
+        .err => |e| try std.testing.expectEqualStrings("20260103_000000: " ++ missing, e),
+    }
+    switch (try compareRuns(a, logs, "20260102_000000", "cpu")) {
+        .ok => return error.TestUnexpectedResult,
+        .err => |e| try std.testing.expectEqualStrings("20260103_000000: " ++ missing, e),
+    }
+    eb.removeTree(gpa, newest);
+    const kept_cpu = try joinName(gpa, logs, "20260102_000000/cpu");
+    defer gpa.free(kept_cpu);
+    try mkdirOne(kept_cpu);
+    switch (try compareRuns(a, logs, "20260101_000000", null)) {
+        .ok => return error.TestUnexpectedResult,
+        .err => |e| try std.testing.expectEqualStrings("20260101_000000: " ++ missing, e),
+    }
+    switch (try compareRuns(a, logs, "20260101_000000", "cpu")) {
+        .ok => return error.TestUnexpectedResult,
+        .err => |e| try std.testing.expectEqualStrings("20260101_000000: " ++ missing, e),
+    }
+    const after = try sortedNames(gpa, logs);
+    defer freeNames(gpa, after);
+    for (after) |name| try std.testing.expect(!std.mem.eql(u8, name, "result.json"));
 }

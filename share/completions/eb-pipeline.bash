@@ -65,7 +65,7 @@ _eb__pipeline() {
             return 0
             ;;
         eb__pipeline__status)
-            opts="-h --help --site --last --target --problems-only --lines --format"
+            opts="-h --help --site --last --target --problems-only --lines --compare --format"
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;

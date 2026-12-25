@@ -296,15 +296,28 @@ Each run is a line with its status, its exit status and its page, then a line fo
 With =--lines=, under each target, =status= also prints each package whose status is not =success=, with the easyconfig, the status and the log.
 An empty log is shown as =-=.
 A target whose packages all succeeded gains no extra line.
-A run directory without =summary.json=, of a run that is still going or that ended before it wrote one, is the line =LOG_STAMP  no summary.json: the run is still going, or ended before writing one=, and one whose summary cannot be read names the error: that it is not JSON, that its =kind= is not =summary=, or that its =schema_version= is not 1.
+With =--compare STAMP=, =status= compares the package statuses of the newest run with the run named =STAMP=, and prints each package whose status differs.
+The newest run is the newest log stamp under the log root.
+The comparison is read-only and writes no result file.
+A package is the target, the easyconfig, the unit and the phase.
+A package line is =TARGET=, =EASYCONFIG=, =UNIT=, =PHASE=, =NEWEST= and =NAMED=.
+The =NEWEST= column is the package status on the newest run, and the =NAMED= column is the package status on the named run.
+A package that only one run has uses =absent= for the missing status.
+A run compared with itself prints the two run names and no package.
+=--target= limits the packages of both runs to that target.
+It does not replace the newest log stamp with an older run.
+A compared run that has no directory for that target exits 1.
+A compared summary that has no entry for that target exits 1.
+When the log root holds no run, =--compare= exits 1.
+Without =--compare=, a run directory without =summary.json=, of a run that is still going or that ended before it wrote one, is the line =LOG_STAMP  no summary.json: the run is still going, or ended before writing one=, and one whose summary cannot be read names the error: that it is not JSON, that its =kind= is not =summary=, or that its =schema_version= is not 1.
 The same line names an =exit_code= outside a 32-bit signed integer.
 It names a =duration_seconds= outside a finite non-negative 64-bit count.
 =status= refuses a symbolic link at =summary.json=.
-The status line for that run says the output path is a symbolic link.
+Without =--compare=, the status line for that run says the output path is a symbolic link.
 =status= does not read the file that link names.
-With =--target=, =status= shows only the runs that have a log directory for that target, and only its entry in each; the line of a run keeps the status of the whole run.
-When that target has not written its summary entry yet, =status= reports that the summary has no such target instead of showing another target's status.
-When the log root holds no run, =status= prints nothing on stdout, writes =INFO [status] -: no runs under LOG_ROOT= to stderr, and exits 0.
+Without =--compare= and with =--target=, =status= shows only the runs that have a log directory for that target, and only its entry in each; the line of a run keeps the status of the whole run.
+Without =--compare=, when that target has not written its summary entry yet, =status= reports that the summary has no such target instead of showing another target's status.
+Without =--compare=, when the log root holds no run, =status= prints nothing on stdout, writes =INFO [status] -: no runs under LOG_ROOT= to stderr, and exits 0.
 
 =--format json= prints one document:
 
@@ -361,6 +374,48 @@ eb-pipeline status --site site.toml --target zen4 --format json
 | =error=   | string | Why the run has no summary to show, in place of =summary=.                             |
 | =run=     | string | The name of the run directory, its =LOG_STAMP=.                                        |
 | =summary= | object | The run's =summary.json=, narrowed by =--target= and given =lines= by =--lines=.       |
+
+=--format json --compare STAMP= prints one =status-compare= document:
+
+| Key              | Type    | Meaning                                                                                          |
+|------------------+---------+--------------------------------------------------------------------------------------------------|
+| =kind=           | string  | =status-compare=.                                                                                |
+| =log_root=       | string  | =filesystems.log_root=.                                                                          |
+| =newest=         | string  | The newest run.                                                                                  |
+| =compare=        | string  | The run named by =--compare=.                                                                    |
+| =packages=       | array   | Each package whose status differs, in the newest run's order, then packages only the named run has. |
+| =schema_version= | integer | =1=.                                                                                             |
+
+Each entry of =packages= has =target=, =easyconfig=, =unit=, =phase=, =status= and =compared_status=.
+=status= is the package status on the newest run.
+=compared_status= is the package status on the named run.
+A side that lacks the package uses =absent=.
+
+The runs in =docs/examples/summary.sh= make =20261117_120000= the newest run, and that run has no =zen4= directory.
+
+#+begin_src bash
+eb-pipeline status --site site.toml --compare 20261117_090000 --format json
+#+end_src
+
+#+begin_example
+{
+  "kind": "status-compare",
+  "log_root": "$WORK/site/logs",
+  "newest": "20261117_120000",
+  "compare": "20261117_090000",
+  "packages": [
+    {
+      "compared_status": "success",
+      "easyconfig": "Example-1.0-GCCcore-15.2.0.eb",
+      "phase": "build",
+      "status": "absent",
+      "target": "zen4",
+      "unit": "all"
+    }
+  ],
+  "schema_version": 1
+}
+#+end_example
 
 ** Sending it to a webhook
 
