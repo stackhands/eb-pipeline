@@ -1,8 +1,12 @@
 //! The integration smoke of the published stackhands tools.
 //!
 //! GitHub Actions mounts EESSI before this program, with eessi/github-action-eessi.
-//! On a host with no mount, and outside GitHub Actions, the program runs itself inside the EESSI client image with apptainer.
-//! Set SMOKE_EESSI_VIA=host to refuse that, or SMOKE_EESSI_VIA=apptainer to require it.
+//! On a host with no mount, and outside GitHub Actions, the program downloads the tools first.
+//! It then runs itself inside the EESSI client image with apptainer.
+//! Apptainer fusemounts software.eessi.io.
+//! A missing apptainer fails the run.
+//! Set SMOKE_EESSI_VIA=host to refuse that re-exec.
+//! The default, and SMOKE_EESSI_VIA=apptainer, take that path when the init file is not readable.
 //!
 //! SMOKE_WORK is the directory for downloads, the prefix and the logs.
 //! SMOKE_EESSI_VERSION defaults to 2026.06, the stack eb-local 3.x extends.
@@ -19,7 +23,9 @@ const Io = std.Io;
 const EnvMap = std.process.Environ.Map;
 
 const default_eessi_version = "2026.06";
-const client_image = "docker://ghcr.io/eessi/client:debian12";
+const client_image = "docker://ghcr.io/eessi/client:rocky8";
+const eessi_fuse = "container:cvmfs2 software.eessi.io /cvmfs/software.eessi.io";
+const published_tools = [_][]const u8{ "eessi-arch-guard", "eb-local", "eb-keep-logs", "eb-staged-rebuild", "eb-pipeline", "eb-stack" };
 
 const Ran = struct {
     code: u8,
@@ -680,6 +686,43 @@ fn installTool(s: *Smoke, repo: []const u8, arch: []const u8, bindir: []const u8
 
 const linked_tools = [_][]const u8{ "eb-pipeline", "eb-cvmfs", "eb-stack", "eb-test-map", "eb-junit", "eb-retry-list", "eb-shard-weights" };
 
+fn reuseDownloaded(s: *Smoke, bindir: []const u8) bool {
+    const inside = s.get("SMOKE_INSIDE_APPTAINER") orelse return false;
+    if (inside.len == 0) return false;
+    const flag = s.get("SMOKE_TOOLS_READY") orelse return false;
+    if (!std.mem.eql(u8, flag, "1")) return false;
+    for (published_tools) |tool| {
+        if (!executable(s.a, s.format("{s}/{s}", .{ bindir, tool }))) return false;
+    }
+    return true;
+}
+
+fn ensureTools(s: *Smoke) void {
+    const bindir = s.path("bin");
+    const cache = s.path("cache");
+    s.mkdirp(bindir);
+    s.mkdirp(cache);
+    if (reuseDownloaded(s, bindir)) {
+        s.say("using the tools downloaded before the re-exec", .{});
+    } else {
+        s.step("download published releases");
+        const arch = machine(s);
+        s.writeFile(s.format("{s}/versions.txt", .{cache}), "");
+        for (published_tools) |repo| installTool(s, repo, arch, bindir, cache);
+        linkUnpacked(s, cache, bindir);
+    }
+    s.set("PATH", s.format("{s}:{s}", .{ bindir, s.get("PATH") orelse "" }));
+    s.say("tools:", .{});
+    for (published_tools) |t| {
+        const found = s.which(t) orelse {
+            s.err("{s}: command not found\n", .{t});
+            s.fail(1);
+        };
+        s.say("{s}", .{found});
+    }
+    for (published_tools) |t| s.must(&.{ t, "--version" });
+}
+
 fn linkUnpacked(s: *Smoke, cache: []const u8, bindir: []const u8) void {
     var found: std.ArrayList([]const u8) = .empty;
     walkExecutables(s, cache, &found);
@@ -961,30 +1004,59 @@ fn maybeReexec(s: *Smoke, init: []const u8, eessi_version: []const u8) void {
         s.err("EESSI init {s} is not readable, and apptainer is not installed.\n", .{init});
         s.fail(1);
     };
+    // The client image has no curl and no xz. Download on the host, then reuse that bindir.
+    ensureTools(s);
     s.say("no host mount; running the same program in the EESSI client image", .{});
     const inside_exe = s.path("integration-smoke");
     Io.Dir.copyFileAbsolute(s.self_exe, inside_exe, s.io, .{ .replace = true }) catch s.fail(1);
     s.chmod(inside_exe, 0o755);
+    const run_dir = s.path("cvmfs-run");
+    const lib_dir = s.path("cvmfs-lib");
+    s.mkdirp(run_dir);
+    s.mkdirp(lib_dir);
     const home = s.get("HOME") orelse "/tmp";
-    const argv = [_][]const u8{
-        apptainer,
-        "exec",
-        "--cleanenv",
-        "--bind",
-        s.format("{s}:{s}", .{ s.work, s.work }),
-        "--env",
-        "SMOKE_INSIDE_APPTAINER=1",
-        "--env",
-        s.format("SMOKE_WORK={s}", .{s.work}),
-        "--env",
-        s.format("SMOKE_EESSI_VERSION={s}", .{eessi_version}),
-        "--env",
-        s.format("HOME={s}", .{home}),
-        client_image,
-        inside_exe,
-    };
-    const code = s.call(&argv);
+    const argv = reexecArgv(s.a, apptainer, s.work, run_dir, lib_dir, eessi_version, home, inside_exe) catch s.fail(1);
+    const code = s.call(argv);
     std.process.exit(code);
+}
+
+/// The client image ships CernVM-FS configuration and the `cvmfs2` binary.
+/// Apptainer still has to fusemount the repository and bind a writable cache.
+pub fn reexecArgv(
+    a: Allocator,
+    apptainer: []const u8,
+    work: []const u8,
+    run_dir: []const u8,
+    lib_dir: []const u8,
+    eessi_version: []const u8,
+    home: []const u8,
+    inside_exe: []const u8,
+) Allocator.Error![]const []const u8 {
+    var list: std.ArrayList([]const u8) = .empty;
+    try list.append(a, apptainer);
+    try list.append(a, "exec");
+    try list.append(a, "--cleanenv");
+    try list.append(a, "--fusemount");
+    try list.append(a, eessi_fuse);
+    try list.append(a, "--bind");
+    try list.append(a, try std.fmt.allocPrint(a, "{s}:{s}", .{ work, work }));
+    try list.append(a, "--bind");
+    try list.append(a, try std.fmt.allocPrint(a, "{s}:/var/run/cvmfs", .{run_dir}));
+    try list.append(a, "--bind");
+    try list.append(a, try std.fmt.allocPrint(a, "{s}:/var/lib/cvmfs", .{lib_dir}));
+    try list.append(a, "--env");
+    try list.append(a, "SMOKE_INSIDE_APPTAINER=1");
+    try list.append(a, "--env");
+    try list.append(a, "SMOKE_TOOLS_READY=1");
+    try list.append(a, "--env");
+    try list.append(a, try std.fmt.allocPrint(a, "SMOKE_WORK={s}", .{work}));
+    try list.append(a, "--env");
+    try list.append(a, try std.fmt.allocPrint(a, "SMOKE_EESSI_VERSION={s}", .{eessi_version}));
+    try list.append(a, "--env");
+    try list.append(a, try std.fmt.allocPrint(a, "HOME={s}", .{home}));
+    try list.append(a, client_image);
+    try list.append(a, inside_exe);
+    return list.items;
 }
 
 // ---- finding module files ----
@@ -1135,28 +1207,9 @@ fn run(s: *Smoke) void {
     const init = s.format("/cvmfs/software.eessi.io/versions/{s}/init/lmod/bash", .{version});
     maybeReexec(s, init, version);
 
-    s.step("download published releases");
-    const arch = machine(s);
     const bindir = s.path("bin");
     const cache = s.path("cache");
-    s.mkdirp(bindir);
-    s.mkdirp(cache);
-    s.writeFile(s.format("{s}/versions.txt", .{cache}), "");
-    for ([_][]const u8{ "eessi-arch-guard", "eb-local", "eb-keep-logs", "eb-staged-rebuild", "eb-pipeline", "eb-stack" }) |repo| {
-        installTool(s, repo, arch, bindir, cache);
-    }
-    linkUnpacked(s, cache, bindir);
-    s.set("PATH", s.format("{s}:{s}", .{ bindir, s.get("PATH") orelse "" }));
-    s.say("tools:", .{});
-    const tools = [_][]const u8{ "eessi-arch-guard", "eb-local", "eb-keep-logs", "eb-staged-rebuild", "eb-pipeline", "eb-stack" };
-    for (tools) |t| {
-        const found = s.which(t) orelse {
-            s.err("{s}: command not found\n", .{t});
-            s.fail(1);
-        };
-        s.say("{s}", .{found});
-    }
-    for (tools) |t| s.must(&.{ t, "--version" });
+    ensureTools(s);
 
     s.step(s.format("load EESSI {s}", .{version}));
     for ([_][]const u8{ "EASYBUILD_INSTALLPATH", "EASYBUILD_INSTALLPATH_SOFTWARE", "EASYBUILD_INSTALLPATH_MODULES", "EASYBUILD_PREFIX", "EESSI_PROJECT_INSTALL", "EESSI_SITE_INSTALL", "EESSI_CVMFS_INSTALL" }) |name| s.unset(name);
@@ -1537,4 +1590,45 @@ test "shell quote and shard argv" {
     try std.testing.expectEqualStrings("eb-stack", argv[0]);
     try std.testing.expectEqualStrings("shard", argv[2]);
     try std.testing.expect(shardArgv(a, "{\"phases\":[]}") == null);
+}
+
+test "reexec fusemounts the published EESSI client image" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const argv = try reexecArgv(a, "/usr/bin/apptainer", "/tmp/work", "/tmp/work/cvmfs-run", "/tmp/work/cvmfs-lib", "2026.06", "/tmp/home", "/tmp/work/integration-smoke");
+    const want = [_][]const u8{
+        "/usr/bin/apptainer",
+        "exec",
+        "--cleanenv",
+        "--fusemount",
+        eessi_fuse,
+        "/tmp/work:/tmp/work",
+        "/tmp/work/cvmfs-run:/var/run/cvmfs",
+        "/tmp/work/cvmfs-lib:/var/lib/cvmfs",
+        "SMOKE_INSIDE_APPTAINER=1",
+        "SMOKE_TOOLS_READY=1",
+        "SMOKE_WORK=/tmp/work",
+        "SMOKE_EESSI_VERSION=2026.06",
+        "HOME=/tmp/home",
+        client_image,
+        "/tmp/work/integration-smoke",
+    };
+    for (want) |item| {
+        var found = false;
+        for (argv) |arg| {
+            if (std.mem.eql(u8, arg, item)) found = true;
+        }
+        try std.testing.expect(found);
+    }
+    const image_at = for (argv, 0..) |arg, i| {
+        if (std.mem.eql(u8, arg, client_image)) break i;
+    } else unreachable;
+    const fuse_at = for (argv, 0..) |arg, i| {
+        if (std.mem.eql(u8, arg, eessi_fuse)) break i;
+    } else unreachable;
+    try std.testing.expect(fuse_at < image_at);
+    try std.testing.expectEqualStrings(client_image, argv[argv.len - 2]);
+    try std.testing.expectEqualStrings("/tmp/work/integration-smoke", argv[argv.len - 1]);
+    try std.testing.expectEqualStrings("docker://ghcr.io/eessi/client:rocky8", client_image);
 }

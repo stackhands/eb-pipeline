@@ -36,6 +36,10 @@ test "integration smoke source names the published tools" {
         "eb-stack",
         "stack shard",
         "cvmfs_server",
+        "docker://ghcr.io/eessi/client:rocky8",
+        "--fusemount",
+        "container:cvmfs2 software.eessi.io /cvmfs/software.eessi.io",
+        "SMOKE_TOOLS_READY=1",
     };
     for (names) |name| {
         try std.testing.expect(std.mem.indexOf(u8, source, name) != null);

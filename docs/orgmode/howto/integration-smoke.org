@@ -13,8 +13,12 @@ The workflow =.github/workflows/integration-smoke.yml= is limited to a weekly sc
 
 ** Before you start
 
-- A Linux host that can mount =software.eessi.io=, or Apptainer.
-  Apptainer runs the same steps in the EESSI client image.
+- A Linux host that can mount =software.eessi.io=, or Apptainer 1.0 or newer with the fusemount option.
+  The host also needs curl, tar and xz.
+  Apptainer runs the same steps in the EESSI client image =docker://ghcr.io/eessi/client:rocky8=.
+  It fusemounts =software.eessi.io=.
+  That image has no curl and no xz.
+  The program downloads the tools on the host before the re-exec.
 - Network access to the GitHub release assets of eb-pipeline, eb-local, eb-keep-logs, eb-staged-rebuild, eessi-arch-guard and eb-stack.
 - The local build uses Zig 0.17.1, the version the workflow passes to =mlugg/setup-zig=.
 
