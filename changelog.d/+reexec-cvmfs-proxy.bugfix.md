@@ -2,7 +2,7 @@ The no-mount re-exec bind-mounts `CVMFS_HTTP_PROXY` into `/etc/cvmfs/default.d/9
 Otherwise, it bind-mounts `http_proxy` or `HTTP_PROXY`.
 A host with none of those variables keeps the client image configuration.
 The assignment is single-quoted, because CernVM-FS sources that file with `/bin/sh`.
-The run fails on a newline, a carriage return, a single quote, or a tab.
+The run fails on a newline, a carriage return, a NUL byte, a single quote, or a tab.
 BashOptionsManager prints the value with an unquoted echo.
 That echo drops a leading or trailing space or tab and collapses an interior run of spaces or tabs to one space.
 An asterisk, a question mark, or an opening bracket expands when a file name in a parsed config directory matches.

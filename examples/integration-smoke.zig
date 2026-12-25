@@ -12,7 +12,7 @@
 //! Otherwise, http_proxy or HTTP_PROXY is bind-mounted when one of those is set.
 //! A host with none of those variables keeps the image configuration.
 //! The assignment is single-quoted, because CernVM-FS sources the proxy file with /bin/sh.
-//! The run fails on a newline, a carriage return, a single quote, or a tab.
+//! The run fails on a newline, a carriage return, a NUL byte, a single quote, or a tab.
 //! BashOptionsManager prints the value with an unquoted echo.
 //! That echo drops a leading or trailing space or tab and collapses an interior run of spaces or tabs to one space.
 //! An asterisk, a question mark, or an opening bracket expands when a file name in a parsed config directory matches.
@@ -1045,7 +1045,7 @@ fn classifyProxy(value: []const u8) ProxyPick {
     // eessi.io.conf stores DIRECT when the value is empty and the client profile is single.
     // Parsing replaces @fqrn@ with the fully qualified repository name and @org@ with the unqualified repository name.
     // The run fails on those two templates.
-    if (std.mem.indexOfAny(u8, value, "\n\r'\t*?[") != null) return .rejected;
+    if (std.mem.indexOfAny(u8, value, "\n\r\x00'\t*?[") != null) return .rejected;
     if (value[0] == ' ' or value[value.len - 1] == ' ') return .rejected;
     if (std.mem.indexOf(u8, value, "  ") != null) return .rejected;
     const end = std.mem.indexOfScalar(u8, value, ' ') orelse value.len;
@@ -1135,7 +1135,7 @@ fn maybeReexec(s: *Smoke, init: []const u8, eessi_version: []const u8) void {
     const proxy_value: ?[]const u8 = switch (hostCvmfsProxy(s.get("CVMFS_HTTP_PROXY"), s.get("http_proxy"), s.get("HTTP_PROXY"))) {
         .none => null,
         .rejected => {
-            s.err("CVMFS_HTTP_PROXY, http_proxy, or HTTP_PROXY contains a newline, a carriage return, a single quote, a tab, a leading or trailing space, a repeated space, an asterisk, a question mark, an opening bracket, an echo flag as its first word, or an @fqrn@ or @org@ template.\n", .{});
+            s.err("CVMFS_HTTP_PROXY, http_proxy, or HTTP_PROXY contains a newline, a carriage return, a NUL byte, a single quote, a tab, a leading or trailing space, a repeated space, an asterisk, a question mark, an opening bracket, an echo flag as its first word, or an @fqrn@ or @org@ template.\n", .{});
             s.fail(1);
         },
         .ok => |value| value,
@@ -1841,6 +1841,8 @@ test "reexec bind-mounts a host CernVM-FS proxy" {
     try std.testing.expect(hostCvmfsProxy("http://bad.example:3128\n", "http://ok:3128", null) == .rejected);
     try std.testing.expect(hostCvmfsProxy(null, "http://bad\rexample:3128", null) == .rejected);
     try std.testing.expect(hostCvmfsProxy(null, "http://proxy.example/o'brien:3128", null) == .rejected);
+    try std.testing.expect(hostCvmfsProxy(null, "AB\x00CD", null) == .rejected);
+    try std.testing.expect(hostCvmfsProxy(null, "\x00", null) == .rejected);
     try std.testing.expect(hostCvmfsProxy(null, " http://proxy.example:3128", null) == .rejected);
     try std.testing.expect(hostCvmfsProxy(null, "http://proxy.example:3128 ", null) == .rejected);
     try std.testing.expect(hostCvmfsProxy(null, "http://a:1;  http://b:2", null) == .rejected);
