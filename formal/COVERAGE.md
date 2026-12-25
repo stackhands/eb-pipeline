@@ -812,6 +812,18 @@ Download stays ahead of that load.
 `done_follows_cvmfs` says the cvmfs step stays ahead of the done step.
 `download_does_not_follow_done` says a finished run stays past download.
 `steps_increase` says each step in the run follows the one before it.
+`reexecFollows` models the no-mount path in `maybeReexec`.
+Apptainer is found before the host download.
+The host download finishes before `apptainer exec`.
+The inner run reuses that download before it loads EESSI.
+`exec_follows_the_host_download` says the re-exec stays after that download.
+`load_follows_reuse` says load stays after the reuse.
+`reuseAllowed` models `reuseDownloaded`.
+Reuse requires `SMOKE_INSIDE_APPTAINER`, `SMOKE_TOOLS_READY=1`, and the six tool binaries.
+`formal/IntegrationSmoke-broken-reexec.lean` runs the re-exec before the host download.
+Lean rejects that order because `decide` proves `exec_follows_the_host_download` false.
+`formal/IntegrationSmoke-broken-reuse.lean` reuses the tools outside the image.
+Lean rejects that reuse because `decide` proves `reuse_outside_the_image_is_refused` false.
 `installAllowed` in `formal/IntegrationSmoke.lean` models the check in `verifyChecksum`, which `installTool` runs before it installs a release.
 A release is installed only when a checksum entry was found and the digest matched.
 `checksumFor` is the checksum-file scan of the same name in `examples/integration-smoke.zig`.
@@ -833,13 +845,21 @@ Lean rejects that scan because `decide` proves `starred_name_matches` false.
 `formal/IntegrationSmoke-broken-trace.lean` drops `publish` from the stub log.
 Lean rejects that log because `decide` proves `stub_trace_publishes` false.
 `formal/IntegrationSmoke.tla` is the Temporal Logic of Actions model of the same run.
+`Reuse` reuses a ready host download and enters load with the checksum match from that download.
+`ReuseUnmatched` records that match as failed.
 `StepsInOrder` says a step stays, advances by one, or stops at the refused state.
 `InstallNeedsChecksum` says a step past download has a checksum that matched.
 `ShardAccepted` says a step at the stub or at done saw a shard exit of 0 or 3.
 `StubPublishes` says the done step has published.
 `formal/IntegrationSmoke.cfg` sets every mutant constant to false.
+`ToolsReady` and `ReuseUnmatched` are false there, so the run checks the download instead of reusing it.
 The model checker finds 1 initial state, 27 generated states and 24 distinct states.
 The depth of that search is 16.
+`formal/IntegrationSmoke-reexec.cfg` sets `ToolsReady` and leaves `ReuseUnmatched` false.
+The model checker finds 1 initial state, 28 generated states and 24 distinct states.
+Reuse reaches load in one step, so the search depth is 15.
+`formal/IntegrationSmoke-broken-reuse.cfg` sets `ToolsReady` and `ReuseUnmatched`.
+The model checker reports that `InstallNeedsChecksum` is violated after 4 generated states and 4 distinct states at depth 2.
 `formal/IntegrationSmoke-broken-order.cfg` sets `SkipStep`, so the stamp step jumps to rotate.
 The model checker reports that `StepsInOrder` is violated after 10 generated states and 9 distinct states at depth 7.
 That violation is an action property, so the model checker exits 13.

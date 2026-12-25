@@ -2,7 +2,7 @@
 \* Models run in examples/integration-smoke.zig.
 EXTENDS Naturals
 
-CONSTANTS SkipStep, InstallUnchecked, StubSkipsPublish, AcceptBadShard
+CONSTANTS SkipStep, InstallUnchecked, StubSkipsPublish, AcceptBadShard, ToolsReady, ReuseUnmatched
 
 VARIABLES step, checked, matched, stub, published, shard
 
@@ -10,6 +10,9 @@ vars == <<step, checked, matched, stub, published, shard>>
 
 \* step 0 download, 1 load EESSI, 2 guard, 3 prepare, 4 stamp,
 \* 5 failed, 6 rotate, 7 staged, 8 plan, 9 cvmfs, 10 done, 11 refused.
+\* The no-mount path downloads before apptainer exec.
+\* ToolsReady reuses that download and still enters load.
+\* ReuseUnmatched records the reuse without the checksum match.
 
 Init ==
     /\ step = 0
@@ -31,6 +34,16 @@ Install ==
     /\ (checked /\ matched) \/ InstallUnchecked
     /\ step' = 1
     /\ UNCHANGED <<checked, matched, stub, published, shard>>
+
+\* The inner run reuses the host download and enters load with that checksum match.
+Reuse ==
+    /\ ToolsReady
+    /\ step = 0
+    /\ ~checked
+    /\ checked' = TRUE
+    /\ matched' = ~ReuseUnmatched
+    /\ step' = 1
+    /\ UNCHANGED <<stub, published, shard>>
 
 Advance ==
     /\ step \in 1..7
@@ -88,6 +101,7 @@ Idle ==
 Next ==
     \/ CheckSum
     \/ Install
+    \/ Reuse
     \/ Advance
     \/ PlanShard
     \/ StubList

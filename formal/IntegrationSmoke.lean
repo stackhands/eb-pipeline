@@ -72,6 +72,63 @@ theorem mismatched_release_is_not_installed :
     installAllowed true false = false := by
   decide
 
+inductive ReexecStep where
+  | haveApptainer
+  | hostDownload
+  | exec
+  | reuse
+  | load
+  deriving DecidableEq, Repr
+
+def reexecRank : ReexecStep → Nat
+  | .haveApptainer => 0
+  | .hostDownload => 1
+  | .exec => 2
+  | .reuse => 3
+  | .load => 4
+
+def reexecFollows (earlier later : ReexecStep) : Bool :=
+  decide (reexecRank earlier < reexecRank later)
+
+theorem download_follows_the_apptainer_check :
+    reexecFollows .haveApptainer .hostDownload = true := by
+  decide
+
+theorem exec_follows_the_host_download :
+    reexecFollows .hostDownload .exec = true := by
+  decide
+
+theorem reuse_follows_exec :
+    reexecFollows .exec .reuse = true := by
+  decide
+
+theorem load_follows_reuse :
+    reexecFollows .reuse .load = true := by
+  decide
+
+theorem exec_does_not_follow_load :
+    reexecFollows .load .exec = false := by
+  decide
+
+def reuseAllowed (inside ready tools : Bool) : Bool :=
+  inside && ready && tools
+
+theorem ready_tools_are_reused :
+    reuseAllowed true true true = true := by
+  decide
+
+theorem reuse_outside_the_image_is_refused :
+    reuseAllowed false true true = false := by
+  decide
+
+theorem reuse_without_the_ready_flag_is_refused :
+    reuseAllowed true false true = false := by
+  decide
+
+theorem reuse_without_the_tools_is_refused :
+    reuseAllowed true true false = false := by
+  decide
+
 def skipWs : List Char → List Char
   | [] => []
   | c :: cs => if c = ' ' || c = '\t' then skipWs cs else c :: cs

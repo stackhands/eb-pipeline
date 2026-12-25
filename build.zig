@@ -794,12 +794,16 @@ pub fn build(b: *std.Build) void {
         "IntegrationSmoke-broken-machine.lean",
         "IntegrationSmoke-broken-uname.lean",
         "IntegrationSmoke-broken-work.lean",
+        "IntegrationSmoke-broken-reexec.lean",
+        "IntegrationSmoke-broken-reuse.lean",
     }) |file| addDecideLean(b, formal, &lean_install.step, file);
     addListingTlc(b, formal, tla_jar, "formal/IntegrationSmoke.tla", "formal/IntegrationSmoke.cfg", ".zig-cache/tlc-integration-smoke", 0, "");
     addListingTlc(b, formal, tla_jar, "formal/IntegrationSmoke.tla", "formal/IntegrationSmoke-broken-order.cfg", ".zig-cache/tlc-integration-smoke-order", 13, "Action property StepsInOrder is violated");
     addListingTlc(b, formal, tla_jar, "formal/IntegrationSmoke.tla", "formal/IntegrationSmoke-broken-checksum.cfg", ".zig-cache/tlc-integration-smoke-checksum", 12, "Invariant InstallNeedsChecksum is violated");
     addListingTlc(b, formal, tla_jar, "formal/IntegrationSmoke.tla", "formal/IntegrationSmoke-broken-stub.cfg", ".zig-cache/tlc-integration-smoke-stub", 12, "Invariant StubPublishes is violated");
     addListingTlc(b, formal, tla_jar, "formal/IntegrationSmoke.tla", "formal/IntegrationSmoke-broken-shard.cfg", ".zig-cache/tlc-integration-smoke-shard", 12, "Invariant ShardAccepted is violated");
+    addListingTlc(b, formal, tla_jar, "formal/IntegrationSmoke.tla", "formal/IntegrationSmoke-reexec.cfg", ".zig-cache/tlc-integration-smoke-reexec", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/IntegrationSmoke.tla", "formal/IntegrationSmoke-broken-reuse.cfg", ".zig-cache/tlc-integration-smoke-reuse", 12, "Invariant InstallNeedsChecksum is violated");
     addListingTlc(b, formal, tla_jar, "formal/IntegrationSmokeInputs.tla", "formal/IntegrationSmokeInputs.cfg", ".zig-cache/tlc-integration-smoke-inputs", 0, "");
     addListingTlc(b, formal, tla_jar, "formal/IntegrationSmokeInputs.tla", "formal/IntegrationSmokeInputs-broken-machine.cfg", ".zig-cache/tlc-integration-smoke-inputs-machine", 12, "Invariant MachineIsAccepted is violated");
     addListingTlc(b, formal, tla_jar, "formal/IntegrationSmokeInputs.tla", "formal/IntegrationSmokeInputs-broken-uname.cfg", ".zig-cache/tlc-integration-smoke-inputs-uname", 12, "Invariant FailedUnameFails is violated");
