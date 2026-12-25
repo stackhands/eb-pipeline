@@ -14,11 +14,15 @@
 //! The assignment is single-quoted, because CernVM-FS sources the proxy file with /bin/sh.
 //! The run fails on a newline, a carriage return, a single quote, or a tab.
 //! BashOptionsManager prints the value with an unquoted echo.
-//! That echo drops a leading or trailing space, collapses a repeated space, and turns an interior tab into a space.
-//! An asterisk, a question mark, or an opening bracket expands when a name in the config directory matches, so the run fails on those bytes.
+//! That echo drops a leading or trailing space or tab and collapses an interior run of spaces or tabs to one space.
+//! An asterisk, a question mark, or an opening bracket expands when a file name in a parsed config directory matches.
+//! The run fails on those bytes.
 //! A first word that is a dash followed only by n, e, and E is an echo flag.
+//! Echo drops that word.
 //! When that word contains n, echo prints no newline and cvmfs2 -o parse waits.
-//! Echo clears the value when the flag contains no n.
+//! When that word contains no n and no later word remains, echo leaves the value empty.
+//! The EESSI single profile then stores DIRECT.
+//! When the word contains e or E, e turns backslash escapes on, E turns them off, and the last of those letters wins.
 //! One internal space stays allowed, because that echo keeps a single space.
 //! A rejected proxy value fails the run before the tool download.
 //! The container home is set with --home.
@@ -1015,11 +1019,15 @@ fn classifyProxy(value: []const u8) ProxyPick {
     // cvmfs2 -o parse reprints an embedded single quote as \' inside single quotes.
     // config.sh eval stops on that line and leaves CVMFS_HTTP_PROXY empty.
     // BashOptionsManager prints the value with an unquoted echo.
-    // That echo drops a leading or trailing space, collapses a repeated space, and turns an interior tab into a space.
-    // It also expands *, ?, and [ when a name in the config directory matches.
+    // That echo drops a leading or trailing space or tab and collapses an interior run of spaces or tabs to one space.
+    // An asterisk, a question mark, or an opening bracket expands when a file name in a parsed config directory matches.
+    // The run fails on those bytes.
     // A first word that is a dash followed only by n, e, and E is an echo flag.
+    // Echo drops that word.
     // When that word contains n, echo prints no newline and cvmfs2 -o parse waits.
-    // Echo clears the value when the flag contains no n.
+    // When that word contains no n and no later word remains, echo leaves the value empty.
+    // The EESSI single profile then stores DIRECT.
+    // When the word contains e or E, e turns backslash escapes on, E turns them off, and the last of those letters wins.
     if (std.mem.indexOfAny(u8, value, "\n\r'\t*?[") != null) return .rejected;
     if (value[0] == ' ' or value[value.len - 1] == ' ') return .rejected;
     if (std.mem.indexOf(u8, value, "  ") != null) return .rejected;

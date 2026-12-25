@@ -4,10 +4,14 @@ A host with none of those variables keeps the client image configuration.
 The assignment is single-quoted, because CernVM-FS sources that file with `/bin/sh`.
 The run fails on a newline, a carriage return, a single quote, or a tab.
 BashOptionsManager prints the value with an unquoted echo.
-That echo drops a leading or trailing space, collapses a repeated space, and turns an interior tab into a space.
-An asterisk, a question mark, or an opening bracket expands when a name in the config directory matches, so the run fails on those bytes.
+That echo drops a leading or trailing space or tab and collapses an interior run of spaces or tabs to one space.
+An asterisk, a question mark, or an opening bracket expands when a file name in a parsed config directory matches.
+The run fails on those bytes.
 A first word that is a dash followed only by n, e, and E is an echo flag.
+Echo drops that word.
 When that word contains n, echo prints no newline and cvmfs2 -o parse waits.
-Echo clears the value when the flag contains no n.
+When that word contains no n and no later word remains, echo leaves the value empty.
+The EESSI single profile then stores DIRECT.
+When the word contains e or E, e turns backslash escapes on, E turns them off, and the last of those letters wins.
 One internal space stays allowed, because that echo keeps a single space.
 A rejected proxy value fails the run before the tool download.
