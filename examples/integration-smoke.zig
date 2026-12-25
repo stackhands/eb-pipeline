@@ -1024,7 +1024,7 @@ pub const ProxyPick = union(enum) {
 fn classifyProxy(value: []const u8) ProxyPick {
     if (value.len == 0) return .none;
     // proxyConfText writes the value raw inside single quotes.
-    // A raw single quote closes that assignment early.
+    // A raw single quote ends that quoted span.
     // An unmatched quote makes cvmfs2 -o parse wait.
     // The shell reads the rest of the config line as shell syntax.
     // classifyProxy rejects a single quote before the tool download.
