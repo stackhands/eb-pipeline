@@ -24,9 +24,10 @@
 //! When a dropped word contains n, echo adds no newline after the printed words.
 //! With escapes on, backslash-c ends the output and prints no newline.
 //! When the echoed output contains a newline, cvmfs2 -o parse keeps the first line.
+//! An empty first line leaves the value empty.
 //! When the echoed output has no newline, cvmfs2 -o parse waits.
 //! When no word remains and no dropped word contains n, echo leaves the value empty.
-//! eessi.io.conf then stores DIRECT when the client profile is single.
+//! eessi.io.conf stores DIRECT when the value is empty and the client profile is single.
 //! Parsing replaces @fqrn@ with the fully qualified repository name and @org@ with the unqualified repository name.
 //! The run fails on those two templates.
 //! One internal space stays allowed, because that echo keeps a single space.
@@ -1035,9 +1036,10 @@ fn classifyProxy(value: []const u8) ProxyPick {
     // When a dropped word contains n, echo adds no newline after the printed words.
     // With escapes on, backslash-c ends the output and prints no newline.
     // When the echoed output contains a newline, cvmfs2 -o parse keeps the first line.
+    // An empty first line leaves the value empty.
     // When the echoed output has no newline, cvmfs2 -o parse waits.
     // When no word remains and no dropped word contains n, echo leaves the value empty.
-    // eessi.io.conf then stores DIRECT when the client profile is single.
+    // eessi.io.conf stores DIRECT when the value is empty and the client profile is single.
     // Parsing replaces @fqrn@ with the fully qualified repository name and @org@ with the unqualified repository name.
     // The run fails on those two templates.
     if (std.mem.indexOfAny(u8, value, "\n\r'\t*?[") != null) return .rejected;
