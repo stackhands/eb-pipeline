@@ -1025,8 +1025,16 @@ fn classifyProxy(value: []const u8) ProxyPick {
     if (value.len == 0) return .none;
     // proxyConfText writes the value raw inside single quotes.
     // An unmatched quote makes cvmfs2 -o parse wait.
-    // Matched raw quotes are removed and the pieces are joined.
-    // A command in the unquoted span runs, and parse reads that command's stdout when it arrives first.
+    // Matched raw quotes inside one shell word are removed.
+    // Literal pieces of that word are joined.
+    // An unquoted dollar sign, command substitution, or backtick in that word is expanded.
+    // An unquoted space or tab ends the word, and the next word runs as a command.
+    // A special builtin keeps the assignment.
+    // An ordinary command leaves the shell variable unchanged.
+    // An unquoted semicolon keeps the assignment and runs the following command.
+    // cvmfs2 -o parse keeps the first line of the shell stdout.
+    // Command output with no newline stays in front of the echoed value.
+    // If the shell exits before any newline, parse keeps the bytes already written.
     // BashOptionsManager prints the value with an unquoted echo.
     // That echo drops a leading or trailing space or tab and collapses an interior run of spaces or tabs to one space.
     // An asterisk, a question mark, or an opening bracket expands when a file name in a parsed config directory matches.
