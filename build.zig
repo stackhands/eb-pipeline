@@ -321,6 +321,14 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
+    const smoke_reexec_mod = b.createModule(.{
+        .root_source_file = b.path("zig/integration_smoke_reexec.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "smoke", .module = smoke_mod },
+        },
+    });
 
     b.installFile("share/completions/eb-pipeline.bash", "share/completions/eb-pipeline.bash");
     b.installFile("share/completions/_eb-pipeline", "share/completions/_eb-pipeline");
@@ -825,6 +833,7 @@ pub fn build(b: *std.Build) void {
         pipeline_mod,
         smoke_mod,
         smoke_assets_mod,
+        smoke_reexec_mod,
     }) |m| {
         const unit = b.addTest(.{ .root_module = m });
         test_step.dependOn(&b.addRunArtifact(unit).step);
