@@ -1,8 +1,4 @@
 ---- MODULE StatusLineOrder ----
-\* Models statusTextWith in zig/summary.zig.
-\* selectedRuns in zig/summary.zig has already chosen this run.
-\* cmdStatus in zig/eb_pipeline.zig passes --lines to statusTextWith.
-\* Package 1 failed on target 1, package 2 succeeded on target 1, and package 3 is pending on target 2.
 EXTENDS Naturals, Sequences
 
 CONSTANTS AdmitSuccess, SkipFailed, Reverse, PrintWhenOff, ListOnError, LinesBeforeTarget, DropRun, ErrorBecomesRun

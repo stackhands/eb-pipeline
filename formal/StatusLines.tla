@@ -1,6 +1,4 @@
 ---- MODULE StatusLines ----
-\* Models statusTextWith and statusJsonWith in zig/summary.zig.
-\* cmdStatus in zig/eb_pipeline.zig passes --lines to both.
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS KeepSuccess, DropUnfinished, ListUnreadable, SkipRunLine, TargetAfterLine, ForceLines, SplitJson

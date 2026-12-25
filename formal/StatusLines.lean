@@ -1,7 +1,3 @@
-/-
-  Data invariants for unfinishedStatus, selectedRuns, statusTextWith and statusJsonWith in zig/summary.zig.
--/
-
 inductive Status where
   | success
   | failed

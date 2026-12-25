@@ -1,7 +1,4 @@
 ---- MODULE StatusLineCount ----
-\* Models unfinishedCount, statusTextWith and statusJsonWith in zig/summary.zig.
-\* statusJsonWith in zig/summary.zig uses the same count.
-\* other is every package status other than success and failed.
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS N, KeepSuccess, DropOther, Lie, PrintWhenHidden, PrintWhenUnreadable, SplitCounts, CountSuccessAsOpen

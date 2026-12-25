@@ -689,6 +689,7 @@ The lines flag does not change which runs `selectedRuns` keeps, including with `
 `formal/StatusLines-broken-selection.lean` shortens `--last` when the lines flag is set, and Lean rejects `selection_ignores_lines`.
 `formal/StatusLines-broken-target.lean` lists every target when one target is named, and Lean rejects `target_lines_stay_on_that_target`.
 `formal/StatusLines.tla` models `statusTextWith` and `statusJsonWith` in `zig/summary.zig`.
+`cmdStatus` in `zig/eb_pipeline.zig` passes `--lines` to `statusTextWith` and `statusJsonWith`.
 The package list in that model is `failed`, then `success`, then `pending`.
 `SuccessIsOmitted` says a success package is not listed.
 `UnfinishedIsListed` says a readable run with the lines flag lists both unfinished packages.
