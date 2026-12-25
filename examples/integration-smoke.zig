@@ -1028,7 +1028,7 @@ fn classifyProxy(value: []const u8) ProxyPick {
     // Matched raw quotes inside one shell word are removed.
     // Literal pieces of that word are joined.
     // An unquoted dollar sign, command substitution, or backtick in that word is expanded.
-    // An unquoted space or tab ends the word, and the next word runs as a command.
+    // An unquoted space or tab ends the word, and a following command runs.
     // A special builtin keeps the assignment.
     // An ordinary command leaves the shell variable unchanged.
     // An unquoted semicolon keeps the assignment and runs the following command.
