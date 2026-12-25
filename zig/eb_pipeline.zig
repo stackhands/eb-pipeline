@@ -227,6 +227,11 @@ fn runMain(init: std.process.Init.Minimal) !u8 {
     if (std.mem.eql(u8, sub, "__rebuild-dispatch")) {
         return native_exec.runRebuildDispatch(a, rest, env_map, envp);
     }
+    if (std.mem.eql(u8, sub, "__worker-status")) {
+        if (rest.len < 2 or !std.mem.eql(u8, rest[0], "--")) return eb.Exit.usage;
+        @import("worker_status.zig").announce(a, env_map);
+        return native_exec.execDirect(a, rest[1..], null, env_map, envp);
+    }
     if (std.mem.eql(u8, sub, "__job-dir")) {
         return native_exec.runJobDir(a, rest, env_map, envp);
     }
@@ -2076,6 +2081,7 @@ fn cmdRunInner(
             .run_id = eff_run_id,
             .log_stamp = eff_stamp,
             .self_bin = self_bin,
+            .report_worker = !dry_run,
         },
         .list_path = input_name,
         .forced = forced_res.changed,
@@ -2119,6 +2125,7 @@ fn cmdRunInner(
                     .squeue = s.scheduler.squeue orelse "",
                     .scancel = s.scheduler.scancel orelse "",
                 };
+                eb.logPrint("INFO [admission] {s}: waiting for the inode reservation anchor; this is not a build worker", .{tn});
                 switch (try anchor_mod.hold(a, slurm, self_bin, adm.anchor, aname, adm.anchor_wait_seconds, 15, anchorStop, null, envp)) {
                     .ok => |anc| {
                         held_anchor = anc;

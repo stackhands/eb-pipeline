@@ -24,6 +24,7 @@ const resume_mod = @import("resume.zig");
 const batch_mod = @import("batch.zig");
 const attest_mod = @import("attest.zig");
 const summary_mod = @import("summary.zig");
+const worker_status = @import("worker_status.zig");
 
 const Allocator = std.mem.Allocator;
 const Fail = plan_mod.Fail;
@@ -160,6 +161,7 @@ const Exec = struct {
 fn isInternalHelper(sub: []const u8) bool {
     return std.mem.eql(u8, sub, "__job-dir") or
         std.mem.eql(u8, sub, "__module-exec") or
+        std.mem.eql(u8, sub, "__worker-status") or
         std.mem.eql(u8, sub, "__rebuild-dispatch") or
         std.mem.eql(u8, sub, "__env0") or
         std.mem.eql(u8, sub, "__inventory-emit") or
@@ -291,6 +293,7 @@ fn spawnAndWait(
     stdout_fd: ?zc.sys.fd_t,
     stderr_fd: zc.sys.fd_t,
     capture_stdout: bool,
+    worker_watch: ?*worker_status.Watch,
 ) !struct { code: i32, stdout: []u8 } {
     if (argv.len == 0) {
         writeStartError(stderr_fd, a, "", "empty command");
@@ -444,6 +447,7 @@ fn spawnAndWait(
     var drained: usize = 0;
 
     while (true) {
+        if (worker_watch) |watch| watch.poll(false);
         if (interrupted()) |sig| {
             if (sig != sent) {
                 forwardGroupSignal(pid, sig);
@@ -501,6 +505,7 @@ fn spawnAndWait(
                     return err;
                 };
             }
+            if (worker_watch) |watch| watch.poll(true);
             return .{ .code = decodeWaitStatus(@bitCast(status)), .stdout = try out_buf.toOwnedSlice(a) };
         }
         if (we == .CHILD) {
@@ -538,7 +543,20 @@ pub fn execLogged(
     var env_b = try buildChildEnv(a, env_map, env, &cmd.env, unset);
     defer env_b.deinit();
 
-    const r = try spawnAndWait(a, cmd.argv, &env_b, log_fd, log_fd, false);
+    // Failure to read diagnostics must not affect the build or its exit code.
+    var observed: ?worker_status.Watch = null;
+    if (worker_status.wraps(cmd.argv)) {
+        if (zc.sys.openat(zc.fsx.cwd, log_path, .{
+            .ACCMODE = .RDONLY,
+            .NOFOLLOW = true,
+            .CLOEXEC = true,
+            .NONBLOCK = true,
+        }, 0)) |read_fd| {
+            observed = .{ .fd = read_fd, .command = cmd.name, .path = log_path };
+        } else |_| {}
+    }
+    defer if (observed) |*watch| zc.sys.close(watch.fd);
+    const r = try spawnAndWait(a, cmd.argv, &env_b, log_fd, log_fd, false, if (observed) |*watch| watch else null);
     return .{ .ok = r.code };
 }
 
@@ -560,7 +578,7 @@ pub fn execCaptureStdout(
     var env_b = try buildChildEnv(a, env_map, env, &cmd.env, unset);
     defer env_b.deinit();
 
-    const r = try spawnAndWait(a, cmd.argv, &env_b, null, err_fd, true);
+    const r = try spawnAndWait(a, cmd.argv, &env_b, null, err_fd, true, null);
     return .{ .ok = .{ .code = r.code, .stdout = r.stdout } };
 }
 
@@ -1048,6 +1066,9 @@ const State = struct {
         log_path: []const u8,
         env_map: zc.env.Env,
     ) !union(enum) { ok: Exec, err: Fail } {
+        if (worker_status.wraps(cmd.argv)) {
+            logPhase("INFO", phase, self.res.target, try std.fmt.allocPrint(a, "{s}: launching; combined stdout/stderr: {s}", .{ cmd.name, log_path }));
+        }
         const t0 = eb.monoNanos();
         const code = switch (try execLogged(a, cmd, env, unset, log_path, env_map)) {
             .ok => |c| c,
@@ -2456,6 +2477,9 @@ pub fn run(
                 const concurrency = p.batchConcurrency(&batch);
                 logPhase("INFO", "build", target, try std.fmt.allocPrint(a, "batch {s}#{d}: start ({d} lines, {d} wave(s), concurrency={d})", .{ u.name, batch.index, indices.len, batch.waves.len, concurrency }));
                 const batch_log = try p.batchLogStdout(a, u.name, batch.index);
+                if (worker_status.wraps(cmd.argv)) {
+                    logPhase("INFO", "build", target, try std.fmt.allocPrint(a, "batch {s}#{d}: per-build stdout/stderr under {s}/*.stdout.log", .{ u.name, batch.index, batch_dir }));
+                }
                 const ex = switch (try st.exec(a, "build", &cmd, &env, unset_env, batch_log, env_map)) {
                     .ok => |e| e,
                     .err => |f| {
