@@ -148,7 +148,7 @@ eb-pipeline --version
 
 #+begin_example
 $HOME/.local/bin/eb-pipeline
-eb-pipeline 0.14.0
+eb-pipeline 0.15.0
 #+end_example
 
 A build from source prints the version in its =build.zig.zon= instead.
