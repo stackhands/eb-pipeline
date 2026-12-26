@@ -1,0 +1,109 @@
+"""EB_STACK_FILL_REAL-gated test: `eb-pipeline run-fill` against an unmodified
+`eb-stack` that has `stack fill`."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from helpers import run_bin, write_exec
+
+pytestmark = pytest.mark.skipif(
+    not os.environ.get("EB_STACK_FILL_REAL"),
+    reason="EB_STACK_FILL_REAL names no eb-stack binary",
+)
+
+EB_STUB = """#!/bin/sh
+echo "$1 par=${EASYBUILD_PARALLEL:-unset}" >> "${CALLS:?}"
+exit 0
+"""
+
+RECIPES = (
+    ("Foo", "1.0", ""),
+    ("Bar", "2.0", "dependencies = [('Foo', '1.0')]\n"),
+    ("Baz", "3.0", ""),
+)
+
+
+def test_run_fill_drains_a_plan_that_stack_shard_wrote(tmp_path: Path) -> None:
+    eb_stack = Path(os.environ["EB_STACK_FILL_REAL"]).resolve()
+    lines: list[str] = []
+    for name, version, extra in RECIPES:
+        recipe_dir = tmp_path / "easyconfigs" / name[0].lower() / name
+        recipe_dir.mkdir(parents=True)
+        filename = f"{name}-{version}-GCCcore-13.2.0.eb"
+        (recipe_dir / filename).write_text(
+            "easyblock = 'ConfigureMake'\n"
+            f"name = '{name}'\n"
+            f"version = '{version}'\n"
+            "homepage = 'https://example.invalid'\n"
+            "description = 'fixture'\n"
+            "toolchain = {'name': 'GCCcore', 'version': '13.2.0'}\n"
+            f"{extra}",
+            encoding="utf-8",
+        )
+        lines.append(filename)
+    # Bar is listed before Foo, which it needs.
+    build_list = tmp_path / "list.txt"
+    build_list.write_text(f"{lines[1]}\n{lines[0]}\n{lines[2]}\n", encoding="utf-8")
+    plan_dir = tmp_path / "plan"
+    shard = subprocess.run(
+        [
+            os.fspath(eb_stack),
+            "stack",
+            "shard",
+            "--build-list",
+            os.fspath(build_list),
+            "--shards",
+            "2",
+            "--easyconfigs",
+            os.fspath(tmp_path / "easyconfigs"),
+            "--out-dir",
+            os.fspath(plan_dir),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert shard.returncode == 0, shard.stderr
+    tasks = json.loads((plan_dir / "schedule.json").read_text(encoding="utf-8"))["tasks"]
+    assert len(tasks) >= 3, tasks
+
+    eb = write_exec(tmp_path / "eb", EB_STUB)
+    calls = tmp_path / "eb.calls"
+    report = tmp_path / "report.json"
+    args = [
+        "run-fill",
+        "--plan-dir", plan_dir,
+        "--log-dir", tmp_path / "logs",
+        "--report", report,
+        "--worker", "node1",
+        "--cores", "4",
+        "--mem-mb", "32000",
+        "--poll", "1",
+        "--eb", eb,
+        "--eb-stack", eb_stack,
+    ]
+    res = run_bin("eb-pipeline", args, env={"CALLS": str(calls)}, timeout=120.0)
+    assert res.returncode == 0, res.stderr
+
+    built = calls.read_text(encoding="utf-8").splitlines()
+    files = [line.split(" par=")[0] for line in built]
+    assert sorted(set(files)) == sorted(lines), built
+    assert files.index(lines[0]) < files.index(lines[1]), built
+    for line in built:
+        par = int(line.rsplit("par=", 1)[1])
+        assert 1 <= par <= 4, built
+    items = json.loads(report.read_text(encoding="utf-8"))["items"]
+    assert len(items) == len(tasks), items
+    assert all(item["exit_code"] == 0 for item in items), items
+    assert (plan_dir / "schedule-state.json").is_file()
+
+    # Every task built, so a second agent starts nothing.
+    again = run_bin("eb-pipeline", args, env={"CALLS": str(calls)}, timeout=60.0)
+    assert again.returncode == 0, again.stderr
+    assert calls.read_text(encoding="utf-8").splitlines() == built
