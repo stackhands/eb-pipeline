@@ -135,6 +135,46 @@ jobs:
           EB_PIPELINE_TEST_BIN_DIR: ${{ github.workspace }}/zig-out/bin
         run: pytest -q tests/test_real_eb_stack.py
 
+  real-eb-stack-fill:
+    # tests/test_real_stack_fill.py skips without EB_STACK_FILL_REAL. This job
+    # gives it a released eb-stack that has `stack fill`, so `run-fill` builds
+    # a plan that `stack shard` wrote with the solver choosing the cores.
+    name: run-fill against eb-stack 0.21.0
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install eb-stack 0.21.0
+        run: |
+          set -euo pipefail
+          archive=eb_stack-x86_64-unknown-linux-musl.tar.xz
+          curl --proto '=https' --tlsv1.2 -fsSLO "https://github.com/stackhands/eb-stack/releases/download/v0.21.0/$archive"
+          printf '%s  %s\n' 01072051038a1458e6f5ff9cbb1bda2d194e9e38596c8f24a5fa900af157002a "$archive" | sha256sum --check -
+          tar -xJf "$archive"
+          echo "EB_STACK_FILL_REAL=$PWD/eb_stack-x86_64-unknown-linux-musl/eb-stack" >> "$GITHUB_ENV"
+      - name: The binary is the release
+        run: '"$EB_STACK_FILL_REAL" --version | grep -Fx "eb-stack 0.21.0"'
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+          use-cache: true
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Install pytest
+        run: python -m pip install --disable-pip-version-check pytest
+      - name: Build static binaries
+        run: zig build --summary all
+      - name: The fill test runs
+        env:
+          EB_PIPELINE_TEST_BIN_DIR: ${{ github.workspace }}/zig-out/bin
+        run: |
+          set -euo pipefail
+          pytest -q -rs tests/test_real_stack_fill.py | tee fill.out
+          grep -q "1 passed" fill.out
+
   docs:
     # The scripts behind the documented output; docs.yml builds the site.
     name: documentation examples
