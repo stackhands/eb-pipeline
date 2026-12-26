@@ -6,7 +6,8 @@
 
 Install the =eb-pipeline= command for the account that runs the builds, from a release or from source.
 
-These pages describe the development branch. The latest release is 0.13.0.
+These pages describe the development branch. The latest release is 0.14.0.
+Release 0.13.0 is older: it has no =run --pull= and no =run-fill= agent, so a shard plan builds as the static shards alone, and =status= has no =--lines=.
 Release 0.12.3 is older: for a Slurm run its console names only the admission anchor, with no line for the allocation a phase is queued on or for the job and step a worker starts in.
 Release 0.11.2 is the last Rust release before the Zig 0.17.1 port on =zig-common=.
 Release 0.10.1 is older: it still wraps planned commands, module loading and admission checks in shell scripts instead of running =eb-pipeline exec= steps and Lmod's JSON interface, with no =[build_wrappers]= or =[environment]= isolation, and it has no =exec kvm=, so it cannot run a build inside a KVM guest.
