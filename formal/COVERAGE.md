@@ -288,7 +288,7 @@ The model checker reports that `FifoPeerStays` is violated.
 `pull_without_shard_plan_is_refused` states that `--pull` without `--shard-plan` is refused for either value of the role flag.
 `cpu_prerequisites_are_refused` states that a shard plan whose units do not share one role is refused.
 `one_kind_of_node_is_pulled` states that a shard plan of one kind of node is pulled.
-`without_pull_units_stay` states that a run without `--pull` keeps its units for every plan and every role flag.
+`without_pull_units_stay` states that `cmdRun` hands a run without `--pull` its units for every plan and every role flag; `defaultPull` decides after that, as the section on the default says.
 `reported_line_is_finalized` states that a reported line is finalized for either agent exit.
 `unreported_line_of_a_clean_agent_is_elsewhere` states that an unreported line of an agent that exits 0 is elsewhere.
 `unreported_line_of_a_failed_agent_names_the_agent` states that an unreported line of a failed agent names the agent.
@@ -329,7 +329,7 @@ A run id in that model is a sequence of characters, because the model checker do
 `PullNeedsShardPlan` requires `--pull` without `--shard-plan` to be refused.
 `CpuPrerequisitesRefused` requires a plan with CPU prerequisites to be refused.
 `OneKindOfNodeIsPulled` requires a plan of one kind of node to be pulled.
-`WithoutPullUnitsStay` requires a run without `--pull` to keep its units.
+`WithoutPullUnitsStay` requires `cmdRun` to hand a run without `--pull` its units.
 `ReportedLineIsFinalized` requires a reported line to be finalized.
 `UnreportedCleanAgentIsElsewhere` requires an unreported line of a clean agent to be elsewhere.
 `UnreportedFailedAgentNamesAgent` requires an unreported line of a failed agent to name the agent.
@@ -355,7 +355,7 @@ The good config sets every broken constant false.
 `formal/RunPull.cfg` generated 3072 initial states, 9216 states in all, and 6144 distinct states, at depth 2.
 Each `formal/RunPull-broken-*.cfg` sets one broken constant true, and the model checker reports a violation of the matching invariant.
 `formal/RunPull-broken-needs-plan.cfg` sets `PullWithoutPlan`, so `--pull` without `--shard-plan` becomes the agent.
-`formal/RunPull-broken-plain.cfg` sets `DropUnits`, so a run without `--pull` becomes the agent.
+`formal/RunPull-broken-plain.cfg` sets `DropUnits`, so `cmdRun` turns a run without `--pull` into the agent.
 `formal/RunPull-broken-cpu.cfg` sets `PullMixed`, so a plan with CPU prerequisites becomes the agent.
 `formal/RunPull-broken-agent.cfg` sets `KeepUnits`, so a plan of one kind of node stays as separate units.
 `formal/RunPull-broken-reported.cfg` sets `SkipReported`, so a reported line is elsewhere.
@@ -530,6 +530,18 @@ The model checker reports that `ResumeDisabledStops` is violated, and the finish
 The model checker reports that `ResumeReadsPrior` is violated, and the finished state has `phase = "opened"` and `prior = FALSE`.
 Each model-checker invocation passes `-noGenerateSpecTE`.
 `zig build formal -Dtla2tools=/path/to/tla2tools.jar --summary all` runs these checks.
+## Run pull by default
+
+`formal/RunDefaultPull.lean` covers `defaultPull` in `zig/run.zig` and the options `pull_units` and `default_pull_dir` that `cmdRun` in `zig/eb_pipeline.zig` sets.
+The model has five inputs: `--static`, whether the run has a shard plan, whether the run id is a worker name, whether the plan directory has `schedule.json`, and whether the units have more than one role.
+`static_units_stay` states that `--static` keeps the units for every other input.
+`unsharded_units_stay` states that a run with no shard plan keeps its units.
+`a_schedule_is_pulled_by_default` states that a sharded run with a worker name, a `schedule.json` and one role becomes the agent.
+`the_default_never_refuses` states that no input is refused: a plan that cannot be pulled builds as its units.
+`the_default_pulls_only_a_plan_it_can` states that the agent is chosen for that one combination of inputs and no other.
+`formal/RunDefaultPull-broken-static.lean` leaves `--static` out of the decision, and Lean rejects `static_units_stay`.
+The Temporal Logic of Actions model of `formal/RunPull.tla` covers the `--pull` flag and does not model this default.
+
 ## Slurm worker status
 
 `formal/WorkerStatus.lean` covers `wraps`, `Watch.poll` and `Watch.reminderDue` in `zig/worker_status.zig`, and `Scope.launchRouted` in `zig/resolve.zig`.

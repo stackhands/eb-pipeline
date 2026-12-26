@@ -455,6 +455,8 @@ pub fn build(b: *std.Build) void {
         lean_pull.expectStdOutMatch("Tactic `decide` proved");
         formal.dependOn(&lean_pull.step);
     }
+    addListingLean(b, formal, &lean_install.step, "RunDefaultPull.lean", false);
+    addDecideLean(b, formal, &lean_install.step, "RunDefaultPull-broken-static.lean");
     addListingLean(b, formal, &lean_install.step, "ResumePreview.lean", false);
     addListingLean(b, formal, &lean_install.step, "WorkerStatus.lean", false);
     addListingLean(b, formal, &lean_install.step, "WorkerLines.lean", false);
