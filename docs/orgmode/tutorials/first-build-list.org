@@ -39,7 +39,7 @@ eb-pipeline --version
 #+end_src
 
 #+begin_example
-eb-pipeline 0.13.0
+eb-pipeline 0.14.0
 #+end_example
 
 ** Make a directory to work in

@@ -4,6 +4,86 @@ All notable changes to this project are documented here.
 
 <!-- towncrier release notes start -->
 
+## 0.14.0 (2026-12-26)
+
+### Features
+
+- `eb-pipeline run --dry-run --resume-result FILE` prints a resume preview, one `[resume] UNIT: skip` or `[resume] UNIT: rebuild` line for each unit.
+  The preview runs `eb-stack stack order --hashes-out` and any configured shard planner.
+  It starts no source fetch and no build, and it writes no result file, metrics file or summary.
+  It leaves `eb-stack stack oom` off, and it leaves the admission job id unread.
+  A preview shard plan goes under `.resume-preview/RUN_ID-resume-preview` in the shard directory.
+- `eb-pipeline run-fill` is a hidden node agent beside `run-batch`. It asks `eb-stack stack fill` for the tasks that fit the cores, the memory and the time a node's allocation has, starts each with `EASYBUILD_PARALLEL` set to the core count of the answer and a build path of its own, reports the tasks that ended on its next call, renews the node's lease, and writes a report of the `run-batch` shape after each task. It leaves when every task built or none can start.
+- `eb-pipeline run-fill` without `--spec` builds straight from the `schedule.json` of the plan directory: each task is one `eb` call with the arguments of its line, logged under `--log-dir`. A job script starts the agent with no other file. With `--walltime-s`, the agent leaves once the allocation has no time for another task. The how-to "Fill a node from a schedule" has the job script and every option.
+- `eb-pipeline status --lines` prints each package whose status is not success under its target, with the easyconfig, the status and the log.
+  The run line and the target line stay.
+  `--format json --lines` keeps one JSON status document and adds those packages as `lines` on each listed target.
+  `--lines` combines with `--target`, `--last` and `--problems-only`.
+- `run --shard-plan DIR --pull` builds a shard plan through the node agent.
+  The build step is one allocation in which `run-fill` asks `eb-stack stack fill` what to start and on how many cores.
+  Each task runs the command the run would start for that line, and the run finalizes each line from the agent's report.
+  A line another node built is `skipped` with a note.
+  `run-fill` takes its cores from `SLURM_CPUS_ON_NODE` or the cores it may run on, and its memory from `SLURM_MEM_PER_NODE`, when `--cores` and `--mem-mb` are absent.
+  A plan with CPU prerequisites is refused.
+  `--pull` without `--shard-plan` is refused.
+  A line that no task of `schedule.json` names is refused.
+  A task of `schedule.json` that names two lines of this run is refused.
+  An absent core count is at least 1 core and at most 4294967295.
+  On Linux the cores the process may run on are the bits set in its affinity mask.
+  A memory size of 0 from the allocation is omitted, and an explicit `--mem-mb 0` is kept.
+  `--pull` refuses a `--run-id` longer than 64 characters, or one with a character other than a letter, a digit, `.`, `_` and `-`.
+  The pulled unit reserves the sum of the footprints that are present, and one default footprint for each unit that has none.
+
+### Fixes
+
+- Watch, admission, rotation, install, easyblocks, metrics and repository locks open without waiting on a FIFO.
+  A lock that is not a regular file is refused.
+  `collect` opens a reaped staging lock the same way.
+  `Staging.open` keeps `O_EXCL` and uses that open.
+- `check --stack-checks` combines check statuses in the run-summary order.
+  The order is 130, then 143, then 2, then 1, then 78, then the first other status, then 75.
+  A status outside that list keeps the first such status, ahead of 75.
+  A Zig test measures that order with a separate rank table.
+- `metrics` refuses a `duration_seconds` outside a finite non-negative count below `2^64`.
+  That is the bound a later summary keeps.
+- `record` opens `.summary.lock` without waiting on a FIFO and refuses a lock that is not a regular file.
+  `openLock` classifies an existing lock with `O_PATH` and does not join a FIFO at that name.
+- `run` refuses a materialized local list whose line carries options its build-list line lacks: a local line drops `--from-commit` and adds one `--robot-paths`, and the option policy in `[list]` now covers what `eb` receives. `--run-id` and `EB_PIPELINE_RUN_ID` are one directory name (letters, digits and `. _ - + : @`, starting with a letter or digit), so a run id with a `/` or a leading `.` is refused in place of naming a shard directory elsewhere.
+- `status` keeps a `summary.json` whose `exit_code` is outside i32.
+  A later `run` keeps that file and names the field.
+  `duration_seconds` must stay inside a finite non-negative 64-bit count.
+- `status` refuses a `summary.json` that is a symbolic link.
+  A later `run` refuses that link the same way.
+  The error says the output path is a symbolic link.
+- `zig build formal` runs `lean --version` in `formal/` before any Lean run.
+  Each Lean run waits for that install run to exit 0.
+
+### Documentation
+
+- A later `run` that finds a symbolic link at `summary.json` fails and does not replace that link.
+  The status line for that run says the output path is a symbolic link.
+- The reference page names `summary.json` when it describes a symbolic link.
+  The status section names an `exit_code` outside a 32-bit signed integer.
+  Tests cover an `exit_code` wider than a 64-bit signed integer and a non-finite `duration_seconds`.
+
+### Miscellaneous
+
+- Lean 4 checks the listing-type decision in `status`.
+  A Temporal Logic of Actions model checks that same decision.
+- The summary formal models and the private summary helpers no longer carry comments that restate the code.
+- `formal/broken/LeanInstallOk.lean` blocks a Lean run after the install run exits 0.
+- `status` reads each run directory's type from the directory listing.
+  A directory the listing already typed stays in the list without another stat.
+  `status` stats a run directory when the listing type is unknown.
+  A known file or symbolic link stays out of the list without a stat.
+  The README, the contributing page and `formal/COVERAGE.md` say how to run `zig build formal` and what it needs.
+- `zig build formal` checks `combinedCode` with Lean 4 and a Temporal Logic of Actions model.
+- `zig build formal` checks `fitI32`, `durationFits`, and `openSummary`.
+  Lean shows that a finite duration from zero to below `2^64` is accepted.
+- `zig build formal` checks the result duration bound.
+  Lean 4 and a Temporal Logic of Actions model both cover that bound.
+
+
 ## 0.13.0 (2026-12-21)
 
 ### Features
