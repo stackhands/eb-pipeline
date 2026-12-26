@@ -1193,3 +1193,38 @@ The depth of that search is 2.
 `formal/Words-broken-split.cfg` violates `PlainTokenKept`.
 `formal/Words-broken-shell.cfg` violates `ShellNamed`.
 `formal/Words-broken-lmod.cfg` violates `LmodStatusRead`.
+
+`formal/RunLocked.lean` covers `decide`, `identity`, `attestAgrees` and `sameRendering` in `zig/locked.zig`.
+`locked_accepts_only_matching` says a locked run proceeds exactly when the plan and the input record agree.
+`locked_refuses_difference` says a locked run refuses a plan that differs.
+`locked_refuses_input_change` says a locked run refuses an input record that differs.
+`unlocked_always_proceeds` says a run without `--locked` is never refused by the lock.
+`absent_run_id_adopts_saved` says a locked run without `--run-id` takes the saved run id.
+`absent_stamp_adopts_saved` says a locked run without `--log-stamp` takes the saved `log_dir` time.
+`given_run_id_stays` and `given_stamp_stays` say `--run-id` and `--log-stamp` keep their given values.
+`unlocked_absent_identity_uses_clock` says a run without `--locked` keeps the clock defaults.
+`saved_record_must_agree` says a saved input record agrees only with the same record.
+`either_worker_rendering_matches` says the live or the dry-run rendering of the plan matches.
+`formal/ComparatorChallenges/RunLocked.lean` states the same eleven theorems.
+Each of the eleven `formal/RunLocked-broken-*.lean` files changes one definition and keeps one theorem.
+
+`formal/RunLocked.tla` models the same decisions.
+It also models the order of the lock check, `--verify-install` and the phases.
+`ExecutedOnlyWhenAccepted` says a phase starts only after the lock accepted.
+`DifferenceIsRefused` says a locked run whose plan differs is refused.
+`InputChangeIsRefused` says a locked run whose input record differs is refused.
+`RefusalWritesNothing` says a refused lock starts nothing and writes nothing.
+`UnlockedIsNotRefused` says a run without `--locked` is not refused by the lock.
+`AbsentIdentityIsSaved` says an absent `--run-id` or `--log-stamp` comes from the saved plan.
+`GivenIdentityIsKept` says a given `--run-id` or `--log-stamp` stays.
+`formal/RunLocked.cfg` satisfies `TypeOK` and these seven properties.
+The model checker finds 32 initial states, 148 generated states and 116 distinct states.
+The depth of that search is 4.
+`formal/RunLocked-broken-type.cfg` violates `TypeOK`.
+`formal/RunLocked-broken-early.cfg` violates `ExecutedOnlyWhenAccepted`.
+`formal/RunLocked-broken-differ.cfg` violates `DifferenceIsRefused`.
+`formal/RunLocked-broken-record.cfg` violates `InputChangeIsRefused`.
+`formal/RunLocked-broken-write.cfg` violates `RefusalWritesNothing`.
+`formal/RunLocked-broken-unlocked.cfg` violates `UnlockedIsNotRefused`.
+`formal/RunLocked-broken-clock.cfg` violates `AbsentIdentityIsSaved`.
+`formal/RunLocked-broken-given.cfg` violates `GivenIdentityIsKept`.

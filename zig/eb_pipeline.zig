@@ -40,6 +40,7 @@ const audit_mod = @import("audit.zig");
 const closure_mod = @import("closure.zig");
 const completions_mod = @import("completions.zig");
 const run_mod = @import("run.zig");
+const locked_mod = @import("locked.zig");
 const watch_mod = @import("watch.zig");
 const eessi_mod = @import("eessi.zig");
 const anchor_mod = @import("anchor.zig");
@@ -1750,6 +1751,7 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
     var oom_node: ?[]const u8 = null;
     var summary_path: ?[]const u8 = null;
     var resume_result: ?[]const u8 = null;
+    var locked_path: ?[]const u8 = null;
     var verify_install = false;
     var check_licences = false;
     var check_built_sources = false;
@@ -1759,7 +1761,7 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
     while (i < args.len) : (i += 1) {
         const arg = args[i];
         if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
-            _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline run [OPTIONS] --site <SITE> --target <TARGET> --build-type <BUILD_TYPE>\n\nOptions:\n      --site <SITE>              Site file [env: EB_PIPELINE_SITE=]\n      --list <LIST>              Build list or easystack [env: EB_PIPELINE_LIST=]\n      --package-plan <DIR>       Package plan directory\n      --verify-package-plan      Verify package plan checksums\n      --target <TARGET>          Target name [env: EB_PIPELINE_TARGET=]\n      --build-type <BUILD_TYPE>  Build type [env: EB_PIPELINE_BUILD_TYPE=]\n      --run-id <RUN_ID>          Run identifier [env: EB_PIPELINE_RUN_ID=]\n      --log-stamp <LOG_STAMP>    Log directory stamp [env: EB_PIPELINE_LOG_STAMP=]\n      --result <FILE>            Write run result JSON to FILE\n      --plan-out <FILE>          Write plan JSON to FILE before running\n      --metrics-file <FILE>      Write Prometheus metrics textfile to FILE\n      --shard-plan <DIR>         Precomputed shard plan directory\n      --pull                     Build the --shard-plan through a node agent that pulls tasks; a plan that cannot be pulled is refused\n      --static                   Build a shard plan as its units; without it a plan with schedule.json is pulled\n      --dry-run                  Print planned commands without executing; with --resume-result, print a resume preview\n      --oom-preflight            Check for known OOM recipes before building\n      --node <SPEC>              Node memory spec for --oom-preflight\n      --summary <FILE>           Append one row per line of the result to FILE\n      --resume-result <FILE>     Resume from a previous run result JSON; with --dry-run, print a resume preview\n      --verify-install           Verify installed binaries before starting\n      --check-licences           Run check --licences before starting\n      --check-built-sources      Run check --built-sources before starting\n      --offline-bundle <DIR>     Offline bundle directory\n      --require-offline          Refuse to run without an offline bundle\n      --force <EASYCONFIG>       Add -f to lines starting with this easyconfig name\n  -h, --help                     Print help\n");
+            _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline run [OPTIONS] --site <SITE> --target <TARGET> --build-type <BUILD_TYPE>\n\nOptions:\n      --site <SITE>              Site file [env: EB_PIPELINE_SITE=]\n      --list <LIST>              Build list or easystack [env: EB_PIPELINE_LIST=]\n      --package-plan <DIR>       Package plan directory\n      --verify-package-plan      Verify package plan checksums\n      --target <TARGET>          Target name [env: EB_PIPELINE_TARGET=]\n      --build-type <BUILD_TYPE>  Build type [env: EB_PIPELINE_BUILD_TYPE=]\n      --run-id <RUN_ID>          Run identifier [env: EB_PIPELINE_RUN_ID=]\n      --log-stamp <LOG_STAMP>    Log directory stamp [env: EB_PIPELINE_LOG_STAMP=]\n      --result <FILE>            Write run result JSON to FILE\n      --plan-out <FILE>          Write plan JSON to FILE before running\n      --locked <PLAN>            Run only the plan saved in PLAN; exit 78 and write nothing when the plan or input record differs\n      --metrics-file <FILE>      Write Prometheus metrics textfile to FILE\n      --shard-plan <DIR>         Precomputed shard plan directory\n      --pull                     Build the --shard-plan through a node agent that pulls tasks; a plan that cannot be pulled is refused\n      --static                   Build a shard plan as its units; without it a plan with schedule.json is pulled\n      --dry-run                  Print planned commands without executing; with --resume-result, print a resume preview\n      --oom-preflight            Check for known OOM recipes before building\n      --node <SPEC>              Node memory spec for --oom-preflight\n      --summary <FILE>           Append one row per line of the result to FILE\n      --resume-result <FILE>     Resume from a previous run result JSON; with --dry-run, print a resume preview\n      --verify-install           Verify installed binaries before starting\n      --check-licences           Run check --licences before starting\n      --check-built-sources      Run check --built-sources before starting\n      --offline-bundle <DIR>     Offline bundle directory\n      --require-offline          Refuse to run without an offline bundle\n      --force <EASYCONFIG>       Add -f to lines starting with this easyconfig name\n  -h, --help                     Print help\n");
             return eb.Exit.ok;
         } else if (matchFlagName(arg, "--site")) {
             site_path = takeFlagVal(args, &i, "--site") orelse return failUsage("--site requires a value");
@@ -1787,6 +1789,8 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
             result_path = takeFlagVal(args, &i, "--result") orelse return failUsage("--result requires a value");
         } else if (matchFlagName(arg, "--plan-out")) {
             plan_out = takeFlagVal(args, &i, "--plan-out") orelse return failUsage("--plan-out requires a value");
+        } else if (matchFlagName(arg, "--locked")) {
+            locked_path = takeFlagVal(args, &i, "--locked") orelse return failUsage("--locked requires a value");
         } else if (matchFlagName(arg, "--metrics-file")) {
             metrics_file = takeFlagVal(args, &i, "--metrics-file") orelse return failUsage("--metrics-file requires a value");
         } else if (matchFlagName(arg, "--shard-plan")) {
@@ -1829,6 +1833,7 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
             .{ .option = "--package-plan", .path = pkg_plan_path },
             .{ .option = "--result", .path = result_path },
             .{ .option = "--resume-result", .path = resume_result },
+            .{ .option = "--locked", .path = locked_path },
         };
         if (try eb.refuseOutputAlias(a, "--summary", sum, &sum_inputs)) |e| return failUsage(e);
     }
@@ -1847,7 +1852,16 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
     const tn = target_name orelse return failUsage("the following required arguments were not provided:\n  --target <TARGET>");
     const bt = build_type orelse return failUsage("the following required arguments were not provided:\n  --build-type <BUILD_TYPE>");
 
-    if (try runGates(a, sp, verify_install, check_licences, check_built_sources, env_map, envp)) |refused| {
+    var saved_plan: ?locked_mod.Saved = null;
+    var gates: ?PendingGates = null;
+    if (locked_path) |lp| {
+        if (std.mem.eql(u8, lp, "-")) return failUsage("--locked must name a file");
+        switch (try locked_mod.load(a, lp)) {
+            .ok => |sv| saved_plan = sv,
+            .err => |f| return failWith(f.code, f.msg),
+        }
+        gates = .{ .verify_install = verify_install, .licences = check_licences, .built_sources = check_built_sources };
+    } else if (try runGates(a, sp, verify_install, check_licences, check_built_sources, env_map, envp)) |refused| {
         return refused;
     }
 
@@ -1874,6 +1888,8 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
         oom_node,
         resume_result,
         force_list.items,
+        if (saved_plan) |*sv| sv else null,
+        gates,
         env_map,
         envp,
     );
@@ -1886,6 +1902,13 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
     }
     return code;
 }
+
+/// The gates of `run` that a locked run holds back until its plan matches.
+const PendingGates = struct {
+    verify_install: bool,
+    licences: bool,
+    built_sources: bool,
+};
 
 fn cmdRunInner(
     a: Allocator,
@@ -1909,6 +1932,8 @@ fn cmdRunInner(
     oom_node: ?[]const u8,
     resume_result: ?[]const u8,
     force_list: []const []const u8,
+    saved_plan: ?*const locked_mod.Saved,
+    gates: ?PendingGates,
     init_env_map: zc.env.Env,
     init_envp: zc.proc.Envp,
 ) !u8 {
@@ -1934,6 +1959,7 @@ fn cmdRunInner(
             .{ .option = "--result", .path = result_path },
             .{ .option = "--metrics-file", .path = metrics_file },
             .{ .option = "--resume-result", .path = resume_result },
+            .{ .option = "--locked", .path = if (saved_plan) |sv| sv.path else null },
         };
         if (try eb.refuseOutputAlias(a, "--plan-out", po, &po_inputs)) |e| return failUsage(e);
     }
@@ -1943,6 +1969,7 @@ fn cmdRunInner(
             .{ .option = "--list", .path = list_path },
             .{ .option = "--result", .path = result_path },
             .{ .option = "--resume-result", .path = resume_result },
+            .{ .option = "--locked", .path = if (saved_plan) |sv| sv.path else null },
         };
         if (try eb.refuseOutputAlias(a, "--metrics-file", mf, &mf_inputs)) |e| return failUsage(e);
     }
@@ -1952,6 +1979,7 @@ fn cmdRunInner(
         .{ .option = "--package-plan", .path = pkg_plan_path },
         .{ .option = "--offline-bundle", .path = offline_bundle },
         .{ .option = "--shard-plan", .path = shard_plan },
+        .{ .option = "--locked", .path = if (saved_plan) |sv| sv.path else null },
     };
     // `--resume-result` may name the same file as `--result`: it is read
     // first, then replaced atomically. It stays distinct from `--plan-out`
@@ -2098,8 +2126,9 @@ fn cmdRunInner(
         return failUsage(try std.fmt.allocPrint(a, "input {s} holds no lines", .{input_name}));
     }
 
-    const eff_stamp = log_stamp orelse try eb.nowUtcStamp(a);
-    const eff_run_id = run_id orelse eff_stamp;
+    const locked_id: ?locked_mod.Identity = if (saved_plan != null) locked_mod.identity(run_id, log_stamp, saved_plan, "") else null;
+    const eff_stamp = if (locked_id) |id| id.log_stamp else log_stamp orelse try eb.nowUtcStamp(a);
+    const eff_run_id = if (locked_id) |id| id.run_id else run_id orelse eff_stamp;
     const self_bin = try eb.selfExeOrDefault(a);
 
     var planner: plan_mod.Planner = .{
@@ -2150,6 +2179,38 @@ fn cmdRunInner(
         .err => |msg| return failUsage(msg),
     } else read_units;
 
+    var prior_val: ?resume_mod.Prior = null;
+    var resume_refused: ?[]const u8 = null;
+    if (saved_plan) |sv| {
+        if (resume_result) |rp| {
+            switch (try resume_mod.load(a, rp)) {
+                .ok => |p| prior_val = p,
+                .err => |e| {
+                    if (e.code == eb.Exit.refused) {
+                        resume_refused = e.msg;
+                    } else {
+                        return failWith(e.code, e.msg);
+                    }
+                },
+            }
+        }
+        // A resume that is already refused still has to match the saved plan,
+        // or that refusal reaches the admission anchor and writes a result.
+        const planned = switch (try plan_mod.buildPlan(a, &planner, lines, saved_units)) {
+            .ok => |pl| pl,
+            .err => |f| return failWith(f.code, f.msg),
+        };
+        switch (try locked_mod.check(a, sv, &planner, lines, saved_units, &planned, env_map, envp)) {
+            .ok => {},
+            .err => |f| return failWith(f.code, f.msg),
+        }
+        if (gates) |g| {
+            if (try runGates(a, sp, g.verify_install, g.licences, g.built_sources, env_map, envp)) |refused| {
+                return refused;
+            }
+        }
+    }
+
     run_mod.installHandlers();
 
     // The admission anchor lives as long as this function: cancelling it on exit.
@@ -2191,9 +2252,7 @@ fn cmdRunInner(
     else
         null;
 
-    var prior_val: ?resume_mod.Prior = null;
-    var resume_refused: ?[]const u8 = null;
-    if (resume_result) |rp| {
+    if (if (saved_plan == null) resume_result else null) |rp| {
         switch (try resume_mod.load(a, rp)) {
             .ok => |p| prior_val = p,
             .err => |e| {
@@ -2218,6 +2277,7 @@ fn cmdRunInner(
         .resume_prior = if (prior_val) |*pv| pv else null,
         .resume_refused = resume_refused,
         .plan_out = plan_out,
+        .locked = saved_plan,
         .site_path = sp,
         .list_path = list_path,
     }, env_map, envp);
@@ -2225,6 +2285,7 @@ fn cmdRunInner(
     if (res.message) |m| {
         eb.logPrint("ERROR [run] {s}: {s}", .{ tn, m });
     }
+    if (res.lock_refused) return @intCast(@mod(res.exit_code, 256));
 
     if (!dry_run and res.exit_code == 0) {
         if (s.sbomOn()) |conf| {
@@ -3772,6 +3833,189 @@ fn cmdRunFill(a: Allocator, args: []const []const u8, env_map: zc.env.Env) !u8 {
     };
 }
 
+fn writeOwned(a: Allocator, path: []const u8, body: []const u8) !void {
+    if (try eb.writeAtomic(a, path, body)) |e| {
+        std.debug.print("cannot write {s}: {s}\n", .{ path, e });
+        return error.TestUnexpectedResult;
+    }
+}
+
+fn absent(path: []const u8) !void {
+    try std.testing.expect(fileIdentity(path) == null);
+}
+
+test "run --locked compares the plan before resume, gates and output files" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const envp: zc.proc.Envp = @ptrCast(std.c.environ);
+    const env_map = zc.env.Env.fromEnvp(envp);
+
+    const root = try std.fmt.allocPrint(a, "/tmp/eb-pipeline-run-locked-{d}-{d}", .{ linux.getpid(), eb.monoNanos() });
+    const logs = try std.fs.path.join(a, &.{ root, "logs" });
+    try native_exec.mkdirAllNative(a, logs);
+    try native_exec.mkdirAllNative(a, try std.fs.path.join(a, &.{ root, "scratch" }));
+    try native_exec.mkdirAllNative(a, try std.fs.path.join(a, &.{ root, "ecs" }));
+
+    const site_path = try std.fs.path.join(a, &.{ root, "site.toml" });
+    const list_path = try std.fs.path.join(a, &.{ root, "build.list" });
+    const plan_path = try std.fs.path.join(a, &.{ root, "plan.json" });
+    const attested_path = try std.fs.path.join(a, &.{ root, "attested.json" });
+    const result_path = try std.fs.path.join(a, &.{ root, "result.json" });
+    const metrics_path = try std.fs.path.join(a, &.{ root, "metrics.txt" });
+    const summary_path = try std.fs.path.join(a, &.{ root, "summary.txt" });
+    const resume_path = try std.fs.path.join(a, &.{ root, "resume.json" });
+
+    const site = try std.fmt.allocPrint(a,
+        \\schema_version = 1
+        \\kind = "site"
+        \\
+        \\[site]
+        \\name = "example"
+        \\
+        \\[scheduler]
+        \\kind = "local"
+        \\
+        \\[[targets]]
+        \\name = "cpu"
+        \\
+        \\[filesystems]
+        \\scratch = "{s}/scratch"
+        \\tmp = "{s}/scratch/tmp"
+        \\build_path = "{s}/scratch/build"
+        \\install_root = "{s}/software"
+        \\log_root = "{s}/logs"
+        \\
+        \\[resume]
+        \\enabled = true
+        \\easyconfigs = ["{s}/ecs"]
+        \\
+    , .{ root, root, root, root, root, root });
+    try writeOwned(a, site_path, site);
+    try writeOwned(a, list_path, "Example-1.0.eb\n");
+    try writeOwned(a, resume_path, "{\"kind\":\"result\",\"schema_version\":1}\n");
+
+    const saved = try cmdRun(a, &.{
+        "--site",       site_path,
+        "--list",       list_path,
+        "--target",     "cpu",
+        "--build-type", "production",
+        "--run-id",     "nightly",
+        "--log-stamp",  "20261117_090000",
+        "--dry-run",    "--plan-out",
+        plan_path,
+    }, env_map, envp);
+    try std.testing.expectEqual(eb.Exit.ok, saved);
+
+    // No --run-id and no --log-stamp: the locked run takes both from the saved plan.
+    const again = try cmdRun(a, &.{
+        "--site",       site_path,
+        "--list",       list_path,
+        "--target",     "cpu",
+        "--build-type", "production",
+        "--dry-run",    "--locked",
+        plan_path,
+    }, env_map, envp);
+    try std.testing.expectEqual(eb.Exit.ok, again);
+
+    try writeOwned(a, list_path, "Example-1.1.eb\n");
+    const differed = try cmdRun(a, &.{
+        "--site",       site_path,
+        "--list",       list_path,
+        "--target",     "cpu",
+        "--build-type", "production",
+        "--dry-run",    "--locked",
+        plan_path,      "--result",
+        result_path,    "--metrics-file",
+        metrics_path,   "--summary",
+        summary_path,   "--verify-install",
+    }, env_map, envp);
+    try std.testing.expectEqual(eb.Exit.refused, differed);
+    try absent(result_path);
+    try absent(metrics_path);
+    try absent(summary_path);
+
+    // The resume file is refused, and the plan still differs, so nothing is written.
+    const resume_differs = try cmdRun(a, &.{
+        "--site",          site_path,
+        "--list",          list_path,
+        "--target",        "cpu",
+        "--build-type",    "production",
+        "--locked",        plan_path,
+        "--resume-result", resume_path,
+        "--result",        result_path,
+        "--metrics-file",  metrics_path,
+        "--summary",       summary_path,
+    }, env_map, envp);
+    try std.testing.expectEqual(eb.Exit.refused, resume_differs);
+    try absent(result_path);
+    try absent(metrics_path);
+    try absent(summary_path);
+
+    try writeOwned(a, list_path, "Example-1.0.eb\n");
+    const resume_matches = try cmdRun(a, &.{
+        "--site",          site_path,
+        "--list",          list_path,
+        "--target",        "cpu",
+        "--build-type",    "production",
+        "--locked",        plan_path,
+        "--resume-result", resume_path,
+        "--result",        result_path,
+    }, env_map, envp);
+    try std.testing.expectEqual(eb.Exit.refused, resume_matches);
+    const written = try eb.readTextFile(a, result_path, 4 * 1024 * 1024);
+    try std.testing.expect(std.mem.indexOf(u8, written, "input_digest") != null);
+
+    // A matching plan still runs --verify-install, which this site cannot satisfy.
+    const verified = try cmdRun(a, &.{
+        "--site",       site_path,
+        "--list",       list_path,
+        "--target",     "cpu",
+        "--build-type", "production",
+        "--dry-run",    "--locked",
+        plan_path,      "--verify-install",
+    }, env_map, envp);
+    try std.testing.expectEqual(eb.Exit.refused, verified);
+
+    const pulled = try cmdRun(a, &.{
+        "--site",       site_path,
+        "--list",       list_path,
+        "--target",     "cpu",
+        "--build-type", "production",
+        "--dry-run",    "--locked",
+        plan_path,      "--pull",
+    }, env_map, envp);
+    try std.testing.expectEqual(eb.Exit.usage, pulled);
+
+    const aliased = try cmdRun(a, &.{
+        "--site",       site_path,
+        "--list",       list_path,
+        "--target",     "cpu",
+        "--build-type", "production",
+        "--dry-run",    "--locked",
+        plan_path,      "--plan-out",
+        plan_path,
+    }, env_map, envp);
+    try std.testing.expectEqual(eb.Exit.usage, aliased);
+    const kept = try eb.readTextFile(a, plan_path, 4 * 1024 * 1024);
+    try std.testing.expect(std.mem.indexOf(u8, kept, "\"kind\": \"plan\"") != null);
+
+    const attested = try std.mem.replaceOwned(u8, a, kept, ",\n  \"kind\": ", ",\n  \"input_attestation\": {\"proof\": {}, \"record_sha256\": \"ab\"},\n  \"kind\": ");
+    try writeOwned(a, attested_path, attested);
+    const attest_result = try std.fs.path.join(a, &.{ root, "attest-result.json" });
+    const attest_refused = try cmdRun(a, &.{
+        "--site",       site_path,
+        "--list",       list_path,
+        "--target",     "cpu",
+        "--build-type", "production",
+        "--dry-run",    "--locked",
+        attested_path,  "--result",
+        attest_result,
+    }, env_map, envp);
+    try std.testing.expectEqual(eb.Exit.refused, attest_refused);
+    try absent(attest_result);
+}
+
 test "import all Phase 4A/4B modules for unit test discovery" {
     _ = schema;
     _ = templates;
@@ -3790,6 +4034,7 @@ test "import all Phase 4A/4B modules for unit test discovery" {
     _ = sbom_mod;
     _ = staging_mod;
     _ = resume_mod;
+    _ = locked_mod;
     _ = offline_mod;
     _ = batch_mod;
     _ = fill_mod;

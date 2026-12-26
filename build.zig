@@ -108,6 +108,48 @@ fn fuzzModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     });
 }
 
+fn lockedFuzzModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, build_options_mod: *std.Build.Module) *std.Build.Module {
+    const common = b.dependency("zig_common", .{ .target = target, .optimize = optimize });
+    const zig_common_mod = common.module("zig_common");
+    const shared_mod = b.createModule(.{
+        .root_source_file = b.path("zig/common.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "zig_common", .module = zig_common_mod },
+            .{ .name = "build_options", .module = build_options_mod },
+        },
+    });
+    const list_mod = b.createModule(.{
+        .root_source_file = b.path("zig/list.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const easystack_mod = b.createModule(.{
+        .root_source_file = b.path("zig/easystack.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "zig_common", .module = zig_common_mod },
+            .{ .name = "eb_common", .module = shared_mod },
+            .{ .name = "list", .module = list_mod },
+        },
+    });
+    return b.createModule(.{
+        .root_source_file = b.path("zig/fuzz_locked.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "zig_common", .module = zig_common_mod },
+            .{ .name = "build_options", .module = build_options_mod },
+            .{ .name = "eb_common", .module = shared_mod },
+            .{ .name = "list", .module = list_mod },
+            .{ .name = "easystack", .module = easystack_mod },
+        },
+    });
+}
+
 // FuzzInputs imports ComparatorChallenges.Model.
 // `lake lean` builds that import. Plain `lean` does not search the package.
 fn addLakeLean(b: *std.Build, step: *std.Build.Step, install: *std.Build.Step, file: []const u8) void {
@@ -1023,6 +1065,31 @@ pub fn build(b: *std.Build) void {
     addListingTlc(b, formal, tla_jar, "formal/Words.tla", "formal/Words-broken-shell.cfg", ".zig-cache/tlc-words-shell", 12, "Invariant ShellNamed is violated");
     addListingTlc(b, formal, tla_jar, "formal/Words.tla", "formal/Words-broken-lmod.cfg", ".zig-cache/tlc-words-lmod", 12, "Invariant LmodStatusRead is violated");
 
+    addLakeLean(b, formal, &lean_install.step, "RunLocked.lean");
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/RunLocked.lean");
+    for ([_][]const u8{
+        "RunLocked-broken-accept.lean",
+        "RunLocked-broken-differ.lean",
+        "RunLocked-broken-record.lean",
+        "RunLocked-broken-unlocked.lean",
+        "RunLocked-broken-runid.lean",
+        "RunLocked-broken-givenid.lean",
+        "RunLocked-broken-stamp.lean",
+        "RunLocked-broken-givenstamp.lean",
+        "RunLocked-broken-clock.lean",
+        "RunLocked-broken-attest.lean",
+        "RunLocked-broken-render.lean",
+    }) |file| addDecideLean(b, formal, &lean_install.step, file);
+    addListingTlc(b, formal, tla_jar, "formal/RunLocked.tla", "formal/RunLocked.cfg", ".zig-cache/tlc-run-locked", 0, "Model checking completed. No error has been found.");
+    addListingTlc(b, formal, tla_jar, "formal/RunLocked.tla", "formal/RunLocked-broken-type.cfg", ".zig-cache/tlc-run-locked-type", 12, "Invariant TypeOK is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunLocked.tla", "formal/RunLocked-broken-early.cfg", ".zig-cache/tlc-run-locked-early", 12, "Invariant ExecutedOnlyWhenAccepted is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunLocked.tla", "formal/RunLocked-broken-differ.cfg", ".zig-cache/tlc-run-locked-differ", 12, "Invariant DifferenceIsRefused is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunLocked.tla", "formal/RunLocked-broken-record.cfg", ".zig-cache/tlc-run-locked-record", 12, "Invariant InputChangeIsRefused is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunLocked.tla", "formal/RunLocked-broken-write.cfg", ".zig-cache/tlc-run-locked-write", 12, "Invariant RefusalWritesNothing is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunLocked.tla", "formal/RunLocked-broken-unlocked.cfg", ".zig-cache/tlc-run-locked-unlocked", 12, "Invariant UnlockedIsNotRefused is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunLocked.tla", "formal/RunLocked-broken-clock.cfg", ".zig-cache/tlc-run-locked-clock", 12, "Invariant AbsentIdentityIsSaved is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunLocked.tla", "formal/RunLocked-broken-given.cfg", ".zig-cache/tlc-run-locked-given", 12, "Invariant GivenIdentityIsKept is violated");
+
     const comparator_mode = b.option([]const u8, "comparator-mode", "auto, comparator or fallback") orelse "auto";
     if (!std.mem.eql(u8, comparator_mode, "auto") and !std.mem.eql(u8, comparator_mode, "comparator") and !std.mem.eql(u8, comparator_mode, "fallback")) {
         std.debug.print("-Dcomparator-mode must be auto, comparator or fallback, found {s}\n", .{comparator_mode});
@@ -1069,12 +1136,26 @@ pub fn build(b: *std.Build) void {
     }
     const fuzz_replay = b.addTest(.{ .root_module = fuzzModule(b, target, optimize, build_options_mod) });
     test_step.dependOn(&b.addRunArtifact(fuzz_replay).step);
+    const locked_replay = b.addTest(.{ .root_module = lockedFuzzModule(b, target, optimize, build_options_mod), .use_llvm = true });
+    test_step.dependOn(&b.addRunArtifact(locked_replay).step);
+    const locked_cli_mod = b.createModule(.{
+        .root_source_file = b.path("zig/locked_cli.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    const run_locked_cli = b.addRunArtifact(b.addTest(.{ .root_module = locked_cli_mod }));
+    run_locked_cli.step.dependOn(&b.addInstallArtifact(pipeline_exe, .{}).step);
+    test_step.dependOn(&run_locked_cli.step);
 
     // Debug mode in Zig 0.17.1 can stop the fuzzer with "pcs_len was zero",
     // so the fuzz tests are compiled in safe optimization.
     const fuzz_tests = b.addTest(.{ .root_module = fuzzModule(b, target, .safe, build_options_mod) });
     const run_fuzz_tests = b.addRunArtifact(fuzz_tests);
-    b.step("fuzz-tests", "Run the fuzz tests in safe optimization, fuzzing under --fuzz").dependOn(&run_fuzz_tests.step);
+    const fuzz_step = b.step("fuzz-tests", "Run the fuzz tests in safe optimization, fuzzing under --fuzz");
+    fuzz_step.dependOn(&run_fuzz_tests.step);
+    const locked_fuzz = b.addTest(.{ .root_module = lockedFuzzModule(b, target, .safe, build_options_mod), .use_llvm = true });
+    fuzz_step.dependOn(&b.addRunArtifact(locked_fuzz).step);
 
     const fuzz_limit = b.option(u32, "fuzz-limit", "Iterations of zig build fuzz, from 1 to 1000000") orelse 1000;
     if (fuzz_limit == 0 or fuzz_limit > 1_000_000) {

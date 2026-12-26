@@ -1,0 +1,54 @@
+#+TITLE: Run a saved plan
+#+OPTIONS: toc:nil todo:nil num:nil author:nil title:nil
+#+STARTUP: content
+
+* Run a saved plan
+
+Save the plan of a run, and later run only that plan.
+=run --locked PLAN= reads the plan document that =run --plan-out PLAN= wrote.
+The run computes its plan as usual and goes on only when that plan equals the saved one.
+
+** Save a plan
+
+#+begin_src bash
+eb-pipeline run --site site.toml --list build.list --target cpu --build-type production \
+    --dry-run --plan-out plan.json
+#+end_src
+
+A dry run writes =plan.json= and starts nothing.
+A live run writes the same document with =--plan-out=, and adds =input_attestation= when =[attest]= is enabled.
+
+** Run it locked
+
+#+begin_src bash
+eb-pipeline run --site site.toml --list build.list --target cpu --build-type production \
+    --locked plan.json --result result.json
+#+end_src
+
+Without =--run-id=, the locked run takes =run_id= from =plan.json=.
+Without =--log-stamp=, it takes the time directory of =log_dir= from =plan.json=.
+A =--run-id= or =--log-stamp= that differs from the saved plan makes the plans differ.
+
+The run compares the plan it computes with =plan.json= before the pre-start gates.
+Those gates are =--verify-install=, =--check-licences= and =--check-built-sources=.
+The comparison also comes before the admission anchor, the input attestation and any phase command.
+When the plans differ, the run exits 78 and names the first key that differs.
+When a saved input record differs, the run exits 78 and names that difference.
+Either refusal writes no result file, no metrics file and no summary.
+A =--resume-result= that would itself refuse the run waits until that comparison has passed.
+A different plan leaves the resume unrecorded and writes no result file.
+
+** What counts as the same plan
+
+The comparison reads both documents as JSON and compares their keys and values.
+Whitespace and key order are free.
+=input_attestation= stays out of that comparison, because its =proof= changes as the attestation log grows.
+A dry-run plan and a live Slurm plan differ only in the worker-status wrapper on the launch lines.
+The comparison accepts either rendering.
+When =plan.json= records =input_attestation=, its =record_sha256= must equal the SHA-256 of this run's input record.
+
+** Files that exit 2
+
+=PLAN= must be a plan document of =schema_version= 1 with a real =run_id= and a =log_dir= time directory.
+A result file, a repeated key, or the stand-ins =<run-id>= and =<log-stamp>= of =eb-pipeline plan= exit 2.
+=PLAN= must differ from =--plan-out=, =--result=, =--metrics-file= and =--summary=.
