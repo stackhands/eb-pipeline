@@ -166,7 +166,7 @@ const BASH_COMPLETION =
     \\            return 0
     \\            ;;
     \\        eb__pipeline__run)
-    \\            opts="-h --help --site --target --list --package-plan --verify-package-plan --build-type --run-id --log-stamp --offline-bundle --require-offline --force --shard-plan --pull --static --dry-run --result --plan-out --metrics-file --oom-preflight --node --summary --resume-result --verify-install --check-licences --check-built-sources"
+    \\            opts="-h --help --site --target --list --package-plan --verify-package-plan --build-type --run-id --log-stamp --offline-bundle --require-offline --force --shard-plan --pull --static --dry-run --result --plan-out --locked --metrics-file --oom-preflight --node --summary --resume-result --verify-install --check-licences --check-built-sources"
     \\            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
     \\            return 0
     \\            ;;

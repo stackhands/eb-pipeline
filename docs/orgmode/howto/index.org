@@ -31,6 +31,7 @@ The title names the task.
    compare-a-site-layer
    check-oom-before-building
    resume-a-run
+   run-a-saved-plan
    attest-build-inputs
    check-from-commit-pins
    follow-runs

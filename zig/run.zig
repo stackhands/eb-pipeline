@@ -21,6 +21,7 @@ const native_exec = @import("native_exec.zig");
 const staging_mod = @import("staging.zig");
 const offline_mod = @import("offline.zig");
 const resume_mod = @import("resume.zig");
+const locked_mod = @import("locked.zig");
 const batch_mod = @import("batch.zig");
 const fill_mod = @import("fill.zig");
 const attest_mod = @import("attest.zig");
@@ -138,6 +139,9 @@ pub const RunResult = struct {
     deselected: []const plan_mod.Deselected = &.{},
     message: ?[]const u8 = null,
     interrupted_by: ?[]const u8 = null,
+    /// `--locked` refused this run. No phase started, and no result, metrics
+    /// file or summary is written.
+    lock_refused: bool = false,
 };
 
 /// The units of a shard plan as the one unit of a pulled run, or the reason
@@ -188,6 +192,7 @@ pub const Options = struct {
     resume_prior: ?*const resume_mod.Prior = null,
     resume_refused: ?[]const u8 = null,
     plan_out: ?[]const u8 = null,
+    locked: ?*const locked_mod.Saved = null,
     site_path: ?[]const u8 = null,
     list_path: ?[]const u8 = null,
 };
@@ -1592,6 +1597,18 @@ pub fn run(
             return finishState(a, &st, f.code);
         },
     };
+
+    if (opts.locked) |sv| {
+        switch (try locked_mod.check(a, sv, p, lines, opts.shard_units, &plan, env_map, envp)) {
+            .ok => {},
+            .err => |f| {
+                st.res.message = f.msg;
+                st.res.exit_code = f.code;
+                st.res.lock_refused = true;
+                return st.res;
+            },
+        }
+    }
 
     // 3. Dry run
     const resume_preview = opts.dry_run and opts.resume_prior != null;

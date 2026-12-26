@@ -161,6 +161,20 @@ pub fn parseInputAttestation(a: Allocator, v: std.json.Value) !union(enum) { ok:
     } };
 }
 
+pub const RecordDigest = union(enum) {
+    ok: []u8,
+    err: plan_mod.Fail,
+};
+
+/// The SHA-256 of the canonical input record, computed without writing the
+/// record or the attestation log.
+pub fn recordDigest(a: Allocator, req: *const Request, env_map: zc.env.Env, envp: zc.proc.Envp) !RecordDigest {
+    return switch (try canonical(a, req, env_map, envp)) {
+        .ok => |c| .{ .ok = c.sha },
+        .err => |f| .{ .err = f },
+    };
+}
+
 pub fn append(a: Allocator, req: *const Request, env_map: zc.env.Env, envp: zc.proc.Envp) !AppendResult {
     const can = switch (try canonical(a, req, env_map, envp)) {
         .ok => |v| v,

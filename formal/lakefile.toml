@@ -1,9 +1,12 @@
 name = "eb_pipeline_formal"
 version = "0.1.0"
-defaultTargets = ["FuzzInputs", "ComparatorChallenges"]
+defaultTargets = ["FuzzInputs", "RunLocked", "ComparatorChallenges"]
 
 [[lean_lib]]
 name = "FuzzInputs"
+
+[[lean_lib]]
+name = "RunLocked"
 
 [[lean_lib]]
 name = "ComparatorChallenges"

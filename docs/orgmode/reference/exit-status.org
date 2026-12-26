@@ -68,6 +68,8 @@ So does a summary that cannot be sent to the webhook of =[notify]=, as [[file:ru
 - The target is not one of the site file's.
 - The list cannot be read, holds no line, or has a quote that is not closed.
 - The list is an easystack that is not YAML, has no =easyconfigs= list, or has an entry that is not an easyconfig name with its =options=, or an option value that a line cannot carry as EasyBuild would write it.
+- =run --locked=: reading =PLAN= fails, or its =kind= or =schema_version= differs from a plan of =schema_version= 1.
+  A repeated key, and the stand-ins =<run-id>= and =<log-stamp>=, are the same usage error.
 - =run=, and =check --probe-tools=: a tool that needs a =min_version= cannot be started, prints no version, or prints one below the minimum.
   =check --probe-tools= also checks the tools without a =min_version=.
 - =init=: the template is unknown, or the =--out= file already exists.
@@ -98,6 +100,9 @@ So does a summary that cannot be sent to the webhook of =[notify]=, as [[file:ru
 - =run=: =eb-stack stack admit= still refused after =admission.attempts= attempts.
   The lines of that unit are =skipped=, with the note =admission refused=, and those of every later unit with =an earlier unit was refused=.
 - =run=: =eb-staged-rebuild run= exited 2 for a line, such as when the lock of its state root was still held after =[rebuild] lock_timeout= seconds; the line is =refused=.
+- =run --locked=: the computed plan differs from the saved plan.
+  A saved input record that differs is the same refusal.
+  No phase command starts, and no result file, metrics file or summary is written.
 - =run --resume-result=: the prior result has no =input_digest=, the digest of =eb-stack stack order --hashes-out= differs from it, =stack order= reports =incomplete= other than 0, or the hash file is empty.
   No line is built.
   A live resume writes the result.
