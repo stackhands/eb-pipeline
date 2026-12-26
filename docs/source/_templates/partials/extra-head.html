@@ -1,3 +1,24 @@
+{% if pagename in ("search", "genindex", "py-modindex") %}
+  {% include "components/meta-opengraph.html" %}
+{% endif %}
+<meta name="twitter:image" content="{{ (meta.cover or meta.image)|e }}">
+{% if pagename == "index" %}
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="eb-pipeline documentation">
+<meta name="twitter:image:alt" content="eb-pipeline documentation">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareSourceCode",
+  "name": "eb-pipeline",
+  "description": "Use one site file and a list of packages to plan a sequence of EasyBuild jobs. Check resource limits and resume an interrupted build.",
+  "url": "https://stackhands.github.io/eb-pipeline/",
+  "image": "https://stackhands.github.io/eb-pipeline/_static/preview.png",
+  "codeRepository": "https://github.com/stackhands/eb-pipeline"
+}
+</script>
+{% endif %}
 <!-- antics:begin -->
 <script defer src="https://antics-api.turtletech.us/antics.js" data-token="73fb9bbf6acf4d8ab9e80bcc3db80e05" data-errors="true"></script>
 <script>window.antics=window.antics||{event:function(){}};document.addEventListener('click',function(e){var a=e.target.closest('a');if(a&&a.hostname&&a.hostname!==location.hostname)antics.event('Outbound Link',{url:a.href});});</script>
