@@ -1,7 +1,8 @@
 //! Command-line behaviour of `eb-pipeline run --locked`.
-//! The tests run the installed binary. They do not call the planner.
+//! The tests run the eb-pipeline binary that build.zig builds. They do not call the planner.
 
 const std = @import("std");
+const eb_pipeline = @import("locked_cli_options").eb_pipeline;
 
 const testing = std.testing;
 const Allocator = std.mem.Allocator;
@@ -71,9 +72,7 @@ fn openWork(a: Allocator) !Work {
     try tmp.dir.createDirPath(testing.io, "scratch/build");
     try tmp.dir.createDirPath(testing.io, "software");
     try tmp.dir.createDirPath(testing.io, "logs");
-    var bin_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const bn = try Io.Dir.cwd().realPathFile(testing.io, "zig-out/bin/eb-pipeline", &bin_buf);
-    const bin = try a.dupe(u8, bin_buf[0..bn]);
+    const bin = try a.dupe(u8, eb_pipeline);
     return .{ .tmp = tmp, .root = root, .bin = bin };
 }
 
@@ -145,10 +144,8 @@ fn savePlan(a: Allocator, work: *Work) !Outcome {
 }
 
 test "run --help names --locked" {
-    var bin_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const bn = try Io.Dir.cwd().realPathFile(testing.io, "zig-out/bin/eb-pipeline", &bin_buf);
     const result = try std.process.run(testing.allocator, testing.io, .{
-        .argv = &.{ bin_buf[0..bn], "run", "--help" },
+        .argv = &.{ eb_pipeline, "run", "--help" },
     });
     defer testing.allocator.free(result.stdout);
     defer testing.allocator.free(result.stderr);
@@ -158,10 +155,8 @@ test "run --help names --locked" {
 }
 
 test "--locked without a value is usage" {
-    var bin_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const bn = try Io.Dir.cwd().realPathFile(testing.io, "zig-out/bin/eb-pipeline", &bin_buf);
     const result = try std.process.run(testing.allocator, testing.io, .{
-        .argv = &.{ bin_buf[0..bn], "run", "--locked" },
+        .argv = &.{ eb_pipeline, "run", "--locked" },
     });
     defer testing.allocator.free(result.stdout);
     defer testing.allocator.free(result.stderr);

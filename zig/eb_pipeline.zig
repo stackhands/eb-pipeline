@@ -3852,6 +3852,7 @@ test "run --locked compares the plan before resume, gates and output files" {
     const env_map = zc.env.Env.fromEnvp(envp);
 
     const root = try std.fmt.allocPrint(a, "/tmp/eb-pipeline-run-locked-{d}-{d}", .{ linux.getpid(), eb.monoNanos() });
+    defer eb.removeTree(a, root);
     const logs = try std.fs.path.join(a, &.{ root, "logs" });
     try native_exec.mkdirAllNative(a, logs);
     try native_exec.mkdirAllNative(a, try std.fs.path.join(a, &.{ root, "scratch" }));

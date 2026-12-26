@@ -13,13 +13,14 @@ The examples on this page come from =docs/examples/files.sh=, which plans and ru
 =plan --out FILE= writes a proposed plan to =FILE=, and =plan= without =--out= prints it.
 =run --plan-out FILE= writes the plan after the run computes it, before it starts any phase command.
 A dry run writes the plan too.
-=run --locked FILE= reads that document and runs only when the plan it computes equals it.
-A saved input record must match this run.
 The file uses the run's actual default run id and log stamp.
 A real run includes its input attestation when =[attest]= is enabled; a dry run does not append an attestation.
 An existing file is atomically replaced after the complete plan is written and synced to a temporary sibling.
 If the plan cannot be written, no phase command starts and the run exits 1.
 A plan holds every phase, planned or not, in the order a run goes through them, and every command a run would start, with its whole argument vector and environment.
+
+=run --locked FILE= reads that document and runs only when the plan it computes equals it.
+A saved input record must match this run.
 
 #+begin_src bash
 eb-pipeline plan --site site.toml --list build.list --target cpu --build-type production \

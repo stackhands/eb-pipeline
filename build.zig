@@ -1138,14 +1138,18 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(fuzz_replay).step);
     const locked_replay = b.addTest(.{ .root_module = lockedFuzzModule(b, target, optimize, build_options_mod), .use_llvm = true });
     test_step.dependOn(&b.addRunArtifact(locked_replay).step);
+    const locked_cli_options = b.addOptions();
+    locked_cli_options.addOptionPath("eb_pipeline", pipeline_exe.getEmittedBin());
     const locked_cli_mod = b.createModule(.{
         .root_source_file = b.path("zig/locked_cli.zig"),
         .target = b.graph.host,
         .optimize = optimize,
         .link_libc = true,
+        .imports = &.{
+            .{ .name = "locked_cli_options", .module = locked_cli_options.createModule() },
+        },
     });
     const run_locked_cli = b.addRunArtifact(b.addTest(.{ .root_module = locked_cli_mod }));
-    run_locked_cli.step.dependOn(&b.addInstallArtifact(pipeline_exe, .{}).step);
     test_step.dependOn(&run_locked_cli.step);
 
     // Debug mode in Zig 0.17.1 can stop the fuzzer with "pcs_len was zero",

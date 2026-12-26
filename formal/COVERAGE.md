@@ -1209,13 +1209,13 @@ The depth of that search is 2.
 Each of the eleven `formal/RunLocked-broken-*.lean` files changes one definition and keeps one theorem.
 
 `formal/RunLocked.tla` models the same decisions.
-It also models the order of the lock check, `--verify-install` and the phases.
+It also models the order of the lock check, the gates and the phases.
 `ExecutedOnlyWhenAccepted` says a phase starts only after the lock accepted.
 `DifferenceIsRefused` says a locked run whose plan differs is refused.
 `InputChangeIsRefused` says a locked run whose input record differs is refused.
 `RefusalWritesNothing` says a refused lock starts nothing and writes nothing.
 `UnlockedIsNotRefused` says a run without `--locked` is not refused by the lock.
-`AbsentIdentityIsSaved` says an absent `--run-id` or `--log-stamp` comes from the saved plan.
+`AbsentIdentityIsSaved` says an absent `--run-id` or `--log-stamp` on a locked run comes from the saved plan.
 `GivenIdentityIsKept` says a given `--run-id` or `--log-stamp` stays.
 `formal/RunLocked.cfg` satisfies `TypeOK` and these seven properties.
 The model checker finds 32 initial states, 148 generated states and 116 distinct states.
