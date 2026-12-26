@@ -4,6 +4,89 @@ All notable changes to this project are documented here.
 
 <!-- towncrier release notes start -->
 
+## 0.15.0 (2026-12-26)
+
+### Features
+
+- `eb-pipeline run` pulls a shard plan by default.
+  A run whose plan directory has `schedule.json`, whose units build on one kind of node and whose run id fits a worker name builds through one node agent, as `--pull` does.
+  That holds for a plan that `--shard-plan` names and for one that the `[shards]` planner of the run writes.
+  A plan that misses one of the three builds as its units, and the `shard` phase logs the reason.
+  `--static` builds the units whatever the plan has; `--pull` with `--static` is refused.
+  `--pull` keeps its refusals.
+- `eb-pipeline status --compare STAMP` compares the package statuses of the newest run with the run named STAMP, and prints each package whose status differs.
+  The newest run is the newest log stamp under the log root.
+  `--last`, `--problems-only` and `--lines` leave that run and the named run in place.
+  The comparison is read-only and writes no result file.
+  `--format json` prints that comparison as one JSON document.
+  Omitting `--compare` leaves the `status` listing unchanged.
+- `zig build fuzz` runs the fuzz tests of the eb-pipeline parsers in safe optimization.
+  `-Dfuzz-limit` sets the bound from 1 to 1000000 and defaults to 1000.
+  `zig build comparator` checks the new Lean 4 theorems against `formal/ComparatorChallenges/`.
+  The archive fuzz tests check that a gzip of an accepted tar is accepted and that a `.tar.gz` that is not gzip is refused.
+
+### Fixes
+
+- A batch report whose `exit_code` lies outside the 32-bit range is refused.
+  Before this change, reading such a report stopped the process.
+- A build list line that ends in an invalid UTF-8 tail is kept as written.
+  Before this change, trimming such a line stopped the process.
+- A rejected batch item releases its `argv` list and its `env` map.
+  Before this change, `parseItem` leaked both when it refused an item after reading part of it.
+- The integration smoke rebuilds `SmokeStamp` with `--umask=077`, `--sticky-bit` and `--read-only-installdir`.
+  `eb-staged-rebuild` then publishes a staged tree whose access matches the live tree that `eb-local` installed.
+- The integration smoke refills the process environment map in place after it loads EESSI.
+  The work directory and the CPU target are copied before that refill.
+- The no-mount re-exec bind-mounts `CVMFS_HTTP_PROXY` into `/etc/cvmfs/default.d/90-eb-pipeline-proxy.conf` when that variable is set.
+  Otherwise, it bind-mounts `http_proxy` or `HTTP_PROXY`.
+  A host with none of those variables keeps the client image configuration.
+  The assignment is single-quoted, because CernVM-FS sources that file with `/bin/sh`.
+  The run fails on a newline, a carriage return, a NUL byte, a single quote, or a tab.
+  BashOptionsManager prints the value with an unquoted echo.
+  That echo drops a leading or trailing space or tab and collapses an interior run of spaces or tabs to one space.
+  An asterisk, a question mark, or an opening bracket expands when a file name in a parsed config directory matches.
+  The run fails on those bytes.
+  A first word that is a dash followed only by n, e, and E is an echo flag.
+  Echo drops every leading word of that form.
+  Echo prints the words after the last dropped word.
+  In the dropped words, e turns backslash escapes on, E turns them off, and the last of those letters wins.
+  When a dropped word contains n, echo adds no newline after the printed words.
+  With escapes on, backslash-c ends the output and adds no newline.
+  When the echoed output contains a newline, cvmfs2 -o parse keeps the first line.
+  An empty first line leaves the value empty.
+  When the echoed output has no newline, cvmfs2 -o parse waits.
+  When no word remains and no dropped word contains n, echo leaves the value empty.
+  eessi.io.conf stores DIRECT when the value is empty and the client profile is single.
+  Parsing replaces @fqrn@ with the fully qualified repository name and @org@ with the unqualified repository name.
+  The run fails on those two templates.
+  One internal space stays allowed, because that echo keeps a single space.
+  A rejected proxy value fails the run before the tool download.
+- The no-mount re-exec refuses a home path that contains a colon.
+  Apptainer `--home` reads a colon as a source and destination separator.
+  A relative home path is resolved against the working directory.
+  A newline or a carriage return in the home path fails the run.
+  An empty or unset `HOME` uses `/tmp`.
+- The no-mount re-exec sets the container home with Apptainer `--home`.
+  Apptainer 1.6 ignores `--env HOME`, warns, and keeps the account home.
+- `EnvMap.put` releases the spare key copy and the value a duplicate key replaces.
+  Before this change, a repeated key left both copies allocated.
+- `__module-exec` finds and applies the module setup in Zig and starts no shell.
+  A setup file with no module command leaves `LMOD_CMD` and `MODULES_CMD` from the environment unread.
+  EESSI's Lmod and `MODULEPATH` come from one repository, `EESSI_CVMFS_REPO` when it is set, and otherwise `/cvmfs/software.eessi.io`.
+  A modulecmd path in a `#` comment names no command, and a later executable modulecmd path is tried when an earlier one is missing.
+  The `LMOD_CMD` or `MODULES_CMD` a setup file assigns stays when a sourced file returns no command.
+- `digestFromLog` releases the log text, the hash file and a formatted OS error before it returns.
+  `load` releases a formatted OS error on a failed read of the result.
+  Before this change, both leaked that memory.
+
+### Miscellaneous
+
+- CI runs `eb-pipeline run-fill` against the released `eb-stack` 0.21.0: `stack shard` writes the plan and `stack fill` chooses the tasks and their cores.
+- The integration smoke is the Zig executable `integration-smoke`.
+  `zig build smoke` builds it.
+  Lean 4 and Temporal Logic of Actions checks cover its order, checksum, shard exit, stub publish, machine name and work directory.
+
+
 ## 0.14.0 (2026-12-26)
 
 ### Features
