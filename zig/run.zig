@@ -140,12 +140,50 @@ pub const RunResult = struct {
     interrupted_by: ?[]const u8 = null,
 };
 
+/// The units of a shard plan as the one unit of a pulled run, or the reason
+/// they cannot be one.
+pub const PullUnits = union(enum) { ok: []const Unit, err: []const u8 };
+
+const DefaultPull = union(enum) { pull: []const Unit, static: []const u8 };
+
+/// What a sharded run does when neither `--pull` nor `--static` was given.
+/// It pulls when the run id is a worker name, the plan directory has the
+/// `schedule.json` that `eb-stack stack fill` reads, and the units share
+/// one kind of node. Otherwise it builds the units, with the reason.
+fn defaultPull(
+    a: Allocator,
+    dir: []const u8,
+    units: []const Unit,
+    run_id: []const u8,
+    collapse: *const fn (Allocator, []const Unit) Allocator.Error!PullUnits,
+) Allocator.Error!DefaultPull {
+    if (units.len == 0) return .{ .static = "building the units of the shard plan: it has none to pull" };
+    if (!std.mem.eql(u8, try fill_mod.workerName(a, run_id), run_id)) {
+        return .{ .static = "building the units of the shard plan: a pulled run needs a run id of at most 64 letters, digits, '.', '_' and '-'" };
+    }
+    const schedule = try std.fs.path.join(a, &.{ dir, "schedule.json" });
+    const st = zc.fsx.statAt(zc.fsx.cwd, schedule, true) catch {
+        return .{ .static = "building the units of the shard plan: it has no schedule.json for a pulled run" };
+    };
+    if (!st.isReg()) return .{ .static = "building the units of the shard plan: it has no schedule.json for a pulled run" };
+    return switch (try collapse(a, units)) {
+        .ok => |one| .{ .pull = one },
+        .err => .{ .static = "building the units of the shard plan: its units do not share one kind of node, which a pulled run needs" },
+    };
+}
+
 pub const Options = struct {
     dry_run: bool = false,
     shard_units: ?[]const Unit = null,
     /// Directory of the shard plan when the run pulls its tasks: one node
     /// agent builds what `eb-stack stack fill` hands it.
     pull_plan: ?[]const u8 = null,
+    /// Collapses the units of a shard plan into the one unit a pulled run
+    /// builds, or names why it cannot. With it, a sharded run that was not
+    /// told to pull does so when `defaultPull` allows. Null keeps the units.
+    pull_units: ?*const fn (Allocator, []const Unit) Allocator.Error!PullUnits = null,
+    /// Directory of the supplied shard plan, for that default.
+    default_pull_dir: ?[]const u8 = null,
     oom_node: ?[]const u8 = null,
     resume_prior: ?*const resume_mod.Prior = null,
     resume_refused: ?[]const u8 = null,
@@ -1974,6 +2012,23 @@ pub fn run(
         }
     }
 
+    // A run that has a shard plan pulls its tasks through one node agent,
+    // unless it was told to keep the units or the plan cannot be pulled.
+    var pull_dir: ?[]const u8 = opts.pull_plan;
+    if (pull_dir == null and st.res.sharded) {
+        if (opts.pull_units) |collapse| {
+            const dir = opts.default_pull_dir orelse try p.shardDir(a);
+            switch (try defaultPull(a, dir, units, p.scope.run_id, collapse)) {
+                .pull => |one| {
+                    units = one;
+                    pull_dir = dir;
+                    logPhase("INFO", "shard", target, "the shard plan has schedule.json: one node agent pulls its tasks (--static builds the units)");
+                },
+                .static => |why| logPhase("INFO", "shard", target, why),
+            }
+        }
+    }
+
     if (site.resumeOn() != null and st.res.input_digest != null and !st.hasPhase("shard")) {
         try st.addPhase(a, "shard", "ok", 0, "recorded the input identity");
     }
@@ -2441,7 +2496,7 @@ pub fn run(
         for (0..u.lines.len) |li| {
             if (!containsStr(fetch_failed.items, ss[li])) try active_indices.append(a, li);
         }
-        const batches: []const plan_mod.BuildBatch = if (opts.pull_plan != null and active_indices.items.len > 0) blk: {
+        const batches: []const plan_mod.BuildBatch = if (pull_dir != null and active_indices.items.len > 0) blk: {
             const wave = try a.alloc([]const usize, 1);
             wave[0] = try a.dupe(usize, active_indices.items);
             const one = try a.alloc(plan_mod.BuildBatch, 1);
@@ -2457,7 +2512,7 @@ pub fn run(
                 break;
             }
             makeRouteDirs(a, p, u.role, "build");
-            if (indices.len == 1 and opts.pull_plan == null) {
+            if (indices.len == 1 and pull_dir == null) {
                 const li = indices[0];
                 const l = u.lines[li];
                 const s = ss[li];
@@ -2540,7 +2595,7 @@ pub fn run(
                     },
                 };
                 const bspec = try convertBatchSpec(a, &spec);
-                const spec_json = if (opts.pull_plan) |pd| switch (try pullSpecJson(a, pd, &bspec, &u, indices, ss)) {
+                const spec_json = if (pull_dir) |pd| switch (try pullSpecJson(a, pd, &bspec, &u, indices, ss)) {
                     .ok => |json| json,
                     .err => |msg| {
                         st.res.message = msg;
@@ -2552,7 +2607,7 @@ pub fn run(
                     return finishState(a, &st, eb.Exit.failed);
                 }
                 const runner_bin = (try eb.selfExePath(a)) orelse "eb-pipeline";
-                const cmd_result = if (opts.pull_plan) |pd|
+                const cmd_result = if (pull_dir) |pd|
                     try p.buildFillCmd(a, &u, &batch, runner_bin, pd, try fill_mod.workerName(a, p.scope.run_id))
                 else
                     try p.buildBatchCmd(a, &u, &batch, ss, runner_bin);
@@ -2643,7 +2698,7 @@ pub fn run(
                             .override_note = "interrupted during batch",
                             .env_map = env_map,
                         });
-                    } else if (opts.pull_plan != null) {
+                    } else if (pull_dir != null) {
                         if (ex.code != 0) st.failed = true;
                         try st.lines.append(a, .{
                             .easyconfig = l.easyconfig,

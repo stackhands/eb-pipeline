@@ -29,14 +29,16 @@ A release writes the fragments into =CHANGELOG.md=, as [[https://github.com/stac
 With Zig 0.17.1 and Python 3 + pytest, from the top of the repository:
 
 #+begin_src bash
-zig fmt --check build.zig build.zig.zon zig
+zig fmt --check build.zig build.zig.zon zig examples formal/comparator_check.zig
 zig build --summary all
 zig build test --summary all
+zig build fuzz --summary all
 EB_PIPELINE_TEST_BIN_DIR=$PWD/zig-out/bin pytest -q tests/
 #+end_src
 
 =tests/test_run_and_lifecycle.py= runs =eb-pipeline run= against stub programs for =eb=, =eb-stack=, =eb-keep-logs= and =eb-staged-rebuild=, written into a temporary directory.
 =tests/test_docs_and_assets.py= checks that the built-in templates hold placeholders only and match =eb-pipeline schema=.
+=tests/test_real_stack_fill.py= runs =eb-pipeline run-fill= on a plan that a released =eb-stack= wrote and schedules; it skips unless =EB_STACK_FILL_REAL= names an =eb-stack= that has =stack fill=, and the =real-eb-stack-fill= job of CI gives it release 0.21.0.
 Set =EB_PIPELINE_LINT_DENY= to a comma-separated list of your own site's names or paths before =pytest tests/test_docs_and_assets.py -k template= to refuse them in the templates as well; the repository names none.
 
 =zig build formal= checks the Lean 4 proofs and the Temporal Logic of Actions models in =formal/=.

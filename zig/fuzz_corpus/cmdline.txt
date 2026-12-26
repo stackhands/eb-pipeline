@@ -1,0 +1,1 @@
+console=ttyS0 kb.uid=1001 kb.gid=1002 kb.groups=1002,30 kb.user=jenkins kb.job=/w/job.json kb.cwd=/w kb.home=/h kb.share=s1:ro:/cvmfs kb.view=/sw

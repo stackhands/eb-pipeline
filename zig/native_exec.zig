@@ -6,15 +6,9 @@ const std = @import("std");
 const linux = std.os.linux;
 const zc = @import("zig_common");
 const eb = @import("eb_common");
+const module_setup = @import("module_setup.zig");
 
 const Allocator = std.mem.Allocator;
-
-/// POSIX shells that `modules.shell` may name (retained for config validation
-/// and for the rare case where a site configures an explicit `modules.shell_init`
-/// shell script to source).
-pub const module_shells = [_][]const u8{
-    "sh", "bash", "dash", "ash", "ksh", "ksh93", "mksh", "yash",
-};
 
 /// Resolve the physical path of `path`: its longest existing directory prefix
 /// canonicalized via `zig_common.fsx.realpath`, with any non-existent suffix
@@ -549,8 +543,8 @@ fn verifyJobDir(dir: []const u8, job_id: []const u8, euid: linux.uid_t, with_det
     return true;
 }
 
-/// Apply the site's Lmod operations directly in-process via `zig_common.lmod`
-/// (zero shell!). Returns `null` on success, or a non-zero exit code on failure.
+/// Purge, use and load through Lmod, in process.
+/// Null on success, or the Lmod exit code.
 pub fn applyLmodNative(
     gpa: Allocator,
     lmod_cmd: []const u8,
@@ -563,7 +557,6 @@ pub fn applyLmodNative(
         }
     }
 
-    // 1. module purge
     {
         const res = zc.lmod.applyOp(gpa, lmod_cmd, builder, "purge", &.{}, .{}) catch {
             return 1;
@@ -580,7 +573,6 @@ pub fn applyLmodNative(
         }
     }
 
-    // 2. module use $EESSI_SITE_BOOTSTRAP_MODULEPATH
     if (builder.get("EESSI_SITE_BOOTSTRAP_MODULEPATH")) |boot| {
         if (boot.len > 0) {
             const boot_copy = try gpa.dupe(u8, boot);
@@ -601,7 +593,6 @@ pub fn applyLmodNative(
         }
     }
 
-    // 3. for m in $EB_PIPELINE_MODULES: module load "$m"
     if (builder.get("EB_PIPELINE_MODULES")) |mods| {
         const mods_copy = try gpa.dupe(u8, mods);
         defer gpa.free(mods_copy);
@@ -626,23 +617,16 @@ pub fn applyLmodNative(
     return null;
 }
 
-/// Native Zig replacement for `bash -c MODULE_SCRIPT`:
-/// `eb-pipeline __module-exec [--shell SHELL] -- <CMD...>`
+/// Native replacement for `bash -c MODULE_SCRIPT`.
+/// `eb-pipeline __module-exec [--shell SHELL] -- <CMD...>`.
 ///
-/// Whenever `EB_PIPELINE_SHELL_INIT` is unset and `zig_common.lmod.findCmd`
-/// locates Lmod, executes `purge`/`use`/`load` directly through
-/// `zig_common.lmod` and calls `execve` with ZERO shell process.
-///
-/// Only when the site explicitly configures `modules.shell_init` (a POSIX shell
-/// script to `. source`, or a stub defining `module()`) or when no Lmod binary
-/// exists on the host does it fall back to sourcing via the configured shell.
+/// `module_setup.locate` reads the setup as data and names the module command.
+/// `execve` starts the user's command, and `--shell` starts no shell.
 pub fn runModuleExec(gpa: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.proc.Envp) u8 {
-    var shell: []const u8 = "bash";
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         if (std.mem.eql(u8, args[i], "--shell") and i + 1 < args.len) {
             i += 1;
-            shell = args[i];
         } else if (std.mem.eql(u8, args[i], "--")) {
             i += 1;
             break;
@@ -656,41 +640,57 @@ pub fn runModuleExec(gpa: Allocator, args: []const []const u8, env_map: zc.env.E
         return 2;
     }
 
-    const shell_init = env_map.get("EB_PIPELINE_SHELL_INIT") orelse "";
-    if (shell_init.len == 0) {
-        if (zc.lmod.findCmd(gpa, env_map) catch null) |lmod_cmd| {
-            defer gpa.free(lmod_cmd);
-            var builder = zc.env.Builder.fromEnv(gpa, env_map) catch return 1;
-            defer builder.deinit();
-            if (applyLmodNative(gpa, lmod_cmd, &builder, null) catch return 1) |fail_code| {
+    var builder = zc.env.Builder.fromEnv(gpa, env_map) catch return 1;
+    defer builder.deinit();
+    const setup = (module_setup.locate(gpa, &builder) catch return 1) orelse {
+        const setup_file = env_map.get("EB_PIPELINE_SHELL_INIT") orelse "";
+        if (setup_file.len > 0) {
+            eb.logPrint("eb-pipeline: no module command in {s}: Lmod or Environment Modules must be named there", .{setup_file});
+        } else {
+            eb.logLine("eb-pipeline: no module command: set modules.lmod_cmd in the site file, or LMOD_CMD in the environment of the job");
+        }
+        return 1;
+    };
+    defer gpa.free(setup.cmd);
+    switch (setup.kind) {
+        .lmod => {
+            if (applyLmodNative(gpa, setup.cmd, &builder, null) catch return 1) |fail_code| {
                 return fail_code;
             }
-            return execDirect(gpa, cmd, &builder, env_map, envp);
+        },
+        .modules => {
+            if (applyModulesNative(gpa, setup.cmd, &builder) catch return 1) |fail_code| {
+                return fail_code;
+            }
+        },
+    }
+    return execDirect(gpa, cmd, &builder, env_map, envp);
+}
+
+/// Purge, use and load through Environment Modules.
+/// `modulecmd python` prints the assignments, and no shell is started.
+/// Null on success, or the modulecmd exit code.
+pub fn applyModulesNative(gpa: Allocator, modules_cmd: []const u8, builder: *zc.env.Builder) !?u8 {
+    if (builder.get("EB_PIPELINE_UNUSE_PATH")) |u| {
+        if (u.len > 0) try builder.set("MODULEPATH", "");
+    }
+    if (try module_setup.applyModules(gpa, builder, modules_cmd, "purge", &.{})) |code| return code;
+    if (builder.get("EESSI_SITE_BOOTSTRAP_MODULEPATH")) |boot| {
+        if (boot.len > 0) {
+            const boot_copy = try gpa.dupe(u8, boot);
+            defer gpa.free(boot_copy);
+            if (try module_setup.applyModules(gpa, builder, modules_cmd, "use", &.{boot_copy})) |code| return code;
         }
     }
-
-    // Explicit `modules.shell_init` or non-Lmod module system (e.g. Environment Modules
-    // shell function): source the configured shell_init file and run `module`.
-    const compat_script =
-        \\if [ -n "${EB_PIPELINE_SHELL_INIT:-}" ]; then . "$EB_PIPELINE_SHELL_INIT"; fi
-        \\set -e
-        \\if [ -n "${EB_PIPELINE_UNUSE_PATH:-}" ]; then MODULEPATH=; export MODULEPATH; fi
-        \\module purge
-        \\if [ -n "${EESSI_SITE_BOOTSTRAP_MODULEPATH:-}" ]; then module use "$EESSI_SITE_BOOTSTRAP_MODULEPATH"; fi
-        \\set -f
-        \\for m in ${EB_PIPELINE_MODULES:-}; do set +f; module load "$m"; done
-        \\set +f
-        \\exec "$@"
-    ;
-    var sh_argv: std.ArrayList([]const u8) = .empty;
-    defer sh_argv.deinit(gpa);
-    sh_argv.ensureTotalCapacity(gpa, 4 + cmd.len) catch return 1;
-    sh_argv.appendAssumeCapacity(shell);
-    sh_argv.appendAssumeCapacity("-c");
-    sh_argv.appendAssumeCapacity(compat_script);
-    sh_argv.appendAssumeCapacity("eb-pipeline");
-    sh_argv.appendSliceAssumeCapacity(cmd);
-    return execDirect(gpa, sh_argv.items, null, env_map, envp);
+    if (builder.get("EB_PIPELINE_MODULES")) |mods| {
+        const mods_copy = try gpa.dupe(u8, mods);
+        defer gpa.free(mods_copy);
+        var it = std.mem.tokenizeAny(u8, mods_copy, " \t\r\n");
+        while (it.next()) |mod_name| {
+            if (try module_setup.applyModules(gpa, builder, modules_cmd, "load", &.{mod_name})) |code| return code;
+        }
+    }
+    return null;
 }
 
 /// Native `eb-pipeline __env0`: write the process environment as NUL-delimited
@@ -811,6 +811,335 @@ pub fn jobDirRefusal(log_text: []const u8) ?[]const u8 {
         }
     }
     return null;
+}
+
+fn writeMode(path: []const u8, body: []const u8, mode: linux.mode_t) !void {
+    const fd = try zc.sys.openat(zc.fsx.cwd, path, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, mode);
+    defer zc.sys.close(fd);
+    try zc.sys.writeAll(fd, body);
+    try zc.sys.fchmod(fd, mode);
+}
+
+fn freshTemp(gpa: Allocator, prefix: []const u8) ![]u8 {
+    const empty_env = zc.env.Env{ .entries = &.{} };
+    return switch (try eb.privateTempDir(gpa, empty_env, prefix)) {
+        .ok => |p| p,
+        .err => |m| {
+            gpa.free(m);
+            return error.TestUnexpectedResult;
+        },
+    };
+}
+
+test {
+    _ = module_setup;
+}
+
+test "runModuleExec refuses a missing setup file and starts no shell" {
+    const gpa = std.testing.allocator;
+    var builder = zc.env.Builder.init(gpa);
+    defer builder.deinit();
+    try builder.set("EB_PIPELINE_SHELL_INIT", "/no/such/eb-pipeline-module-setup");
+    try builder.set("PATH", "/no/such/bin");
+    const envp = try builder.envp();
+    const env_map = zc.env.Env.fromEnvp(envp);
+    const code = runModuleExec(gpa, &.{ "--shell", "bash", "--", "true" }, env_map, envp);
+    try std.testing.expectEqual(@as(u8, 1), code);
+}
+
+test "locate reads Lmod beside the setup file" {
+    const gpa = std.testing.allocator;
+    const tmp = try freshTemp(gpa, "eb-mod-lmod");
+    defer {
+        eb.removeTree(gpa, tmp);
+        gpa.free(tmp);
+    }
+    const init_dir = try std.fs.path.join(gpa, &.{ tmp, "pkg", "init" });
+    defer gpa.free(init_dir);
+    try mkdirAllNative(gpa, init_dir);
+    const libexec = try std.fs.path.join(gpa, &.{ tmp, "pkg", "libexec" });
+    defer gpa.free(libexec);
+    try mkdirAllNative(gpa, libexec);
+    const lmod = try std.fs.path.join(gpa, &.{ libexec, "lmod" });
+    defer gpa.free(lmod);
+    try writeMode(lmod, "not a shell\n", 0o755);
+    const init = try std.fs.path.join(gpa, &.{ init_dir, "bash" });
+    defer gpa.free(init);
+    try writeMode(init, "export LMOD_CMD=$LMOD_PKG/libexec/lmod\n", 0o644);
+
+    var builder = try zc.env.Builder.fromEnv(gpa, .{ .entries = &.{} });
+    defer builder.deinit();
+    try builder.set("EB_PIPELINE_SHELL_INIT", init);
+    const setup = (try module_setup.locate(gpa, &builder)) orelse return error.TestUnexpectedResult;
+    defer gpa.free(setup.cmd);
+    try std.testing.expectEqual(module_setup.Kind.lmod, setup.kind);
+    try std.testing.expectEqualStrings(lmod, setup.cmd);
+}
+
+test "locate applies Environment Modules through modulecmd" {
+    const gpa = std.testing.allocator;
+    const tmp = try freshTemp(gpa, "eb-mod-cmd");
+    defer {
+        eb.removeTree(gpa, tmp);
+        gpa.free(tmp);
+    }
+    const cmd = try std.fs.path.join(gpa, &.{ tmp, "modulecmd.tcl" });
+    defer gpa.free(cmd);
+    var src: [zc.sys.path_max:0]u8 = undefined;
+    var dst: [zc.sys.path_max:0]u8 = undefined;
+    _ = try zc.sys.call(linux.symlinkat, .{
+        (try zc.sys.z(&src, "/bin/true")).ptr,
+        zc.fsx.cwd,
+        (try zc.sys.z(&dst, cmd)).ptr,
+    });
+    const init = try std.fs.path.join(gpa, &.{ tmp, "init.sh" });
+    defer gpa.free(init);
+    const text = try std.fmt.allocPrint(gpa, "_mlcode=$(tclsh '{s}' sh autoinit)\n", .{cmd});
+    defer gpa.free(text);
+    try writeMode(init, text, 0o644);
+
+    var builder = try zc.env.Builder.fromEnv(gpa, .{ .entries = &.{} });
+    defer builder.deinit();
+    try builder.set("EB_PIPELINE_SHELL_INIT", init);
+    const setup = (try module_setup.locate(gpa, &builder)) orelse return error.TestUnexpectedResult;
+    defer gpa.free(setup.cmd);
+    try std.testing.expectEqual(module_setup.Kind.modules, setup.kind);
+    try std.testing.expectEqualStrings(cmd, setup.cmd);
+}
+
+test "locate returns null for a comment-only setup file beside ambient module commands" {
+    const gpa = std.testing.allocator;
+    const tmp = try freshTemp(gpa, "eb-mod-ambient");
+    defer {
+        eb.removeTree(gpa, tmp);
+        gpa.free(tmp);
+    }
+    const ambient_lmod = try std.fs.path.join(gpa, &.{ tmp, "ambient-lmod" });
+    defer gpa.free(ambient_lmod);
+    try writeMode(ambient_lmod, "not a shell\n", 0o755);
+    const ambient_modules = try std.fs.path.join(gpa, &.{ tmp, "ambient-modulecmd" });
+    defer gpa.free(ambient_modules);
+    try writeMode(ambient_modules, "not a shell\n", 0o755);
+    const init = try std.fs.path.join(gpa, &.{ tmp, "setup" });
+    defer gpa.free(init);
+    try writeMode(init, "# names no module command\n\n# still none\n", 0o644);
+
+    var builder = try zc.env.Builder.fromEnv(gpa, .{ .entries = &.{} });
+    defer builder.deinit();
+    try builder.set("EB_PIPELINE_SHELL_INIT", init);
+    try builder.set("LMOD_CMD", ambient_lmod);
+    try builder.set("MODULES_CMD", ambient_modules);
+    const setup = try module_setup.locate(gpa, &builder);
+    if (setup) |found| gpa.free(found.cmd);
+    try std.testing.expect(setup == null);
+}
+
+test "locate takes LMOD_CMD from a sourced setup file over the ambient LMOD_CMD" {
+    const gpa = std.testing.allocator;
+    const tmp = try freshTemp(gpa, "eb-mod-sourced");
+    defer {
+        eb.removeTree(gpa, tmp);
+        gpa.free(tmp);
+    }
+    const ambient_lmod = try std.fs.path.join(gpa, &.{ tmp, "ambient-lmod" });
+    defer gpa.free(ambient_lmod);
+    try writeMode(ambient_lmod, "not a shell\n", 0o755);
+    const real_lmod = try std.fs.path.join(gpa, &.{ tmp, "real-lmod" });
+    defer gpa.free(real_lmod);
+    try writeMode(real_lmod, "not a shell\n", 0o755);
+    const inner = try std.fs.path.join(gpa, &.{ tmp, "inner" });
+    defer gpa.free(inner);
+    const inner_text = try std.fmt.allocPrint(gpa, "export LMOD_CMD={s}\n", .{real_lmod});
+    defer gpa.free(inner_text);
+    try writeMode(inner, inner_text, 0o644);
+    const outer = try std.fs.path.join(gpa, &.{ tmp, "outer" });
+    defer gpa.free(outer);
+    const outer_text = try std.fmt.allocPrint(gpa, "source {s}\n", .{inner});
+    defer gpa.free(outer_text);
+    try writeMode(outer, outer_text, 0o644);
+
+    var builder = try zc.env.Builder.fromEnv(gpa, .{ .entries = &.{} });
+    defer builder.deinit();
+    try builder.set("EB_PIPELINE_SHELL_INIT", outer);
+    try builder.set("LMOD_CMD", ambient_lmod);
+    const setup = (try module_setup.locate(gpa, &builder)) orelse return error.TestUnexpectedResult;
+    defer gpa.free(setup.cmd);
+    try std.testing.expectEqual(module_setup.Kind.lmod, setup.kind);
+    try std.testing.expectEqualStrings(real_lmod, setup.cmd);
+}
+
+fn linkTrue(path: []const u8) !void {
+    var src: [zc.sys.path_max:0]u8 = undefined;
+    var dst: [zc.sys.path_max:0]u8 = undefined;
+    _ = try zc.sys.call(linux.symlinkat, .{
+        (try zc.sys.z(&src, "/bin/true")).ptr,
+        zc.fsx.cwd,
+        (try zc.sys.z(&dst, path)).ptr,
+    });
+}
+
+fn unameMachine(buf: *[64]u8) []const u8 {
+    var u: linux.utsname = undefined;
+    _ = linux.uname(&u);
+    const name = std.mem.sliceTo(&u.machine, 0);
+    const n = @min(name.len, buf.len);
+    @memcpy(buf[0..n], name[0..n]);
+    return buf[0..n];
+}
+
+test "locate takes EESSI's Lmod from EESSI_CVMFS_REPO, not from the init file's directory" {
+    const gpa = std.testing.allocator;
+    const tmp = try freshTemp(gpa, "eb-mod-eessi");
+    defer {
+        eb.removeTree(gpa, tmp);
+        gpa.free(tmp);
+    }
+    var mbuf: [64]u8 = undefined;
+    const arch = unameMachine(&mbuf);
+    const init = try std.fmt.allocPrint(gpa, "{s}/mirror/versions/2025.06/init/lmod/bash", .{tmp});
+    defer gpa.free(init);
+    const mirror_lmod = try std.fmt.allocPrint(gpa, "{s}/mirror/versions/2025.06/compat/linux/{s}/usr/share/Lmod/libexec/lmod", .{ tmp, arch });
+    defer gpa.free(mirror_lmod);
+    const other = try std.fmt.allocPrint(gpa, "{s}/other", .{tmp});
+    defer gpa.free(other);
+    const other_lmod = try std.fmt.allocPrint(gpa, "{s}/versions/2025.06/compat/linux/{s}/usr/share/Lmod/libexec/lmod", .{ other, arch });
+    defer gpa.free(other_lmod);
+    const modulepath = try std.fmt.allocPrint(gpa, "{s}/init/modules", .{other});
+    defer gpa.free(modulepath);
+
+    try mkdirAllNative(gpa, std.fs.path.dirname(init).?);
+    try mkdirAllNative(gpa, std.fs.path.dirname(mirror_lmod).?);
+    try mkdirAllNative(gpa, std.fs.path.dirname(other_lmod).?);
+    try writeMode(init, "# eessi lmod init\n", 0o644);
+    try linkTrue(mirror_lmod);
+    try linkTrue(other_lmod);
+
+    var builder = try zc.env.Builder.fromEnv(gpa, .{ .entries = &.{} });
+    defer builder.deinit();
+    try builder.set("EB_PIPELINE_SHELL_INIT", init);
+    try builder.set("EESSI_CVMFS_REPO", other);
+    const setup = (try module_setup.locate(gpa, &builder)) orelse return error.TestUnexpectedResult;
+    defer gpa.free(setup.cmd);
+    try std.testing.expectEqual(module_setup.Kind.lmod, setup.kind);
+    try std.testing.expectEqualStrings(other_lmod, setup.cmd);
+    try std.testing.expectEqualStrings(modulepath, builder.get("MODULEPATH").?);
+}
+
+test "locate ignores a modulecmd named only in a comment" {
+    const gpa = std.testing.allocator;
+    const tmp = try freshTemp(gpa, "eb-mod-comment");
+    defer {
+        eb.removeTree(gpa, tmp);
+        gpa.free(tmp);
+    }
+    const commented = try std.fs.path.join(gpa, &.{ tmp, "modulecmd.tcl" });
+    defer gpa.free(commented);
+    try writeMode(commented, "not a shell\n", 0o755);
+    const init = try std.fs.path.join(gpa, &.{ tmp, "setup" });
+    defer gpa.free(init);
+    const text = try std.fmt.allocPrint(gpa, "# {s}\n# names no module command\n", .{commented});
+    defer gpa.free(text);
+    try writeMode(init, text, 0o644);
+
+    var builder = try zc.env.Builder.fromEnv(gpa, .{ .entries = &.{} });
+    defer builder.deinit();
+    try builder.set("EB_PIPELINE_SHELL_INIT", init);
+    try builder.set("EB_PIPELINE_LMOD_CMD", commented);
+    const setup = try module_setup.locate(gpa, &builder);
+    if (setup) |found| gpa.free(found.cmd);
+    try std.testing.expect(setup == null);
+}
+
+test "locate uses a later modulecmd when the earlier path is missing" {
+    const gpa = std.testing.allocator;
+    const tmp = try freshTemp(gpa, "eb-mod-later");
+    defer {
+        eb.removeTree(gpa, tmp);
+        gpa.free(tmp);
+    }
+    const missing = try std.fs.path.join(gpa, &.{ tmp, "gone", "modulecmd.tcl" });
+    defer gpa.free(missing);
+    const cmd = try std.fs.path.join(gpa, &.{ tmp, "modulecmd.tcl" });
+    defer gpa.free(cmd);
+    try linkTrue(cmd);
+    const init = try std.fs.path.join(gpa, &.{ tmp, "init.sh" });
+    defer gpa.free(init);
+    const text = try std.fmt.allocPrint(gpa, "_mlcode=$(tclsh '{s}' sh autoinit)\n_mlcode=$(tclsh '{s}' sh autoinit)\n", .{ missing, cmd });
+    defer gpa.free(text);
+    try writeMode(init, text, 0o644);
+
+    var builder = try zc.env.Builder.fromEnv(gpa, .{ .entries = &.{} });
+    defer builder.deinit();
+    try builder.set("EB_PIPELINE_SHELL_INIT", init);
+    const setup = (try module_setup.locate(gpa, &builder)) orelse return error.TestUnexpectedResult;
+    defer gpa.free(setup.cmd);
+    try std.testing.expectEqual(module_setup.Kind.modules, setup.kind);
+    try std.testing.expectEqualStrings(cmd, setup.cmd);
+}
+
+test "locate keeps this file's LMOD_CMD when a sourced file assigns a missing one" {
+    const gpa = std.testing.allocator;
+    const tmp = try freshTemp(gpa, "eb-mod-keep");
+    defer {
+        eb.removeTree(gpa, tmp);
+        gpa.free(tmp);
+    }
+    const parent_lmod = try std.fs.path.join(gpa, &.{ tmp, "parent-lmod" });
+    defer gpa.free(parent_lmod);
+    try writeMode(parent_lmod, "not a shell\n", 0o755);
+    const missing = try std.fs.path.join(gpa, &.{ tmp, "missing-lmod" });
+    defer gpa.free(missing);
+    const inner = try std.fs.path.join(gpa, &.{ tmp, "inner" });
+    defer gpa.free(inner);
+    const inner_text = try std.fmt.allocPrint(gpa, "export LMOD_CMD={s}\n", .{missing});
+    defer gpa.free(inner_text);
+    try writeMode(inner, inner_text, 0o644);
+    const outer = try std.fs.path.join(gpa, &.{ tmp, "outer" });
+    defer gpa.free(outer);
+    const outer_text = try std.fmt.allocPrint(gpa, "source {s}\nexport LMOD_CMD={s}\n", .{ inner, parent_lmod });
+    defer gpa.free(outer_text);
+    try writeMode(outer, outer_text, 0o644);
+
+    var builder = try zc.env.Builder.fromEnv(gpa, .{ .entries = &.{} });
+    defer builder.deinit();
+    try builder.set("EB_PIPELINE_SHELL_INIT", outer);
+    const setup = (try module_setup.locate(gpa, &builder)) orelse return error.TestUnexpectedResult;
+    defer gpa.free(setup.cmd);
+    try std.testing.expectEqual(module_setup.Kind.lmod, setup.kind);
+    try std.testing.expectEqualStrings(parent_lmod, setup.cmd);
+}
+
+test "locate takes a sourced command before LMOD_CMD assigned in the same file" {
+    const gpa = std.testing.allocator;
+    const tmp = try freshTemp(gpa, "eb-mod-order");
+    defer {
+        eb.removeTree(gpa, tmp);
+        gpa.free(tmp);
+    }
+    const parent_lmod = try std.fs.path.join(gpa, &.{ tmp, "parent-lmod" });
+    defer gpa.free(parent_lmod);
+    try writeMode(parent_lmod, "not a shell\n", 0o755);
+    const sourced_lmod = try std.fs.path.join(gpa, &.{ tmp, "sourced-lmod" });
+    defer gpa.free(sourced_lmod);
+    try writeMode(sourced_lmod, "not a shell\n", 0o755);
+    const inner = try std.fs.path.join(gpa, &.{ tmp, "inner" });
+    defer gpa.free(inner);
+    const inner_text = try std.fmt.allocPrint(gpa, "export LMOD_CMD={s}\n", .{sourced_lmod});
+    defer gpa.free(inner_text);
+    try writeMode(inner, inner_text, 0o644);
+    const outer = try std.fs.path.join(gpa, &.{ tmp, "outer" });
+    defer gpa.free(outer);
+    const outer_text = try std.fmt.allocPrint(gpa, "export LMOD_CMD={s}\nsource {s}\n", .{ parent_lmod, inner });
+    defer gpa.free(outer_text);
+    try writeMode(outer, outer_text, 0o644);
+
+    var builder = try zc.env.Builder.fromEnv(gpa, .{ .entries = &.{} });
+    defer builder.deinit();
+    try builder.set("EB_PIPELINE_SHELL_INIT", outer);
+    const setup = (try module_setup.locate(gpa, &builder)) orelse return error.TestUnexpectedResult;
+    defer gpa.free(setup.cmd);
+    try std.testing.expectEqual(module_setup.Kind.lmod, setup.kind);
+    try std.testing.expectEqualStrings(sourced_lmod, setup.cmd);
 }
 
 test "replaceAll substitutes every occurrence cleanly" {

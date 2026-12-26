@@ -288,7 +288,7 @@ The model checker reports that `FifoPeerStays` is violated.
 `pull_without_shard_plan_is_refused` states that `--pull` without `--shard-plan` is refused for either value of the role flag.
 `cpu_prerequisites_are_refused` states that a shard plan whose units do not share one role is refused.
 `one_kind_of_node_is_pulled` states that a shard plan of one kind of node is pulled.
-`without_pull_units_stay` states that a run without `--pull` keeps its units for every plan and every role flag.
+`without_pull_units_stay` states that `cmdRun` hands a run without `--pull` its units for every plan and every role flag; `defaultPull` decides after that, as the section on the default says.
 `reported_line_is_finalized` states that a reported line is finalized for either agent exit.
 `unreported_line_of_a_clean_agent_is_elsewhere` states that an unreported line of an agent that exits 0 is elsewhere.
 `unreported_line_of_a_failed_agent_names_the_agent` states that an unreported line of a failed agent names the agent.
@@ -329,7 +329,7 @@ A run id in that model is a sequence of characters, because the model checker do
 `PullNeedsShardPlan` requires `--pull` without `--shard-plan` to be refused.
 `CpuPrerequisitesRefused` requires a plan with CPU prerequisites to be refused.
 `OneKindOfNodeIsPulled` requires a plan of one kind of node to be pulled.
-`WithoutPullUnitsStay` requires a run without `--pull` to keep its units.
+`WithoutPullUnitsStay` requires `cmdRun` to hand a run without `--pull` its units.
 `ReportedLineIsFinalized` requires a reported line to be finalized.
 `UnreportedCleanAgentIsElsewhere` requires an unreported line of a clean agent to be elsewhere.
 `UnreportedFailedAgentNamesAgent` requires an unreported line of a failed agent to name the agent.
@@ -355,7 +355,7 @@ The good config sets every broken constant false.
 `formal/RunPull.cfg` generated 3072 initial states, 9216 states in all, and 6144 distinct states, at depth 2.
 Each `formal/RunPull-broken-*.cfg` sets one broken constant true, and the model checker reports a violation of the matching invariant.
 `formal/RunPull-broken-needs-plan.cfg` sets `PullWithoutPlan`, so `--pull` without `--shard-plan` becomes the agent.
-`formal/RunPull-broken-plain.cfg` sets `DropUnits`, so a run without `--pull` becomes the agent.
+`formal/RunPull-broken-plain.cfg` sets `DropUnits`, so `cmdRun` turns a run without `--pull` into the agent.
 `formal/RunPull-broken-cpu.cfg` sets `PullMixed`, so a plan with CPU prerequisites becomes the agent.
 `formal/RunPull-broken-agent.cfg` sets `KeepUnits`, so a plan of one kind of node stays as separate units.
 `formal/RunPull-broken-reported.cfg` sets `SkipReported`, so a reported line is elsewhere.
@@ -530,6 +530,18 @@ The model checker reports that `ResumeDisabledStops` is violated, and the finish
 The model checker reports that `ResumeReadsPrior` is violated, and the finished state has `phase = "opened"` and `prior = FALSE`.
 Each model-checker invocation passes `-noGenerateSpecTE`.
 `zig build formal -Dtla2tools=/path/to/tla2tools.jar --summary all` runs these checks.
+## Run pull by default
+
+`formal/RunDefaultPull.lean` covers `defaultPull` in `zig/run.zig` and the options `pull_units` and `default_pull_dir` that `cmdRun` in `zig/eb_pipeline.zig` sets.
+The model has five inputs: `--static`, whether the run has a shard plan, whether the run id is a worker name, whether the plan directory has `schedule.json`, and whether the units have more than one role.
+`static_units_stay` states that `--static` keeps the units for every other input.
+`unsharded_units_stay` states that a run with no shard plan keeps its units.
+`a_schedule_is_pulled_by_default` states that a sharded run with a worker name, a `schedule.json` and one role becomes the agent.
+`the_default_never_refuses` states that no input is refused: a plan that cannot be pulled builds as its units.
+`the_default_pulls_only_a_plan_it_can` states that the agent is chosen for that one combination of inputs and no other.
+`formal/RunDefaultPull-broken-static.lean` leaves `--static` out of the decision, and Lean rejects `static_units_stay`.
+The Temporal Logic of Actions model of `formal/RunPull.tla` covers the `--pull` flag and does not model this default.
+
 ## Slurm worker status
 
 `formal/WorkerStatus.lean` covers `wraps`, `Watch.poll` and `Watch.reminderDue` in `zig/worker_status.zig`, and `Scope.launchRouted` in `zig/resolve.zig`.
@@ -800,4 +812,384 @@ The model checker reports that `TargetPrecedesPackage` is violated after 12 gene
 The model checker reports that `RunLineStays` is violated after 16 generated states and 14 distinct states at depth 5.
 `formal/StatusLineOrder-broken-errline.cfg` sets `ErrorBecomesRun`.
 The model checker reports that `ErrorLineStays` is violated after 5 generated states and 5 distinct states at depth 2.
+
+`formal/StatusCompare.lean` checks `differingPackages` and `compareRuns` in `zig/summary.zig`.
+`compareRuns` takes the newest log stamp under the log root from `selectedRuns` with last count 1 and problems-only off.
+`--target` narrows both summaries and does not replace that stamp with an older run.
+`newest_run_is_the_greatest_stamp` says the newest run is the greatest log stamp.
+`empty_log_root_has_no_newest` says an empty log root has no newest run.
+`flags_keep_the_newest_and_the_named_run` says `--last`, `--problems-only` and `--lines` leave the newest run and the named run.
+`formal/StatusCompare-broken-newest.lean` picks the least stamp.
+`formal/StatusCompare-broken-flags.lean` lets those flags pick the least stamp.
+`cmdStatus` in `zig/eb_pipeline.zig` passes `--compare` to `compareRuns`.
+A package identity is the target, the easyconfig, the unit and the phase.
+`differingPackages` reports an identity when the two runs carry different statuses for it.
+A package that only one run has is reported, and the missing side is absent.
+`a_run_compared_with_itself_reports_no_differing_package` says `differing sample sample = []`.
+`a_changed_status_is_a_differing_package` says a status change on identity 1 is the only difference.
+`a_package_only_one_run_has_differs` says identities 1 and 3 differ when the other run has only identity 2.
+`a_list_compared_with_itself_reports_no_differing_package` says `differing pkgs pkgs = []` for every list of packages.
+`formal/StatusCompare-broken-self.lean` reports every identity, and Lean rejects `a_run_compared_with_itself_reports_no_differing_package`.
+The theorem text is the same as in `formal/StatusCompare.lean`.
+`formal/StatusCompare.tla` is the Temporal Logic of Actions model of `differingPackages` and `compareRuns` in `zig/summary.zig`.
+`WritesNoResultFile` says the comparison does not add `result.json`.
+`Compare` leaves the file set unchanged when `WriteResult` is false.
+`SelfReportsNoDifference` says a comparison of a run with itself reports no differing package.
+`NewestIsNewestStamp` says the compared run is stamp 2, the newest log stamp.
+`FlagsKeepComparedRuns` says `--last`, `--problems-only` and `--lines` leave that newest stamp in place.
+`formal/StatusCompare.cfg` sets `WriteResult`, `ReportSame`, `PickOlder` and `ApplyFlags` to false.
+The model checker finds 16 initial states, generates 48 states, finds 32 distinct states, and reaches depth 2.
+`formal/StatusCompare-broken-write.cfg` sets `WriteResult` to true.
+The model checker reports that `WritesNoResultFile` is violated, with `phase = "done"` and `files = {"summary.json", "result.json"}`.
+That search generates 17 states, finds 17 distinct states, and reaches depth 2.
+`formal/StatusCompare-broken-self.cfg` sets `ReportSame` to true.
+The model checker reports that `SelfReportsNoDifference` is violated.
+That search generates 25 states, finds 25 distinct states, and reaches depth 2.
+`formal/StatusCompare-broken-newest.cfg` sets `PickOlder` to true.
+The model checker reports that `NewestIsNewestStamp` is violated by the initial state, with `newest = 1`.
+`formal/StatusCompare-broken-flags.cfg` sets `ApplyFlags` to true.
+The model checker reports that `FlagsKeepComparedRuns` is violated, with `flag = "last"` and `newest = 1`.
+That search generates 17 states, finds 17 distinct states, and reaches depth 2.
+`target_does_not_replace_the_newest_stamp` says `--target` leaves the newest stamp in place when that run has no directory and the named run has one.
+`a_compared_run_with_no_directory_is_refused` says either compared run with no directory for `--target` is refused.
+`a_compared_summary_with_no_entry_is_refused` says either compared summary with no entry for that target is refused when both directories exist.
+`formal/StatusCompare-broken-target-stamp.lean` replaces the newest stamp with the named stamp.
+Lean rejects `target_does_not_replace_the_newest_stamp`.
+The theorem text is the same as in `formal/StatusCompare.lean`.
+`formal/StatusCompare-broken-target-dir.lean` ignores a missing target directory.
+Lean rejects `a_compared_run_with_no_directory_is_refused`.
+The theorem text is the same as in `formal/StatusCompare.lean`.
+`formal/StatusCompare-broken-target-entry.lean` ignores a missing summary entry.
+Lean rejects `a_compared_summary_with_no_entry_is_refused`.
+The theorem text is the same as in `formal/StatusCompare.lean`.
+`formal/StatusCompareTarget.tla` is the Temporal Logic of Actions model of `narrowComparable` and `loadComparable` in `zig/summary.zig`.
+`compareRuns` calls `selectedRuns` before those checks.
+`TargetKeepsNewestStamp` says `--target` leaves stamp 2, the newest log stamp.
+`MissingDirectoryExits` says a compared run with no directory for `--target` exits 1.
+`MissingEntryExits` says a compared summary with no entry for that target exits 1.
+`formal/StatusCompareTarget.cfg` sets `ReplaceNewest`, `IgnoreMissingDir` and `IgnoreMissingEntry` to false.
+The model checker finds 40 initial states, generates 120 states, finds 80 distinct states, and reaches depth 2.
+`formal/StatusCompareTarget-broken-stamp.cfg` sets `ReplaceNewest` to true.
+The model checker reports that `TargetKeepsNewestStamp` is violated, with `newest = 1`.
+That search generates 63 states, finds 63 distinct states, and reaches depth 2.
+`formal/StatusCompareTarget-broken-dir.cfg` sets `IgnoreMissingDir` to true.
+The model checker reports that `MissingDirectoryExits` is violated, with `code = 0`, `dirN = FALSE` and `dirA = FALSE`.
+That search generates 66 states, finds 66 distinct states, and reaches depth 2.
+`formal/StatusCompareTarget-broken-entry.cfg` sets `IgnoreMissingEntry` to true.
+The model checker reports that `MissingEntryExits` is violated, with `code = 0`, `dirN = TRUE` and `dirA = TRUE`.
+That search generates 71 states, finds 71 distinct states, and reaches depth 2.
+`a_missing_summary_names_the_run_that_lacks_it` says a compared run with no `summary.json` is reported with that run's stamp, for the newest run and for the named run.
+`formal/StatusCompare-broken-missing.lean` drops the stamp from the named run's missing-summary error.
+Lean rejects `a_missing_summary_names_the_run_that_lacks_it`.
+The theorem text is the same as in `formal/StatusCompare.lean`.
+`formal/StatusCompareMissing.tla` is the Temporal Logic of Actions model of the missing-summary error of `loadComparable` and `compareRuns` in `zig/summary.zig`.
+`MissingSummaryNamesRun` says the error names the stamp of the run that has no `summary.json`.
+`formal/StatusCompareMissing.cfg` sets `DropStamp` to false.
+The model checker finds 4 initial states, generates 12 states, finds 8 distinct states, and reaches depth 2.
+`formal/StatusCompareMissing-broken-stamp.cfg` sets `DropStamp` to true.
+The model checker reports that `MissingSummaryNamesRun` is violated, with `report = -1`.
+That search generates 7 states, finds 7 distinct states, and reaches depth 2.
 Each model-checker invocation passes `-noGenerateSpecTE`.
+
+`formal/IntegrationSmoke.lean` covers `run` in `examples/integration-smoke.zig`.
+`stepMayFollow` returns true when the earlier step's rank is below the later step's rank.
+`load_follows_download` says download stays ahead of loading EESSI.
+On a host with no mount, `maybeReexec` downloads the tools before the re-exec.
+The inner `run` reuses those tools and then loads EESSI.
+Download stays ahead of that load.
+`installTool` still verifies the checksum before it installs a release, and the inner run does not install again.
+`done_follows_cvmfs` says the cvmfs step stays ahead of the done step.
+`download_does_not_follow_done` says a finished run stays past download.
+`steps_increase` says each step in the run follows the one before it.
+`reexecFollows` models the no-mount path in `maybeReexec`.
+Apptainer is found before the host download.
+The host download finishes before `apptainer exec`.
+The inner run reuses that download before it loads EESSI.
+`exec_follows_the_host_download` says the re-exec stays after that download.
+`load_follows_reuse` says load stays after the reuse.
+`reuseAllowed` models `reuseDownloaded`.
+Reuse requires `SMOKE_INSIDE_APPTAINER`, `SMOKE_TOOLS_READY=1`, and the six tool binaries.
+`formal/IntegrationSmoke-broken-reexec.lean` runs the re-exec before the host download.
+Lean rejects that order because `decide` proves `exec_follows_the_host_download` false.
+`formal/IntegrationSmoke-broken-reuse.lean` reuses the tools outside the image.
+Lean rejects that reuse because `decide` proves `reuse_outside_the_image_is_refused` false.
+`installAllowed` in `formal/IntegrationSmoke.lean` models the check in `verifyChecksum`, which `installTool` runs before it installs a release.
+A release is installed only when a checksum entry was found and the digest matched.
+`checksumFor` is the checksum-file scan of the same name in `examples/integration-smoke.zig`.
+A plain entry and a starred entry for `SmokeStamp` both yield `abc`.
+An entry for another name yields nothing.
+`shardAccepted` accepts a shard exit of 0 or 3 and refuses 1 and 2.
+`stubRecorded` accepts `list`, `transaction`, `publish` and `abort`, and refuses any other operation.
+`stubTrace` is the call log a passing `eb-cvmfs` run writes, and that log ends in `publish`.
+`formal/IntegrationSmoke-broken-order.lean` swaps the ranks of download and loading EESSI.
+Lean rejects that order because `decide` proves `load_follows_download` false.
+`formal/IntegrationSmoke-broken-checksum.lean` installs a release when either flag is set.
+Lean rejects that gate because `decide` proves `unchecked_release_is_not_installed` false.
+`formal/IntegrationSmoke-broken-shard.lean` accepts a shard exit of 1.
+Lean rejects that exit because `decide` proves `shard_one_is_refused` false.
+`formal/IntegrationSmoke-broken-stub.lean` records the operation `nope`.
+Lean rejects that record because `decide` proves `stub_unknown_is_refused` false.
+`formal/IntegrationSmoke-broken-star.lean` keeps the star on a checksum name.
+Lean rejects that scan because `decide` proves `starred_name_matches` false.
+`formal/IntegrationSmoke-broken-trace.lean` drops `publish` from the stub log.
+Lean rejects that log because `decide` proves `stub_trace_publishes` false.
+`formal/IntegrationSmoke.tla` is the Temporal Logic of Actions model of the same run.
+`Reuse` reuses a ready host download and enters load with the checksum match from that download.
+`ReuseUnmatched` records that match as failed.
+`StepsInOrder` says a step stays, advances by one, or stops at the refused state.
+`InstallNeedsChecksum` says a step past download has a checksum that matched.
+`ShardAccepted` says a step at the stub or at done saw a shard exit of 0 or 3.
+`StubPublishes` says the done step has published.
+`formal/IntegrationSmoke.cfg` sets every mutant constant to false.
+`ToolsReady` and `ReuseUnmatched` are false there, so the run checks the download instead of reusing it.
+The model checker finds 1 initial state, 27 generated states and 24 distinct states.
+The depth of that search is 16.
+`formal/IntegrationSmoke-reexec.cfg` sets `ToolsReady` and leaves `ReuseUnmatched` false.
+The model checker finds 1 initial state, 28 generated states and 24 distinct states.
+Reuse reaches load in one step, so the search depth is 15.
+`formal/IntegrationSmoke-broken-reuse.cfg` sets `ToolsReady` and `ReuseUnmatched`.
+The model checker reports that `InstallNeedsChecksum` is violated after 4 generated states and 4 distinct states at depth 2.
+`formal/IntegrationSmoke-broken-order.cfg` sets `SkipStep`, so the stamp step jumps to rotate.
+The model checker reports that `StepsInOrder` is violated after 10 generated states and 9 distinct states at depth 7.
+That violation is an action property, so the model checker exits 13.
+`formal/IntegrationSmoke-broken-checksum.cfg` sets `InstallUnchecked`.
+The model checker reports that `InstallNeedsChecksum` is violated after 4 generated states and 4 distinct states at depth 2.
+`formal/IntegrationSmoke-broken-stub.cfg` sets `StubSkipsPublish`.
+The model checker reports that `StubPublishes` is violated after 22 generated states and 21 distinct states at depth 15.
+`formal/IntegrationSmoke-broken-shard.cfg` sets `AcceptBadShard`.
+The model checker reports that `ShardAccepted` is violated after 15 generated states and 14 distinct states at depth 11.
+
+`machineName` in `formal/IntegrationSmoke.lean` models `machine` in `examples/integration-smoke.zig`.
+`machine` copies the architecture that `machineOf` accepts into the arena, so the name the caller reads after `machine` returns is that architecture.
+`machine_returns_accepted_architecture` says the returned machine name is the accepted architecture for `x86_64`, `aarch64` and `arm64`.
+`failed_uname_is_refused` says a failed `uname` stops `machine`.
+`workDir` in `formal/IntegrationSmoke.lean` models `workDir` in `examples/integration-smoke.zig`, which `makeWork` uses for both of its return paths.
+`relative_work_is_resolved` says a relative work directory is resolved against the current working directory and becomes absolute.
+`absolute_work_stays` says an absolute work directory stays as it is.
+`formal/IntegrationSmoke-broken-machine.lean` returns the reused stack memory as the machine name.
+Lean rejects that name because `decide` proves `machine_returns_accepted_architecture` false.
+`formal/IntegrationSmoke-broken-uname.lean` ignores a failed `uname`.
+Lean rejects that because `decide` proves `failed_uname_is_refused` false.
+`formal/IntegrationSmoke-broken-work.lean` returns a relative work directory unchanged.
+Lean rejects that directory because `decide` proves `relative_work_is_resolved` false.
+`formal/IntegrationSmokeInputs.tla` is the Temporal Logic of Actions model of `machine`, `machineOf` and `makeWork`.
+`MachineIsAccepted` says the machine name the caller reads after the stack is reused is the accepted architecture.
+`FailedUnameFails` says a failed `uname` does not return a machine name.
+`WorkIsAbsolute` says the work directory is absolute.
+`RelativeWorkIsResolved` says a relative work directory is resolved against the current working directory.
+`AbsoluteWorkStays` says an absolute work directory stays as it is.
+`formal/IntegrationSmokeInputs.cfg` sets every mutant constant to false.
+The model checker finds 48 initial states, 210 generated states and 162 distinct states.
+The depth of that search is 4.
+`formal/IntegrationSmokeInputs-broken-machine.cfg` sets `DangleStack`, so the caller reads the reused stack.
+The model checker reports that `MachineIsAccepted` is violated after 169 generated states and 145 distinct states at depth 4.
+`formal/IntegrationSmokeInputs-broken-uname.cfg` sets `IgnoreUnameFailure`.
+The model checker reports that `FailedUnameFails` is violated after 97 generated states and 97 distinct states at depth 3.
+`formal/IntegrationSmokeInputs-broken-work.cfg` sets `KeepRelativeWork`.
+The model checker reports that `WorkIsAbsolute` is violated after 49 generated states and 49 distinct states at depth 2.
+
+`formal/ModuleExec.lean` covers `runModuleExec` in `zig/native_exec.zig` and `locate` in `zig/module_setup.zig`.
+The module command comes from the setup file when `EB_PIPELINE_SHELL_INIT` names one.
+A named setup file with no module command refuses, and `__module-exec` stops there.
+Otherwise the command comes from `EB_PIPELINE_LMOD_CMD`, then from Lmod discovery, then from `MODULES_CMD`, then from a known setup file.
+Nothing found refuses.
+No phase of `__module-exec` starts a shell.
+`--shell` is accepted and ignored.
+Lmod is applied through lmod python, and Environment Modules is applied through modulecmd python.
+The operations are purge, then use when `EESSI_SITE_BOOTSTRAP_MODULEPATH` is set and not empty, then load.
+The command runs only after those operations succeed.
+After a failed load, the run stops.
+`formal/ModuleExec-broken-shell.lean` starts a shell while locating the module command and honors `--shell`.
+`formal/ModuleExec-broken-setup.lean` ignores the setup file.
+`formal/ModuleExec-broken-exec.lean` runs the command after a failed load.
+`setupCommand` in `formal/ModuleExec.lean` is the command `applySetupFile` returns for one setup file.
+`setupCommand` takes Lmod beside the file, then a modulecmd named in the file, then a sourced file's command, then an `LMOD_CMD` this file assigns, then a `MODULES_CMD` this file assigns.
+`setupCommand` reads `LMOD_CMD` and `MODULES_CMD` only from assignments in this file.
+`formal/ModuleExec-broken-ambient.lean` takes an ambient `LMOD_CMD` or `MODULES_CMD` when the file names no command.
+`formal/ModuleExec-broken-sourced.lean` takes an `LMOD_CMD` or `MODULES_CMD` this file assigns before a sourced file's command.
+`eessiLmodRepo` in `formal/ModuleExec.lean` is the repository `eessiLmod` takes Lmod from, and `eessiModulePathRepo` is the repository of `MODULEPATH`.
+Both are `EESSI_CVMFS_REPO` when it is set, and otherwise `/cvmfs/software.eessi.io`, as in EESSI's own `init/lmod/sh`.
+`formal/ModuleExec-broken-eessi.lean` takes Lmod from the init file's repository.
+`modulecmdOf` in `formal/ModuleExec.lean` is the modulecmd path `applySetupFile` takes: the first one outside a `#` comment that is executable.
+`formal/ModuleExec-broken-comment.lean` takes a modulecmd path named in a comment.
+`formal/ModuleExec-broken-first.lean` tries only the first modulecmd path outside a comment.
+`assignedCommandReady` in `formal/ModuleExec.lean` is whether the `LMOD_CMD` or `MODULES_CMD` this file assigns resolves, whatever a sourced file left behind.
+`formal/ModuleExec-broken-leftover.lean` reads the value a sourced file left behind instead.
+`formal/ModuleExec-broken-choose.lean` returns `.lmod` for a site Lmod, `.knownSetup` for a discovered Lmod, `.refused` for a known setup, and `.setup` when every flag is false.
+`formal/ModuleExec-broken-locate.lean` returns `.lmod` for a site Lmod, `.modules` for a discovered Lmod, `.knownSetup` for Environment Modules, `.refused` for a known setup, and `.setup` when every flag is false.
+`formal/ModuleExec-broken-none.lean` returns no command from the setup file.
+`formal/ModuleExec-broken-phase.lean` skips the next module operation after purge, use and load.
+`formal/ModuleExec-broken-stop.lean` stops when a module command is found and purges when none is found.
+`formal/ModuleExec-broken-miss.lean` runs the command when no module command was found, and it skips the command when the module operations succeeded.
+`formal/ModuleExec-broken-runner.lean` applies Lmod through modulecmd python and Environment Modules through a shell.
+Each broken Lean file keeps the theorems word for word, including `by decide`, and mutates the model.
+`formal/ModuleExec.tla` is the Temporal Logic of Actions model of the same shell, setup file, applier, load and phase order.
+`NoShell` says the run starts no shell.
+`SetupFirst` says a module command that locate finds comes from the setup file.
+`ExecNeedsLoad` says a module command that locate finds stops after a failed load.
+`OpsInOrder` allows a step to stay, to advance by one, or to stop when no module command is found.
+`RefusedStays` says a refused locate leaves the command unrun.
+`CommandAfterLoad` says the command runs only when the load succeeded.
+`PythonApplier` says the applier is `none` or `python`.
+`formal/ModuleExec.cfg` keeps those invariants.
+`formal/ModuleExec-broken-shell.cfg` starts a shell while locating the module command.
+`formal/ModuleExec-broken-setup.cfg` ignores the setup file.
+`formal/ModuleExec-broken-exec.cfg` sets `ExecAfterFailedLoad`, and the model checker reports that `ExecNeedsLoad` is violated.
+`formal/ModuleExec-broken-order.cfg` sets `SkipUse`, so the use step jumps to exec and load is left out of that step.
+`formal/ModuleExec-broken-applier.cfg` applies the module command through a shell.
+`formal/ModuleExec-broken-command.cfg` sets `ExecAfterFailedLoad`, and the model checker reports that `CommandAfterLoad` is violated.
+`formal/ModuleExec-broken-refused.cfg` runs the command after a refused locate.
+
+`formal/SetupFile.tla` is the Temporal Logic of Actions model of `applySetupFile`.
+`NoAmbient` says `applySetupFile` returns a command from the setup file or no command.
+`UnnamedSetupRefuses` says a setup file with no command returns no command.
+`SourcedBeforeAssigned` says a sourced file's command comes before an `LMOD_CMD` or `MODULES_CMD` this file assigns.
+`AssignedSurvivesSource` says that when no sourced file returns a command, the `LMOD_CMD` or `MODULES_CMD` this file assigns is taken, even if a sourced file left another value behind.
+`formal/SetupFile.cfg` keeps those invariants.
+`formal/SetupFile-broken-ambient.cfg` sets `TakeAmbient`, and the model checker reports that `NoAmbient` is violated.
+`formal/SetupFile-broken-sourced.cfg` sets `AssignedFirst`.
+The model checker reports that `SourcedBeforeAssigned` is violated after 1177 generated states and 1177 distinct states at depth 2.
+`formal/SetupFile-broken-unnamed.cfg` sets `TakeAmbient`.
+The model checker reports that `UnnamedSetupRefuses` is violated after 1027 generated states and 1027 distinct states at depth 2.
+`formal/SetupFile-broken-leftover.cfg` sets `ReadLeftover`.
+The model checker reports that `AssignedSurvivesSource` is violated after 1050 generated states and 1050 distinct states at depth 2.
+
+`formal/EessiRepo.tla` is the Temporal Logic of Actions model of `eessiRoot`, `eessiLmod` and `applyEessi`.
+`SameRepository` says Lmod and `MODULEPATH` come from one repository.
+`LmodFromRoot` says that repository is `EESSI_CVMFS_REPO` when it is set, and otherwise `/cvmfs/software.eessi.io`.
+`formal/EessiRepo.cfg` keeps those invariants.
+`formal/EessiRepo-broken-same.cfg` sets `LmodFromInitFile`, and the model checker reports that `SameRepository` is violated after 7 generated states and 7 distinct states at depth 2.
+`formal/EessiRepo-broken-root.cfg` sets `LmodFromInitFile`, and the model checker reports that `LmodFromRoot` is violated after 7 generated states and 7 distinct states at depth 2.
+
+`formal/ModulesCmd.tla` is the Temporal Logic of Actions model of `modulesCmdAfter` and the modulecmd loop of `applySetupFile`.
+`CommentNamesNothing` says a modulecmd path in a `#` comment is never the command.
+`LaterCandidateTried` says a later executable modulecmd path is taken when the earlier one is missing.
+`formal/ModulesCmd.cfg` keeps those invariants.
+`formal/ModulesCmd-broken-comment.cfg` sets `ReadComments`, and the model checker reports that `CommentNamesNothing` is violated after 20 generated states and 20 distinct states at depth 2.
+`formal/ModulesCmd-broken-first.cfg` sets `FirstOnly`, and the model checker reports that `LaterCandidateTried` is violated after 18 generated states and 18 distinct states at depth 2.
+
+`TypeOK` in `formal/ModuleExec.tla`, `formal/SetupFile.tla`, `formal/EessiRepo.tla` and `formal/ModulesCmd.tla` keeps each variable inside its model.
+`formal/ModuleExec-broken-type.cfg`, `formal/SetupFile-broken-type.cfg`, `formal/EessiRepo-broken-type.cfg` and `formal/ModulesCmd-broken-type.cfg` set `LoseType`.
+The model checker reports that `TypeOK` is violated on each of those configs.
+
+`formal/FuzzInputs.lean` covers `staysInside` in `zig/fuzz_scratch.zig`, `writeJsonString` in `zig/common.zig`, `fromHex32` in `zig/attest.zig`, `parseReport` and `parseItem` in `zig/batch.zig`, `trimUnicode` in `zig/list.zig`, `digestFromLog` in `zig/resume.zig`, `EnvMap.put` in `zig/resolve.zig` and the `zig build fuzz` step.
+`scratch_gate_stays_inside` says an accepted fuzz open stays inside the scratch root.
+`scratch_gate_refuses_link` says a symbolic link on the way is refused.
+`json_string_round_trip` says a written JSON string reads back as the same bytes.
+`hex_round_trip` says lowercase hexadecimal reads back and an uppercase digit is refused.
+`report_exit_fits` says an accepted batch report `exit_code` fits in 32 bits.
+`fuzz_step_is_safe` says the fuzz step uses safe optimization.
+`fuzz_step_is_bounded` says the default fuzz limit is from 1 to 1000000.
+`corpus_then_empty_replayed` says the corpus is replayed and then the empty input.
+`trim_keeps_invalid_tail` says an invalid UTF-8 tail is kept and the trim returns.
+`trim_drops_trailing_whitespace` says valid Unicode whitespace at the end is still trimmed.
+`rejected_item_releases_argv` says a rejected `parseItem` releases `argv`.
+`rejected_item_releases_env` says a rejected `parseItem` releases `env_map`.
+`accepted_item_hands_over` says an accepted `parseItem` hands `argv` and `env_map` to the caller.
+`digest_releases_log_text` says `digestFromLog` releases the log text on every return.
+`digest_releases_hash_file` says `digestFromLog` releases the hash file on every return.
+`digest_releases_os_error` says `digestFromLog` releases a formatted OS error.
+`digest_hands_result` says `digestFromLog` hands its digest or its message to the caller.
+`duplicate_env_releases_spare_key` says `EnvMap.put` releases the spare key copy of a duplicate key.
+`duplicate_env_releases_replaced_value` says `EnvMap.put` releases the value a duplicate key replaces.
+`duplicate_env_keeps_latest` says a duplicate key stores the latest value.
+`gzip_round_trip_agrees` says the archive check accepts a gzip of a tar exactly when it accepts that tar.
+`gunzip_refuses_non_gzip` says the archive check refuses a `.tar.gz` whose bytes lack the gzip magic.
+`gunzip_refuses_trailing_bytes` says the archive check refuses a gzip followed by trailing bytes.
+`split_args_keeps_plain_token` says `splitArgs` keeps a plain token as one word.
+`shell_parse_names_shells` says `Shell.parse` names bash, zsh and fish and refuses any other name.
+`lmod_reads_status_document` says `parseLmodJson` reads an Lmod document whose status is true.
+`manifest_absolute_directory_refused` says the manifest gate refuses an absolute directory.
+Each of the twenty-seven `formal/FuzzInputs-broken-*.lean` files changes one part of that model and keeps one theorem.
+Lean rejects each of those files.
+`formal/ComparatorChallenges/` holds the trusted statements of those theorems.
+`zig build comparator` checks `formal/FuzzInputs.lean` against them.
+
+`formal/FuzzInputs.tla` models the fuzz step, the JSON string encoder and the batch report exit code.
+`formal/FuzzInputs.cfg` satisfies `TypeOK`, `FuzzUsesSafe`, `FuzzBounded`, `CorpusReplayed`, `JsonRoundTrip` and `ReportExitFits`.
+The model checker finds 320 initial states, 1280 generated states and 960 distinct states.
+The depth of that search is 3.
+`formal/FuzzInputs-broken-type.cfg` violates `TypeOK`.
+`formal/FuzzInputs-broken-safe.cfg` violates `FuzzUsesSafe`.
+`formal/FuzzInputs-broken-bound.cfg` violates `FuzzBounded`.
+`formal/FuzzInputs-broken-corpus.cfg` violates `CorpusReplayed`.
+`formal/FuzzInputs-broken-json.cfg` violates `JsonRoundTrip`.
+`formal/FuzzInputs-broken-exit.cfg` violates `ReportExitFits`.
+
+`formal/ScratchGate.tla` models `staysInside` in `zig/fuzz_scratch.zig`.
+`ScratchStaysInside` says an opened fuzz path stays inside the scratch root.
+`LinkRefused` says a symbolic link is not opened.
+`AbsoluteManifestRefused` says an absolute manifest directory is not opened.
+`formal/ScratchGate.cfg` satisfies `TypeOK`, `ScratchStaysInside`, `LinkRefused` and `AbsoluteManifestRefused`.
+The model checker finds 5 initial states, 15 generated states and 10 distinct states.
+The depth of that search is 2.
+`formal/ScratchGate-broken-type.cfg` violates `TypeOK`.
+`formal/ScratchGate-broken-open.cfg` violates `ScratchStaysInside`.
+`formal/ScratchGate-broken-link.cfg` violates `LinkRefused`.
+`formal/ScratchGate-broken-absolute.cfg` violates `AbsoluteManifestRefused`.
+
+`formal/TrimUnicode.tla` models the trailing trim of `trimUnicode` in `zig/list.zig`.
+`TrimNoAbort` says the trim returns on every input.
+`InvalidTailKept` says an invalid UTF-8 tail is kept.
+`TrailingSpaceTrimmed` says valid Unicode whitespace at the end is trimmed.
+`formal/TrimUnicode.cfg` satisfies `TypeOK`, `TrimNoAbort`, `InvalidTailKept` and `TrailingSpaceTrimmed`.
+The model checker finds 399 initial states, 1197 generated states and 798 distinct states.
+The depth of that search is 2.
+`formal/TrimUnicode-broken-type.cfg` violates `TypeOK`.
+`formal/TrimUnicode-broken-abort.cfg` violates `TrimNoAbort`.
+`formal/TrimUnicode-broken-tail.cfg` violates `InvalidTailKept`.
+`formal/TrimUnicode-broken-space.cfg` violates `TrailingSpaceTrimmed`.
+
+`formal/LeakRelease.tla` models the owned memory of `parseItem` in `zig/batch.zig` and `digestFromLog` in `zig/resume.zig`.
+`RejectedItemReleasesArgv` and `RejectedItemReleasesEnv` say a rejected `parseItem` releases `argv` and `env_map`.
+`AcceptedItemHandsOver` says an accepted `parseItem` hands both to the caller.
+`DigestReleasesLog`, `DigestReleasesHash` and `DigestReleasesOsError` say `digestFromLog` releases the log text, the hash file and a formatted OS error.
+`DigestHandsResult` says `digestFromLog` hands its digest or its message to the caller.
+`formal/LeakRelease.cfg` satisfies `TypeOK` and those seven properties.
+The model checker finds 1920 initial states, 5760 generated states and 3840 distinct states.
+The depth of that search is 2.
+`formal/LeakRelease-broken-type.cfg` violates `TypeOK`.
+`formal/LeakRelease-broken-argv.cfg` violates `RejectedItemReleasesArgv`.
+`formal/LeakRelease-broken-env.cfg` violates `RejectedItemReleasesEnv`.
+`formal/LeakRelease-broken-hand.cfg` violates `AcceptedItemHandsOver`.
+`formal/LeakRelease-broken-log.cfg` violates `DigestReleasesLog`.
+`formal/LeakRelease-broken-hash.cfg` violates `DigestReleasesHash`.
+`formal/LeakRelease-broken-os.cfg` violates `DigestReleasesOsError`.
+`formal/LeakRelease-broken-result.cfg` violates `DigestHandsResult`.
+
+`formal/EnvPut.tla` models `EnvMap.put` in `zig/resolve.zig` for two puts.
+`DuplicateReleasesSpareKey` says a duplicate key releases the spare key copy.
+`DuplicateReleasesReplacedValue` says a duplicate key releases the value it replaces.
+`DuplicateKeepsLatest` says a duplicate key stores the latest value.
+`formal/EnvPut.cfg` satisfies `TypeOK` and those three properties.
+The model checker finds 16 initial states, 48 generated states and 32 distinct states.
+The depth of that search is 2.
+`formal/EnvPut-broken-type.cfg` violates `TypeOK`.
+`formal/EnvPut-broken-key.cfg` violates `DuplicateReleasesSpareKey`.
+`formal/EnvPut-broken-value.cfg` violates `DuplicateReleasesReplacedValue`.
+`formal/EnvPut-broken-latest.cfg` violates `DuplicateKeepsLatest`.
+
+`formal/ArchiveGzip.tla` models `check` in `zig/cvmfs_archive.zig` for plain and gzip archives.
+`GzipRoundTrip` says a gzip of a tar is accepted exactly when that tar is accepted.
+`NotGzipRefused` says a `.tar.gz` without the gzip magic is refused.
+`TrailingRefused` says a gzip followed by trailing bytes is refused.
+`formal/ArchiveGzip.cfg` satisfies `TypeOK`, `GzipRoundTrip`, `NotGzipRefused` and `TrailingRefused`.
+The model checker finds 6 initial states, 18 generated states and 12 distinct states.
+The depth of that search is 2.
+`formal/ArchiveGzip-broken-type.cfg` violates `TypeOK`.
+`formal/ArchiveGzip-broken-gzip.cfg` violates `GzipRoundTrip`.
+`formal/ArchiveGzip-broken-notgzip.cfg` violates `NotGzipRefused`.
+`formal/ArchiveGzip-broken-trailing.cfg` violates `TrailingRefused`.
+
+`formal/Words.tla` models `splitArgs` in `zig/list.zig`.
+It also models `Shell.parse` in `zig/completions.zig` and `parseLmodJson` in `zig/exec.zig`.
+`PlainTokenKept` says `splitArgs` keeps a plain token as one word.
+`ShellNamed` says `Shell.parse` names bash, zsh and fish.
+`LmodStatusRead` says `parseLmodJson` reads an Lmod document whose status is true.
+`formal/Words.cfg` satisfies `TypeOK`, `PlainTokenKept`, `ShellNamed` and `LmodStatusRead`.
+The model checker finds 108 initial states, 324 generated states and 216 distinct states.
+The depth of that search is 2.
+`formal/Words-broken-type.cfg` violates `TypeOK`.
+`formal/Words-broken-split.cfg` violates `PlainTokenKept`.
+`formal/Words-broken-shell.cfg` violates `ShellNamed`.
+`formal/Words-broken-lmod.cfg` violates `LmodStatusRead`.

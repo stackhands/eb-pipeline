@@ -1,0 +1,23 @@
+{
+  "challenge_module": "ComparatorChallenges.Leaks",
+  "solution_module": "FuzzInputs",
+  "theorem_names": [
+    "rejected_item_releases_argv",
+    "rejected_item_releases_env",
+    "accepted_item_hands_over",
+    "digest_releases_log_text",
+    "digest_releases_hash_file",
+    "digest_releases_os_error",
+    "digest_hands_result",
+    "duplicate_env_releases_spare_key",
+    "duplicate_env_releases_replaced_value",
+    "duplicate_env_keeps_latest"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": false
+}

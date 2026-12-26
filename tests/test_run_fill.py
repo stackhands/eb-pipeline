@@ -607,3 +607,99 @@ def test_run_refuses_pull_when_one_task_names_two_lines(tmp_path: Path) -> None:
     assert out.code != 0, out.stderr
     assert "task L1" in out.stderr and "names two lines" in out.stderr, out.stderr
     assert env.calls("eb.calls") == []
+
+
+def _two_line_pull_env(tmp_path: Path):
+    from test_run_and_lifecycle import RunEnv
+
+    env = RunEnv.create(tmp_path, '[shards]\ncount = 2\neasyconfigs = ["/opt/ec"]\n')
+    plan = _pull_plan(
+        env.root,
+        [
+            {"id": "L1", "text": "Foo-1.0-foss-2025a.eb"},
+            {"id": "L2", "text": "Bar-2.0-foss-2025a.eb"},
+        ],
+    )
+    write_exec(env.stubs / "eb-stack", PULL_EB_STACK)
+    (env.root / "fill-plan.json").write_text(
+        json.dumps([{"id": "L1", "cores": 3}, {"id": "L2", "cores": 5}]), encoding="utf-8"
+    )
+    return env, plan
+
+
+def _fill_calls(env) -> list[str]:
+    return [line for line in env.calls("eb-stack.calls") if line.startswith("fill ")]
+
+
+def test_run_pulls_a_shard_plan_with_a_schedule_by_default(tmp_path: Path) -> None:
+    from test_run_and_lifecycle import RUN_LIST
+
+    env, plan = _two_line_pull_env(tmp_path)
+    out = env.go(RUN_LIST, extra=["--shard-plan", str(plan)])
+    assert out.code == 0, out.stderr
+    built = sorted(line.split(" ")[0] for line in env.calls("eb.calls"))
+    assert built == ["Bar-2.0-foss-2025a.eb", "Foo-1.0-foss-2025a.eb"], built
+    fills = _fill_calls(env)
+    assert len(fills) >= 2, fills
+    assert f"--plan-dir {plan}" in fills[0] and "--worker " in fills[0], fills[0]
+    assert sum(line.count("--done ") for line in fills) == 2, fills
+    said = out.stdout.decode("utf-8", "replace") + out.stderr
+    assert "one node agent pulls its tasks" in said, said
+    assert out.result is not None
+    assert out.result["sharded"] is True
+    assert out.result["counts"]["success"] == 2
+
+
+def test_run_static_builds_the_units_of_a_plan_with_a_schedule(tmp_path: Path) -> None:
+    from test_run_and_lifecycle import RUN_LIST
+
+    env, plan = _two_line_pull_env(tmp_path)
+    out = env.go(RUN_LIST, extra=["--shard-plan", str(plan), "--static"])
+    assert out.code == 0, out.stderr
+    built = sorted(line.split(" ")[0] for line in env.calls("eb.calls"))
+    assert built == ["Bar-2.0-foss-2025a.eb", "Foo-1.0-foss-2025a.eb"], built
+    assert _fill_calls(env) == []
+    said = out.stdout.decode("utf-8", "replace") + out.stderr
+    assert "one node agent pulls its tasks" not in said, said
+    assert out.result is not None
+    assert out.result["sharded"] is True
+    assert out.result["counts"]["success"] == 2
+
+
+def test_run_without_a_schedule_builds_the_units_and_names_the_reason(tmp_path: Path) -> None:
+    from test_run_and_lifecycle import RUN_LIST
+
+    env, plan = _two_line_pull_env(tmp_path)
+    (plan / "schedule.json").unlink()
+    out = env.go(RUN_LIST, extra=["--shard-plan", str(plan)])
+    assert out.code == 0, out.stderr
+    built = sorted(line.split(" ")[0] for line in env.calls("eb.calls"))
+    assert built == ["Bar-2.0-foss-2025a.eb", "Foo-1.0-foss-2025a.eb"], built
+    assert _fill_calls(env) == []
+    said = out.stdout.decode("utf-8", "replace") + out.stderr
+    assert "it has no schedule.json for a pulled run" in said, said
+    assert out.result is not None
+    assert out.result["counts"]["success"] == 2
+
+
+def test_run_default_keeps_the_units_when_the_run_id_is_no_worker_name(tmp_path: Path) -> None:
+    from test_run_and_lifecycle import RUN_LIST
+
+    env, plan = _two_line_pull_env(tmp_path)
+    out = env.go(RUN_LIST, extra=["--shard-plan", str(plan), "--run-id", "pr-1234.rome+gpu"])
+    assert out.code == 0, out.stderr
+    assert _fill_calls(env) == []
+    said = out.stdout.decode("utf-8", "replace") + out.stderr
+    assert "a pulled run needs a run id" in said, said
+    assert out.result is not None
+    assert out.result["counts"]["success"] == 2
+
+
+def test_run_refuses_pull_with_static(tmp_path: Path) -> None:
+    from test_run_and_lifecycle import RUN_LIST
+
+    env, plan = _two_line_pull_env(tmp_path)
+    out = env.go(RUN_LIST, extra=["--shard-plan", str(plan), "--pull", "--static"])
+    assert out.code == 2, out.stderr
+    assert "--pull and --static" in out.stderr, out.stderr
+    assert env.calls("eb.calls") == []

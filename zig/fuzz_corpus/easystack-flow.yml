@@ -1,0 +1,1 @@
+easyconfigs: [a-1.0, {b-2.0: {options: {rebuild: yes}}}]

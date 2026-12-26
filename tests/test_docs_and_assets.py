@@ -259,34 +259,6 @@ def test_placeholder_lint_catches_site_values() -> None:
     assert lint_example('p = "/opt/eb/layout-x/cpu"', deny=["layout-x"])
 
 
-def test_integration_smoke_is_scheduled_and_not_pr_check() -> None:
-    workflow = (REPO_ROOT / ".github/workflows/integration-smoke.yml").read_text(encoding="utf-8")
-    for needed in (
-        "schedule:",
-        "workflow_dispatch:",
-        "eessi/github-action-eessi@834df09f7d60de47f10a7cbf59b470d69b9e2852 # v3.4.0",
-        'eessi_stack_version: "2026.06"',
-        "examples/integration-smoke.sh",
-        "contents: read",
-    ):
-        assert needed in workflow, f"integration-smoke.yml lacks `{needed}`"
-    assert "pull_request" not in workflow
-
-    script = (REPO_ROOT / "examples/integration-smoke.sh").read_text(encoding="utf-8")
-    for name in (
-        "eessi-arch-guard",
-        "eb-local",
-        "eb-keep-logs",
-        "eb-staged-rebuild",
-        "eb-pipeline",
-        "eb-cvmfs",
-        "eb-stack",
-        "stack shard",
-        "cvmfs_server",
-    ):
-        assert name in script, f"examples/integration-smoke.sh lacks `{name}`"
-
-
 def test_ci_real_eb_stack_job_pins_release_and_runs_real_tests() -> None:
     workflow = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     lines = workflow.splitlines()

@@ -35,6 +35,17 @@ class ReleaseArchiveTests(unittest.TestCase):
         declared = CHECK.read_declared(CHECK.REPO_ROOT / ".github" / "release-binaries.txt")
         self.assertEqual(CHECK.workspace_bins(), declared)
 
+    def test_uninstalled_executables_are_not_release_binaries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build_zig = pathlib.Path(tmp) / "build.zig"
+            build_zig.write_text(
+                'const app_exe = b.addExecutable(.{ .name = "app" });\n'
+                "b.installArtifact(app_exe);\n"
+                'const check_exe = b.addExecutable(.{ .name = "checker" });\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(CHECK.workspace_bins(build_zig), ["app"])
+
 
 if __name__ == "__main__":
     unittest.main()

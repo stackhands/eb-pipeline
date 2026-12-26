@@ -250,12 +250,17 @@ pub fn parseItem(a: Allocator, it_val: std.json.Value, path: []const u8) Allocat
     const raw_argv = if (io.get("argv")) |av| (if (av == .array) av.array.items else return .{ .err = try std.fmt.allocPrint(a, "invalid batch spec {s}: missing argv", .{path}) }) else return .{ .err = try std.fmt.allocPrint(a, "invalid batch spec {s}: missing argv", .{path}) };
 
     var argv: std.ArrayList([]const u8) = .empty;
+    var env_map: std.StringArrayHashMapUnmanaged([]const u8) = .{};
+    var committed = false;
+    defer if (!committed) {
+        argv.deinit(a);
+        env_map.deinit(a);
+    };
     for (raw_argv) |arg| {
         if (arg != .string) return .{ .err = try std.fmt.allocPrint(a, "invalid batch spec {s}: argv entry must be string", .{path}) };
         try argv.append(a, arg.string);
     }
 
-    var env_map: std.StringArrayHashMapUnmanaged([]const u8) = .{};
     if (io.get("env")) |ev| {
         if (ev != .object) return .{ .err = try std.fmt.allocPrint(a, "invalid batch spec {s}: env must be object", .{path}) };
         var eit = ev.object.iterator();
@@ -265,9 +270,11 @@ pub fn parseItem(a: Allocator, it_val: std.json.Value, path: []const u8) Allocat
         }
     }
 
+    const argv_owned = try argv.toOwnedSlice(a);
+    committed = true;
     return .{ .ok = .{
         .stem = stem,
-        .argv = try argv.toOwnedSlice(a),
+        .argv = argv_owned,
         .env = env_map,
         .log_path = log_path,
     } };
@@ -350,6 +357,8 @@ pub fn serializeSpec(a: Allocator, spec: *const BatchSpec) Allocator.Error![]u8 
     return out.toOwnedSlice(a);
 }
 
+/// Read a batch report. Null when `text` is not a report or an `exit_code`
+/// does not fit in 32 bits.
 pub fn parseReport(a: Allocator, text: []const u8) !?BatchReport {
     const val = std.json.parseFromSliceLeaky(std.json.Value, a, text, .{}) catch return null;
     if (val != .object) return null;
@@ -361,7 +370,8 @@ pub fn parseReport(a: Allocator, text: []const u8) !?BatchReport {
         const stem = if (it.object.get("stem")) |s| (if (s == .string) s.string else return null) else return null;
         const ec = if (it.object.get("exit_code")) |v| (eb.jsonAsI64(v) orelse return null) else return null;
         const dm = if (it.object.get("duration_ms")) |v| (eb.jsonAsU64(v) orelse return null) else return null;
-        try items.append(a, .{ .stem = stem, .exit_code = @intCast(ec), .duration_ms = dm });
+        const exit_code = std.math.cast(i32, ec) orelse return null;
+        try items.append(a, .{ .stem = stem, .exit_code = exit_code, .duration_ms = dm });
     }
     return .{ .items = try items.toOwnedSlice(a) };
 }
@@ -567,4 +577,76 @@ pub fn execute(a: Allocator, spec_path: []const u8, report_path: []const u8, env
         return .{ .ok = @intCast(@min(128 + sig, 255)) };
     }
     return .{ .ok = first_fail };
+}
+
+test "parseReport refuses an exit_code wider than 32 bits" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const wide = "{\"items\":[{\"stem\":\"a\",\"exit_code\":2147483648,\"duration_ms\":0}]}";
+    try std.testing.expect((try parseReport(a, wide)) == null);
+    const narrow = "{\"items\":[{\"stem\":\"a\",\"exit_code\":-1,\"duration_ms\":0}]}";
+    const report = (try parseReport(a, narrow)) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(i32, -1), report.items[0].exit_code);
+}
+
+fn expectItemRefused(text: []const u8, want: []const u8) !void {
+    const gpa = std.testing.allocator;
+    const parsed = try std.json.parseFromSlice(std.json.Value, gpa, text, .{});
+    defer parsed.deinit();
+    switch (try parseItem(gpa, parsed.value, "spec.json")) {
+        .ok => |item| {
+            gpa.free(item.argv);
+            var env = item.env;
+            env.deinit(gpa);
+            return error.TestUnexpectedResult;
+        },
+        .err => |msg| {
+            defer gpa.free(msg);
+            try std.testing.expect(std.mem.endsWith(u8, msg, want));
+        },
+    }
+}
+
+test "parseItem frees a rejected argv list after an argv entry was appended" {
+    try expectItemRefused(
+        "{\"stem\":\"ok\",\"log_path\":\"log\",\"argv\":[\"tool\",1]}",
+        "argv entry must be string",
+    );
+    try expectItemRefused(
+        "{\"stem\":\"ok\",\"log_path\":\"log\",\"argv\":[\"tool\",\"a.eb\",false]}",
+        "argv entry must be string",
+    );
+    try expectItemRefused(
+        "{\"stem\":\"ok\",\"log_path\":\"log\",\"argv\":[\"tool\"],\"env\":[]}",
+        "env must be object",
+    );
+}
+
+test "parseItem frees a rejected env_map after an env entry was inserted" {
+    try expectItemRefused(
+        "{\"stem\":\"ok\",\"log_path\":\"log\",\"argv\":[\"tool\"],\"env\":{\"A\":\"b\",\"C\":2}}",
+        "env value must be string",
+    );
+}
+
+test "parseItem hands an accepted argv and env_map to the caller" {
+    const gpa = std.testing.allocator;
+    const text = "{\"stem\":\"ok\",\"log_path\":\"log\",\"argv\":[\"tool\",\"a.eb\"],\"env\":{\"A\":\"b\"}}";
+    const parsed = try std.json.parseFromSlice(std.json.Value, gpa, text, .{});
+    defer parsed.deinit();
+    switch (try parseItem(gpa, parsed.value, "spec.json")) {
+        .ok => |item| {
+            defer gpa.free(item.argv);
+            var env = item.env;
+            defer env.deinit(gpa);
+            try std.testing.expectEqual(@as(usize, 2), item.argv.len);
+            try std.testing.expectEqualStrings("a.eb", item.argv[1]);
+            try std.testing.expectEqualStrings("b", env.get("A").?);
+        },
+        .err => |msg| {
+            gpa.free(msg);
+            return error.TestUnexpectedResult;
+        },
+    }
 }

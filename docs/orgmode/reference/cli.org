@@ -295,6 +295,7 @@ It shows =<run-id>= and =<log-stamp>= where a run puts its own.
 | =--last N=          |                      | How many matching runs to print, from 1 to 65535; 10 when absent. Other values exit 2.               |
 | =--problems-only=   |                      | Keep failed runs and runs without a readable =summary.json=; keep every run when absent.             |
 | =--lines=           |                      | Under each target, print each package whose status is not =success=.                                |
+| =--compare STAMP=   |                      | Compare package statuses of the newest run with the run named =STAMP=.                              |
 | =--format FORMAT=   |                      | =text=, the default, prints a line per run and a line per target; =json= prints one JSON document.  |
 
 =status= reads the directories under =filesystems.log_root= whose names are log stamps, newest first, and leaves out every other entry.
@@ -304,13 +305,34 @@ With =--lines=, the text keeps the run line and the target line, and prints each
 The package line carries the easyconfig, the status and the log, in that order.
 Without =--lines=, the text stays a line per run and a line per target.
 =--lines= combines with =--target=, =--last= and =--problems-only=.
-A run without a readable =summary.json= keeps its existing line.
+Without =--compare=, a run without a readable =summary.json= keeps its existing line.
 With =--format json --lines=, the output stays one JSON document.
 Each listed target gains =lines=, the packages whose status is not =success=, in the order of the summary and in the same shape as =packages=.
 The length of =lines= on a target is the number of its packages whose status is not =success=.
-An unreadable run keeps =error= and has no =lines= key.
+Without =--compare=, an unreadable run keeps =error= and has no =lines= key.
 Without =--lines=, the JSON document has no =lines= key.
-A run directory whose =summary.json= has another =kind= or an unsupported =schema_version= counts as a run without a readable summary: =status= names the reason on that run's line and exits 0.
+Without =--compare=, a run directory whose =summary.json= has another =kind= or an unsupported =schema_version= counts as a run without a readable summary: =status= names the reason on that run's line and exits 0.
+With =--compare STAMP=, =status= compares the package statuses of the newest run with the run named =STAMP=, and prints each package whose status differs.
+The comparison is read-only.
+It writes no result file.
+A package is the target, the easyconfig, the unit and the phase.
+A package line is =TARGET=, =EASYCONFIG=, =UNIT=, =PHASE=, =NEWEST= and =NAMED=.
+The =NEWEST= column is the package status on the newest run, and the =NAMED= column is the package status on the named run.
+A package that only one run has is a difference, and the missing status is =absent=.
+A run compared with itself prints the two run names and no package.
+The newest run is the newest log stamp under =filesystems.log_root=.
+=--target= limits the packages of both runs to that target.
+It does not replace the newest log stamp with an older run.
+A compared run that has no directory for that target exits 1.
+A compared summary that has no entry for that target exits 1.
+=--last=, =--problems-only= and =--lines= leave the compared runs as the newest run and the named run.
+=--lines= leaves the comparison as the differing packages.
+With =--format json --compare STAMP=, the output is one JSON document.
+Omitting =--compare= leaves the text and the JSON document as the run listing.
+A =STAMP= outside =YYYYMMDD_HHMMSS= exits 2.
+A run that is absent exits 1, and a compared summary that is missing, cannot be read, or fails to parse exits 1.
+A compared run with no =summary.json= names that run's stamp in the error.
+When the log root holds no run, =--compare= exits 1.
 [[file:run-summary.org][The run summary]] shows what it prints.
 
 *** metrics
@@ -379,7 +401,8 @@ UTF-8 byte-order marks and CRLF line endings are accepted.
 | =--summary FILE=       | Append one row per line of the result to =FILE=, as =EASYCONFIG STATUS[: note]=, whatever the run's status; nothing when the run wrote no result. Needs =--result=. |
 | =--resume-result FILE= | Continue from =FILE= when =[resume] enabled= is true and the input digest still matches. With =--dry-run=, print a resume preview and write no result file. Without =[resume] enabled=, exit 2 and write no result file. A mismatch, a missing =input_digest=, or an incomplete identity exits 78. A live resume writes the result. |
 | =--shard-plan DIR=     | Read the non-empty units from a plan previously written by =eb-stack stack shard=. The run, its =--plan-out= document and its dry-run output use those units without a shard-planner command.                                   |
-| =--pull=               | With =--shard-plan=: build the plan through one node agent that asks =eb-stack stack fill= what to start and on how many cores, in place of one unit after another. The plan directory needs the =schedule.json= that =eb-stack= 0.20.0 or later writes. A line another node built is reported as skipped. A plan with CPU prerequisites is refused. Without =--shard-plan=, =--pull= is refused. A run id longer than 64 characters, or one with a character other than a letter, a digit, =.=, =_= and =-=, is refused, because that string is the worker name. The pulled unit reserves the sum of the footprints that are present, and one =default_footprint= for each unit that has none. |
+| =--pull=               | With =--shard-plan=: build the plan through one node agent that asks =eb-stack stack fill= what to start and on how many cores, in place of one unit after another. The plan directory needs the =schedule.json= that =eb-stack= 0.20.0 or later writes. A line another node built is reported as skipped. A plan with CPU prerequisites is refused. Without =--shard-plan=, =--pull= is refused. A run id longer than 64 characters, or one with a character other than a letter, a digit, =.=, =_= and =-=, is refused, because that string is the worker name. The pulled unit reserves the sum of the footprints that are present, and one =default_footprint= for each unit that has none. A run with a shard plan pulls without this option when the plan can be pulled; =--pull= refuses a plan that cannot, where the default builds its units. Not with =--static=. |
+| =--static=             | Build a shard plan as its units, one after another, in place of the pulled default. The plan is the one =--shard-plan= names or the one the =[shards]= planner writes. Not with =--pull=. |
 | =--dry-run=            | Print each command of a fresh plan on stdout and start nothing. With =--resume-result=, print a resume preview. No result file, metrics file or summary is written, even with an output option. |
 | =--oom-preflight=      | Before any package starts, ask =eb-stack stack oom= about the planned packages. Requires =--node=. Without this option no out-of-memory check runs.                                                                             |
 | =--node NODE=          | The node passed to =eb-stack stack oom=, as =CORES:MEMORY_MIB= or =CORES:MEMORY_MIB:TARGET=. Requires =--oom-preflight=.                                                                                                        |

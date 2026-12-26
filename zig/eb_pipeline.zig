@@ -1539,13 +1539,14 @@ fn cmdStatus(a: Allocator, args: []const []const u8, env_map: zc.env.Env) !u8 {
     var last: u16 = 10;
     var problems_only = false;
     var lines = false;
+    var compare_stamp: ?[]const u8 = null;
     var json_fmt = false;
 
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
         if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
-            _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline status [OPTIONS] --site <SITE>\n\nOptions:\n      --site <SITE>      Site file [env: EB_PIPELINE_SITE=]\n      --target <TARGET>  Limit to one target [env: EB_PIPELINE_TARGET=]\n      --last <N>         Show the last N runs [default: 10]\n      --problems-only    Only show runs that were not clean\n      --lines            Under each target, list packages whose status is not success\n      --format <FORMAT>  Output format: text or json [default: text]\n  -h, --help             Print help\n");
+            _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline status [OPTIONS] --site <SITE>\n\nOptions:\n      --site <SITE>      Site file [env: EB_PIPELINE_SITE=]\n      --target <TARGET>  Limit to one target [env: EB_PIPELINE_TARGET=]\n      --last <N>         Show the last N runs [default: 10]\n      --problems-only    Only show runs that were not clean\n      --lines            Under each target, list packages whose status is not success\n      --compare <STAMP>  Compare package statuses of the newest run with the run named STAMP\n      --format <FORMAT>  Output format: text or json [default: text]\n  -h, --help             Print help\n");
             return eb.Exit.ok;
         } else if (matchFlagName(arg, "--site")) {
             site_path = takeFlagVal(args, &i, "--site") orelse return failUsage("--site requires a value");
@@ -1562,6 +1563,8 @@ fn cmdStatus(a: Allocator, args: []const []const u8, env_map: zc.env.Env) !u8 {
             problems_only = true;
         } else if (std.mem.eql(u8, arg, "--lines")) {
             lines = true;
+        } else if (matchFlagName(arg, "--compare")) {
+            compare_stamp = takeFlagVal(args, &i, "--compare") orelse return failUsage("--compare requires a value");
         } else if (matchFlagName(arg, "--format")) {
             const raw = takeFlagVal(args, &i, "--format") orelse return failUsage("--format requires a value");
             if (std.mem.eql(u8, raw, "text")) {
@@ -1589,6 +1592,21 @@ fn cmdStatus(a: Allocator, args: []const []const u8, env_map: zc.env.Env) !u8 {
     }
 
     const root = s.filesystems.log_root;
+    if (compare_stamp) |stamp| {
+        if (!eb.isLogStamp(stamp)) {
+            return failUsage(try std.fmt.allocPrint(a, "invalid value '{s}' for '--compare <STAMP>'", .{stamp}));
+        }
+        const compared = switch (try summary_mod.compareRuns(a, root, stamp, target)) {
+            .ok => |c| c,
+            .err => |e| return failWith(eb.Exit.failed, e),
+        };
+        const output = if (json_fmt)
+            try summary_mod.compareJson(a, root, compared.newest, stamp, compared.rows)
+        else
+            try summary_mod.compareText(a, compared.newest, stamp, compared.rows);
+        if (try eb.writeStdoutChecked(a, output)) |e| return failWith(eb.Exit.failed, e);
+        return eb.Exit.ok;
+    }
     const runs = switch (try summary_mod.selectedRuns(a, root, target, last, problems_only)) {
         .ok => |r| r,
         .err => |e| return failWith(eb.Exit.failed, e),
@@ -1726,6 +1744,7 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
     var metrics_file: ?[]const u8 = null;
     var shard_plan: ?[]const u8 = null;
     var pull = false;
+    var static_units = false;
     var dry_run = false;
     var oom_preflight = false;
     var oom_node: ?[]const u8 = null;
@@ -1740,7 +1759,7 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
     while (i < args.len) : (i += 1) {
         const arg = args[i];
         if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
-            _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline run [OPTIONS] --site <SITE> --target <TARGET> --build-type <BUILD_TYPE>\n\nOptions:\n      --site <SITE>              Site file [env: EB_PIPELINE_SITE=]\n      --list <LIST>              Build list or easystack [env: EB_PIPELINE_LIST=]\n      --package-plan <DIR>       Package plan directory\n      --verify-package-plan      Verify package plan checksums\n      --target <TARGET>          Target name [env: EB_PIPELINE_TARGET=]\n      --build-type <BUILD_TYPE>  Build type [env: EB_PIPELINE_BUILD_TYPE=]\n      --run-id <RUN_ID>          Run identifier [env: EB_PIPELINE_RUN_ID=]\n      --log-stamp <LOG_STAMP>    Log directory stamp [env: EB_PIPELINE_LOG_STAMP=]\n      --result <FILE>            Write run result JSON to FILE\n      --plan-out <FILE>          Write plan JSON to FILE before running\n      --metrics-file <FILE>      Write Prometheus metrics textfile to FILE\n      --shard-plan <DIR>         Precomputed shard plan directory\n      --pull                     Build the --shard-plan through a node agent that pulls tasks\n      --dry-run                  Print planned commands without executing; with --resume-result, print a resume preview\n      --oom-preflight            Check for known OOM recipes before building\n      --node <SPEC>              Node memory spec for --oom-preflight\n      --summary <FILE>           Append one row per line of the result to FILE\n      --resume-result <FILE>     Resume from a previous run result JSON; with --dry-run, print a resume preview\n      --verify-install           Verify installed binaries before starting\n      --check-licences           Run check --licences before starting\n      --check-built-sources      Run check --built-sources before starting\n      --offline-bundle <DIR>     Offline bundle directory\n      --require-offline          Refuse to run without an offline bundle\n      --force <EASYCONFIG>       Add -f to lines starting with this easyconfig name\n  -h, --help                     Print help\n");
+            _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline run [OPTIONS] --site <SITE> --target <TARGET> --build-type <BUILD_TYPE>\n\nOptions:\n      --site <SITE>              Site file [env: EB_PIPELINE_SITE=]\n      --list <LIST>              Build list or easystack [env: EB_PIPELINE_LIST=]\n      --package-plan <DIR>       Package plan directory\n      --verify-package-plan      Verify package plan checksums\n      --target <TARGET>          Target name [env: EB_PIPELINE_TARGET=]\n      --build-type <BUILD_TYPE>  Build type [env: EB_PIPELINE_BUILD_TYPE=]\n      --run-id <RUN_ID>          Run identifier [env: EB_PIPELINE_RUN_ID=]\n      --log-stamp <LOG_STAMP>    Log directory stamp [env: EB_PIPELINE_LOG_STAMP=]\n      --result <FILE>            Write run result JSON to FILE\n      --plan-out <FILE>          Write plan JSON to FILE before running\n      --metrics-file <FILE>      Write Prometheus metrics textfile to FILE\n      --shard-plan <DIR>         Precomputed shard plan directory\n      --pull                     Build the --shard-plan through a node agent that pulls tasks; a plan that cannot be pulled is refused\n      --static                   Build a shard plan as its units; without it a plan with schedule.json is pulled\n      --dry-run                  Print planned commands without executing; with --resume-result, print a resume preview\n      --oom-preflight            Check for known OOM recipes before building\n      --node <SPEC>              Node memory spec for --oom-preflight\n      --summary <FILE>           Append one row per line of the result to FILE\n      --resume-result <FILE>     Resume from a previous run result JSON; with --dry-run, print a resume preview\n      --verify-install           Verify installed binaries before starting\n      --check-licences           Run check --licences before starting\n      --check-built-sources      Run check --built-sources before starting\n      --offline-bundle <DIR>     Offline bundle directory\n      --require-offline          Refuse to run without an offline bundle\n      --force <EASYCONFIG>       Add -f to lines starting with this easyconfig name\n  -h, --help                     Print help\n");
             return eb.Exit.ok;
         } else if (matchFlagName(arg, "--site")) {
             site_path = takeFlagVal(args, &i, "--site") orelse return failUsage("--site requires a value");
@@ -1774,6 +1793,8 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
             shard_plan = takeFlagVal(args, &i, "--shard-plan") orelse return failUsage("--shard-plan requires a value");
         } else if (std.mem.eql(u8, arg, "--pull")) {
             pull = true;
+        } else if (std.mem.eql(u8, arg, "--static")) {
+            static_units = true;
         } else if (std.mem.eql(u8, arg, "--dry-run")) {
             dry_run = true;
         } else if (std.mem.eql(u8, arg, "--oom-preflight")) {
@@ -1848,6 +1869,7 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
         metrics_file,
         shard_plan,
         pull,
+        static_units,
         dry_run,
         oom_node,
         resume_result,
@@ -1882,6 +1904,7 @@ fn cmdRunInner(
     metrics_file: ?[]const u8,
     shard_plan: ?[]const u8,
     pull: bool,
+    static_units: bool,
     dry_run: bool,
     oom_node: ?[]const u8,
     resume_result: ?[]const u8,
@@ -2116,6 +2139,7 @@ fn cmdRunInner(
         return failUsage("--resume-result needs [resume] enabled = true");
     }
     if (pull and shard_plan == null) return failUsage("--pull needs --shard-plan");
+    if (pull and static_units) return failUsage("--pull and --static name the two ways to build a shard plan; give one");
     if (pull and !std.mem.eql(u8, try fill_mod.workerName(a, eff_run_id), eff_run_id)) return failUsage("--pull needs a --run-id of at most 64 letters, digits, '.', '_' and '-'");
     const read_units: ?[]const plan_mod.Unit = if (shard_plan) |spd| switch (try plan_mod.readUnits(a, spd)) {
         .ok => |u| u,
@@ -2188,6 +2212,8 @@ fn cmdRunInner(
         .dry_run = dry_run,
         .shard_units = saved_units,
         .pull_plan = if (pull) shard_plan else null,
+        .pull_units = if (pull or static_units) null else &pullUnit,
+        .default_pull_dir = if (pull or static_units) null else shard_plan,
         .oom_node = oom_node,
         .resume_prior = if (prior_val) |*pv| pv else null,
         .resume_refused = resume_refused,
@@ -3575,7 +3601,7 @@ fn cmdRunBatch(a: Allocator, args: []const []const u8, env_map: zc.env.Env) !u8 
     };
 }
 
-const PullUnit = union(enum) { ok: []const plan_mod.Unit, err: []const u8 };
+const PullUnit = run_mod.PullUnits;
 
 /// The units of a shard plan as one unit named `pull`.
 /// `schedule.json` orders the builds, so the units are not separate allocations.

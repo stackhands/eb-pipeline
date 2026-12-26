@@ -70,8 +70,30 @@ pub fn moduleWrapper(arena: Allocator, bin: []const u8) Allocator.Error![][]cons
 pub const EnvMap = struct {
     map: std.StringArrayHashMapUnmanaged([]const u8) = .empty,
 
+    /// Stores copies of `k` and `v`. A key already present keeps its stored copy,
+    /// and the value it replaces is released.
     pub fn put(self: *EnvMap, arena: Allocator, k: []const u8, v: []const u8) Allocator.Error!void {
-        try self.map.put(arena, try arena.dupe(u8, k), try arena.dupe(u8, v));
+        const key = try arena.dupe(u8, k);
+        errdefer arena.free(key);
+        const value = try arena.dupe(u8, v);
+        errdefer arena.free(value);
+        const gop = try self.map.getOrPut(arena, key);
+        if (gop.found_existing) {
+            arena.free(key);
+            arena.free(gop.value_ptr.*);
+        }
+        gop.value_ptr.* = value;
+    }
+
+    /// Releases every stored key and value and the map itself.
+    pub fn deinit(self: *EnvMap, arena: Allocator) void {
+        var it = self.map.iterator();
+        while (it.next()) |e| {
+            arena.free(e.key_ptr.*);
+            arena.free(e.value_ptr.*);
+        }
+        self.map.deinit(arena);
+        self.* = .{};
     }
 
     pub fn get(self: *const EnvMap, k: []const u8) ?[]const u8 {
@@ -974,4 +996,18 @@ test "Scope.moduleWrap and jobWrap emit native Zig subcommands with zero bash -c
         jobDirRefusal(log).?,
     );
     try std.testing.expect(jobDirRefusal("srun: error: node01\n") == null);
+}
+
+test "EnvMap.put releases the copies a duplicate key replaces" {
+    const gpa = std.testing.allocator;
+    var env: EnvMap = .{};
+    defer env.deinit(gpa);
+    try env.put(gpa, "A", "1");
+    try env.put(gpa, "B", "3");
+    try env.put(gpa, "A", "2");
+    try std.testing.expectEqual(@as(usize, 2), env.count());
+    try std.testing.expectEqualStrings("2", env.get("A").?);
+    try std.testing.expectEqualStrings("3", env.get("B").?);
+    try env.put(gpa, "A", env.get("A").?);
+    try std.testing.expectEqualStrings("2", env.get("A").?);
 }
