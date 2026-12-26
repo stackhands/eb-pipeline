@@ -1,0 +1,12 @@
+# eb-pipeline
+
+> Use one site file and a list of packages to plan a sequence of EasyBuild jobs. Check resource limits and resume an interrupted build.
+
+## Documentation
+
+- [Overview](https://stackhands.github.io/eb-pipeline/)
+- [Tutorials](https://stackhands.github.io/eb-pipeline/tutorials/index.html)
+- [How-to guides](https://stackhands.github.io/eb-pipeline/howto/index.html)
+- [Reference](https://stackhands.github.io/eb-pipeline/reference/index.html)
+- [Design](https://stackhands.github.io/eb-pipeline/explanation/index.html)
+- [Source](https://github.com/stackhands/eb-pipeline)
