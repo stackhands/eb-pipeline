@@ -6,7 +6,8 @@
 
 Install the =eb-pipeline= command for the account that runs the builds, from a release or from source.
 
-These pages describe the development branch. The latest release is 0.14.0.
+These pages describe the development branch. The latest release is 0.15.0.
+Release 0.14.0 is older: a run builds the units of a shard plan one after another unless =--pull= is given, it has no =--static=, and =status= cannot compare two runs.
 Release 0.13.0 is older: it has no =run --pull= and no =run-fill= agent, so a shard plan builds as the static shards alone, and =status= has no =--lines=.
 Release 0.12.3 is older: for a Slurm run its console names only the admission anchor, with no line for the allocation a phase is queued on or for the job and step a worker starts in.
 Release 0.11.2 is the last Rust release before the Zig 0.17.1 port on =zig-common=.
@@ -147,7 +148,7 @@ eb-pipeline --version
 
 #+begin_example
 $HOME/.local/bin/eb-pipeline
-eb-pipeline 0.14.0
+eb-pipeline 0.15.0
 #+end_example
 
 A build from source prints the version in its =build.zig.zon= instead.
