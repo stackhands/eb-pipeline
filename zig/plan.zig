@@ -6,6 +6,7 @@
 //! `exec licence-apply`. No step is an embedded shell script.
 
 const std = @import("std");
+const licence = @import("licence.zig");
 const zc = @import("zig_common");
 const eb = @import("eb_common");
 const list_mod = @import("list");
@@ -186,6 +187,8 @@ pub const Planner = struct {
     offline_wrapper: []const []const u8 = &.{},
     package_plan_input: ?package_plan.Input = null,
     verify_package_plan: bool = false,
+    verify_elf: bool = false,
+    elf_root: []const u8 = @import("elf_check.zig").default_root,
 
     pub fn init(scope: resolve.Scope, list_path: []const u8) Planner {
         return .{
@@ -1509,10 +1512,28 @@ pub const Planner = struct {
         } };
     }
 
+    const ElfRel = struct {
+        path: []const u8,
+        owned: ?[]u8 = null,
+    };
+
+    /// EasyBuild installs under `<name>/<full version>`, which can differ from the module path taken from the easyconfig file name.
+    fn elfInstallRel(a: Allocator, easyconfig: []const u8, fallback: []const u8) !ElfRel {
+        const text = eb.readTextFile(a, easyconfig, 8 * 1024 * 1024) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return .{ .path = fallback },
+        };
+        defer a.free(text);
+        if (try licence.installSubdir(a, text)) |sub| return .{ .path = sub, .owned = sub };
+        return .{ .path = fallback };
+    }
+
     pub fn verificationCmds(self: *const Planner, a: Allocator) !Result([]const Cmd) {
-        const input = if (self.verify_package_plan) (self.package_plan_input orelse return .{ .ok = &.{} }) else return .{ .ok = &.{} };
+        if (!self.verify_package_plan and !self.verify_elf) return .{ .ok = &.{} };
+        const input = self.package_plan_input orelse return .{ .ok = &.{} };
         var out: std.ArrayList(Cmd) = .empty;
-        for (input.verification) |chk| {
+        const ecosystem: []const package_plan.Verification = if (self.verify_package_plan) input.verification else &.{};
+        for (ecosystem) |chk| {
             const mod = (try chk.module(a)) orelse {
                 const rec = switch (chk) {
                     .pip => |p| p.recipe,
@@ -1559,6 +1580,66 @@ pub const Planner = struct {
                 .env = env,
                 .note = try std.fmt.allocPrint(a, "loads {s}", .{mod}),
             });
+        }
+        if (self.verify_elf) {
+            // EESSI-extend replaces EASYBUILD_INSTALLPATH after the modules load.
+            const fallback_software = if (self.stagedRootsFromNode()) NODE_SOFTWARE else try self.scope.softwareRoot(a);
+            const install = self.scope.installPrefix();
+            var seen: std.ArrayList([]const u8) = .empty;
+            for (input.lines) |line| {
+                const mod = (try eb.moduleRel(a, line.easyconfig)) orelse {
+                    return .{ .err = Fail.usage(try std.fmt.allocPrint(a, "package-plan recipe has no conventional EasyBuild name: {s}", .{line.easyconfig})) };
+                };
+                const software = try lineSoftwareRoot(a, line.args, fallback_software);
+                const rel = try elfInstallRel(a, line.easyconfig, mod);
+                defer if (rel.owned) |owned| a.free(owned);
+                const prefix = try std.fs.path.join(a, &.{ software, rel.path });
+                var dup = false;
+                for (seen.items) |prev| {
+                    if (std.mem.eql(u8, prev, prefix)) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (dup) continue;
+                try seen.append(a, prefix);
+
+                var mods_buf: std.ArrayList(u8) = .empty;
+                for (self.site().modules.init) |m| {
+                    if (mods_buf.items.len > 0) try mods_buf.append(a, ' ');
+                    try mods_buf.appendSlice(a, m);
+                }
+                if (mods_buf.items.len > 0) try mods_buf.append(a, ' ');
+                try mods_buf.appendSlice(a, mod);
+
+                var env: resolve.EnvMap = .{};
+                try env.put(a, "EB_PIPELINE_MODULES", try mods_buf.toOwnedSlice(a));
+
+                const lr = try self.scope.launchWith(a, .short, "verification", null);
+                const launch = switch (lr) {
+                    .ok => |v| v,
+                    .err => |m| return .{ .err = Fail.usage(m) },
+                };
+                var argv: std.ArrayList([]const u8) = .empty;
+                try argv.appendSlice(a, launch);
+                try argv.appendSlice(a, try self.scope.moduleWrapAlways(a));
+                try argv.appendSlice(a, &.{
+                    self.scope.self_bin,
+                    "__elf-check",
+                    "--prefix",
+                    prefix,
+                    "--allow",
+                    self.elf_root,
+                    "--allow",
+                    install,
+                });
+                try out.append(a, .{
+                    .name = try std.fmt.allocPrint(a, "elf-check:{s}", .{mod}),
+                    .argv = try argv.toOwnedSlice(a),
+                    .env = env,
+                    .note = try std.fmt.allocPrint(a, "loads {s}", .{mod}),
+                });
+            }
         }
         return .{ .ok = try out.toOwnedSlice(a) };
     }
@@ -1661,6 +1742,36 @@ pub const Planner = struct {
 };
 
 // ---------- Pure helpers ----------
+
+fn flagValue(args: []const []const u8, i: usize, arg: []const u8, name: []const u8) ?[]const u8 {
+    if (std.mem.startsWith(u8, arg, name) and arg.len > name.len and arg[name.len] == '=') return arg[name.len + 1 ..];
+    if (std.mem.eql(u8, arg, name) and i + 1 < args.len and args[i + 1].len > 0 and args[i + 1][0] != '-') return args[i + 1];
+    return null;
+}
+
+/// Software root for one package-plan line.
+/// EasyBuild uses the last `--installpath-software` when the line sets one, else `software` under the last `--installpath`, else `default_root`.
+pub fn lineSoftwareRoot(a: Allocator, args: []const []const u8, default_root: []const u8) Allocator.Error![]const u8 {
+    var i = args.len;
+    while (i > 0) {
+        i -= 1;
+        if (flagValue(args, i, args[i], "--installpath-software")) |v| {
+            const trimmed = std.mem.trimEnd(u8, v, "/");
+            if (trimmed.len == 0) continue;
+            return try a.dupe(u8, trimmed);
+        }
+    }
+    i = args.len;
+    while (i > 0) {
+        i -= 1;
+        if (flagValue(args, i, args[i], "--installpath")) |v| {
+            const trimmed = std.mem.trimEnd(u8, v, "/");
+            if (trimmed.len == 0) continue;
+            return try std.fmt.allocPrint(a, "{s}/software", .{trimmed});
+        }
+    }
+    return try a.dupe(u8, default_root);
+}
 
 pub fn wantsRebuild(line: list_mod.ListLine) bool {
     for (line.args) |a| {
@@ -2382,7 +2493,7 @@ pub fn buildPlan(
             .ok => |v| v,
             .err => |f| return .{ .err = f },
         };
-        if (p.verify_package_plan) {
+        if (p.verify_package_plan or p.verify_elf) {
             try phases.append(a, .{
                 .name = "verification",
                 .status = "planned",
@@ -2955,4 +3066,24 @@ test "missingRecipes parses eb --missing-modules lines" {
     try std.testing.expectEqual(@as(usize, 2), out.len);
     try std.testing.expectEqualStrings("Foo-1.0.eb", out[0]);
     try std.testing.expectEqualStrings("Bar-2.0-GCC.eb", out[1]);
+}
+
+test "a line install path replaces the software root" {
+    const gpa = std.testing.allocator;
+    const fallback = "/opt/site/software";
+    const plain = try lineSoftwareRoot(gpa, &.{}, fallback);
+    defer gpa.free(plain);
+    try std.testing.expectEqualStrings(fallback, plain);
+
+    const software = try lineSoftwareRoot(gpa, &.{ "--installpath=/opt/eb", "--installpath-software=/opt/custom/" }, fallback);
+    defer gpa.free(software);
+    try std.testing.expectEqualStrings("/opt/custom", software);
+
+    const software_first = try lineSoftwareRoot(gpa, &.{ "--installpath-software=/opt/custom/", "--installpath=/opt/eb" }, fallback);
+    defer gpa.free(software_first);
+    try std.testing.expectEqualStrings("/opt/custom", software_first);
+
+    const install = try lineSoftwareRoot(gpa, &.{ "--installpath", "/opt/eb/" }, fallback);
+    defer gpa.free(install);
+    try std.testing.expectEqualStrings("/opt/eb/software", install);
 }

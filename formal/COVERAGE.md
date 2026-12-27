@@ -1228,3 +1228,76 @@ The depth of that search is 4.
 `formal/RunLocked-broken-unlocked.cfg` violates `UnlockedIsNotRefused`.
 `formal/RunLocked-broken-clock.cfg` violates `AbsentIdentityIsSaved`.
 `formal/RunLocked-broken-given.cfg` violates `GivenIdentityIsKept`.
+
+`formal/ElfCheck.lean` covers `underRoot`, `originRelative`, `interpreterAllowed`, `libraryAllowed`, `inspect` and `ebRootName` in `zig/elf_check.zig`, and `lineSoftwareRoot` in `zig/plan.zig`.
+`plain_file_is_ignored` says a file without the ELF magic passes.
+`malformed_elf_is_refused` says a truncated or inconsistent ELF image is refused.
+`foreign_interpreter_is_refused` says an interpreter outside the allowed roots is refused.
+`eessi_interpreter_is_accepted` says an EESSI interpreter with EESSI and install library paths is accepted.
+`foreign_library_is_refused` says a library path outside the allowed roots is refused.
+`origin_library_is_accepted` says a library path below `$ORIGIN` is accepted.
+A `$ORIGIN` path with `..` is that same accepted place when it resolves under an allowed root.
+It is a foreign place when it does not.
+`sibling_prefix_is_refused` says a prefix that only shares leading characters with an allowed root is refused.
+`hyphen_becomes_min` says a hyphen in the module name becomes `MIN` in the `EBROOT` variable.
+`plus_becomes_plus` says a plus sign in the module name becomes `PLUS` in the `EBROOT` variable.
+`dot_is_dropped` says a dot in the module name is dropped from the `EBROOT` variable.
+`software_flag_is_kept` says `--installpath-software` stays the software root when `--installpath` follows it.
+`formal/ComparatorChallenges/ElfCheck.lean` states the same eleven theorems.
+Each of the eleven `formal/ElfCheck-broken-*.lean` files changes one definition and keeps one theorem.
+
+`formal/ElfCheck.tla` models the same decisions over a pair of installed files.
+`PlainFileIsIgnored` says a file without the ELF magic passes.
+`MalformedElfIsRefused` says a truncated or inconsistent ELF image is refused.
+`ForeignInterpreterIsRefused` says a foreign interpreter is refused.
+`EessiInterpreterIsAccepted` says an EESSI interpreter with allowed library paths is accepted.
+`ForeignLibraryIsRefused` says a foreign library path is refused.
+`OriginLibraryIsAccepted` says a library path below `$ORIGIN` is accepted.
+`SiblingPrefixIsRefused` says a sibling prefix is refused.
+`formal/ElfCheck.cfg` satisfies `TypeOK` and these seven properties.
+The model checker finds 100 initial states, 400 generated states and 300 distinct states.
+The depth of that search is 3.
+`formal/ElfCheck-broken-type.cfg` violates `TypeOK`.
+`formal/ElfCheck-broken-plain.cfg` violates `PlainFileIsIgnored`.
+`formal/ElfCheck-broken-malformed.cfg` violates `MalformedElfIsRefused`.
+`formal/ElfCheck-broken-foreign-interp.cfg` violates `ForeignInterpreterIsRefused`.
+`formal/ElfCheck-broken-eessi-interp.cfg` violates `EessiInterpreterIsAccepted`.
+`formal/ElfCheck-broken-foreign-lib.cfg` violates `ForeignLibraryIsRefused`.
+`formal/ElfCheck-broken-origin.cfg` violates `OriginLibraryIsAccepted`.
+`formal/ElfCheck-broken-sibling.cfg` violates `SiblingPrefixIsRefused`.
+
+`formal/ElfRoots.tla` models `ebRootName` in `zig/elf_check.zig` and `lineSoftwareRoot` in `zig/plan.zig`.
+`HyphenBecomesMin` says a hyphen becomes `MIN`.
+`PlusBecomesPlus` says a plus sign becomes `PLUS`.
+`DotIsDropped` says a dot is dropped.
+`SoftwareFlagIsKept` says a line that sets `--installpath-software` keeps that software root.
+`formal/ElfRoots.cfg` satisfies `TypeOK` and these four properties.
+The model checker finds 60 generated states and 40 distinct states.
+`formal/ElfRoots-broken-type.cfg` violates `TypeOK`.
+`formal/ElfRoots-broken-hyphen.cfg` violates `HyphenBecomesMin`.
+`formal/ElfRoots-broken-plus.cfg` violates `PlusBecomesPlus`.
+`formal/ElfRoots-broken-dot.cfg` violates `DotIsDropped`.
+`formal/ElfRoots-broken-software.cfg` violates `SoftwareFlagIsKept`.
+
+`formal/ElfMap.lean` covers `walk` and `parse` in `zig/elf_check.zig`.
+`inspected_files_leave_no_mapping` says the mapping of each inspected file is released.
+`second_interpreter_is_refused` says a second `PT_INTERP` is refused.
+`second_dynamic_is_refused` says a second `PT_DYNAMIC` is refused.
+`one_of_each_header_is_accepted` says one `PT_INTERP` and one `PT_DYNAMIC` are accepted.
+`formal/ComparatorChallenges/ElfMap.lean` states the same four theorems.
+Each of the four `formal/ElfMap-broken-*.lean` files changes one definition and keeps one theorem.
+Lean 4 rejects each of those files because `decide` proves that theorem false.
+
+`formal/ElfMap.tla` models the same mapping release and header counts.
+`InspectedFilesLeaveNoMapping` says no mapping stays held after a file is inspected.
+`SecondInterpreterIsRefused` says a second `PT_INTERP` is refused.
+`SecondDynamicIsRefused` says a second `PT_DYNAMIC` is refused.
+`OneOfEachHeaderIsAccepted` says one `PT_INTERP` and one `PT_DYNAMIC` are accepted.
+`formal/ElfMap.cfg` satisfies `TypeOK` and these four properties.
+The model checker finds 36 initial states, 540 generated states and 360 distinct states.
+The depth of that search is 6.
+`formal/ElfMap-broken-type.cfg` violates `TypeOK`.
+`formal/ElfMap-broken-mapping.cfg` violates `InspectedFilesLeaveNoMapping`.
+`formal/ElfMap-broken-interp.cfg` violates `SecondInterpreterIsRefused`.
+`formal/ElfMap-broken-dynamic.cfg` violates `SecondDynamicIsRefused`.
+`formal/ElfMap-broken-single.cfg` violates `OneOfEachHeaderIsAccepted`.

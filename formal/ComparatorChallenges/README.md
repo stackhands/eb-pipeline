@@ -15,6 +15,8 @@ Each challenge module imports it and states its theorems with `sorry`.
 | `Archive.lean` | `gzip_round_trip_agrees`, `gunzip_refuses_non_gzip`, `gunzip_refuses_trailing_bytes` |
 | `Words.lean` | `split_args_keeps_plain_token`, `shell_parse_names_shells`, `lmod_reads_status_document` |
 | `RunLocked.lean` | `locked_accepts_only_matching`, `locked_refuses_difference`, `locked_refuses_input_change`, `unlocked_always_proceeds`, `absent_run_id_adopts_saved`, `given_run_id_stays`, `absent_stamp_adopts_saved`, `given_stamp_stays`, `unlocked_absent_identity_uses_clock`, `saved_record_must_agree`, `either_worker_rendering_matches` |
+| `ElfCheck.lean` | `plain_file_is_ignored`, `malformed_elf_is_refused`, `foreign_interpreter_is_refused`, `eessi_interpreter_is_accepted`, `foreign_library_is_refused`, `origin_library_is_accepted`, `sibling_prefix_is_refused`, `hyphen_becomes_min`, `plus_becomes_plus`, `dot_is_dropped`, `software_flag_is_kept` |
+| `ElfMap.lean` | `inspected_files_leave_no_mapping`, `second_interpreter_is_refused`, `second_dynamic_is_refused`, `one_of_each_header_is_accepted` |
 
 Each `.json` file names the challenge module, the solution module, the theorem names and the permitted axioms.
 
