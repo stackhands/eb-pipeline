@@ -1,0 +1,17 @@
+{
+  "challenge_module": "ComparatorChallenges.ElfMap",
+  "solution_module": "ElfMap",
+  "theorem_names": [
+    "inspected_files_leave_no_mapping",
+    "second_interpreter_is_refused",
+    "second_dynamic_is_refused",
+    "one_of_each_header_is_accepted"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": false
+}

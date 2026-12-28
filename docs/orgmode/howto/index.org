@@ -26,6 +26,7 @@ The title names the task.
    from-eb-stack
    fill-a-node
    build-a-package-plan
+   verify-installed-elf
    check-a-list-with-eb-stack
    audit-with-eb-stack
    compare-a-site-layer

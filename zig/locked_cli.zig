@@ -72,8 +72,18 @@ fn openWork(a: Allocator) !Work {
     try tmp.dir.createDirPath(testing.io, "scratch/build");
     try tmp.dir.createDirPath(testing.io, "software");
     try tmp.dir.createDirPath(testing.io, "logs");
-    const bin = try a.dupe(u8, eb_pipeline);
+    const bin = try installedBin(a);
     return .{ .tmp = tmp, .root = root, .bin = bin };
+}
+
+/// Absolute path of the eb-pipeline binary the tests run.
+/// Zig 0.17 records that binary as a path relative to the build root.
+/// These tests move to a scratch directory, so the relative path would not be found.
+fn installedBin(a: Allocator) ![]u8 {
+    if (std.fs.path.isAbsolute(eb_pipeline)) return a.dupe(u8, eb_pipeline);
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const n = try Io.Dir.cwd().realPathFile(testing.io, eb_pipeline, &buf);
+    return a.dupe(u8, buf[0..n]);
 }
 
 /// Run `eb-pipeline run` in `cwd` with the site, the list, the target and `extra`.

@@ -41,6 +41,7 @@ const closure_mod = @import("closure.zig");
 const completions_mod = @import("completions.zig");
 const run_mod = @import("run.zig");
 const locked_mod = @import("locked.zig");
+const elf_check = @import("elf_check.zig");
 const watch_mod = @import("watch.zig");
 const eessi_mod = @import("eessi.zig");
 const anchor_mod = @import("anchor.zig");
@@ -244,6 +245,9 @@ fn runMain(init: std.process.Init.Minimal) !u8 {
     }
     if (std.mem.eql(u8, sub, "__inventory-emit")) {
         return native_exec.runInventoryEmit(a, rest);
+    }
+    if (std.mem.eql(u8, sub, "__elf-check")) {
+        return elf_check.run(a, rest, env_map);
     }
 
     if (std.mem.eql(u8, sub, "--help") or std.mem.eql(u8, sub, "-h")) {
@@ -1285,6 +1289,7 @@ fn cmdPlan(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc
     var list_from_cli = false;
     var pkg_from_cli = false;
     var verify_pkg_plan = false;
+    var verify_elf = false;
     var target_name: ?[]const u8 = env_map.get("EB_PIPELINE_TARGET");
     var build_type: ?[]const u8 = env_map.get("EB_PIPELINE_BUILD_TYPE");
     var run_id: ?[]const u8 = env_map.get("EB_PIPELINE_RUN_ID");
@@ -1311,6 +1316,8 @@ fn cmdPlan(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc
             pkg_from_cli = true;
         } else if (std.mem.eql(u8, arg, "--verify-package-plan")) {
             verify_pkg_plan = true;
+        } else if (std.mem.eql(u8, arg, "--verify-elf")) {
+            verify_elf = true;
         } else if (matchFlagName(arg, "--target")) {
             target_name = takeFlagVal(args, &i, "--target") orelse return failUsage("--target requires a value");
         } else if (matchFlagName(arg, "--build-type")) {
@@ -1348,6 +1355,7 @@ fn cmdPlan(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc
         return failUsage("the following required arguments were not provided:\n  --list <LIST> | --package-plan <PACKAGE_PLAN>");
     }
     if (verify_pkg_plan and pkg_plan_path == null) return failUsage("--verify-package-plan requires --package-plan");
+    if (verify_elf and pkg_plan_path == null) return failUsage("--verify-elf requires --package-plan");
     if (require_offline and offline_bundle == null) return failUsage("--require-offline requires --offline-bundle");
 
     const sp = site_path orelse return failUsage("the following required arguments were not provided:\n  --site <SITE>");
@@ -1496,6 +1504,8 @@ fn cmdPlan(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc
         .offline_wrapper = if (require_offline) sources.?.offline_wrapper else &.{},
         .package_plan_input = pkg_input,
         .verify_package_plan = verify_pkg_plan,
+        .verify_elf = verify_elf,
+        .elf_root = elf_check.eessiRoot(env_map.get("EESSI_CVMFS_REPO")),
     };
 
     const units: ?[]const plan_mod.Unit = if (shard_plan) |spd| switch (try plan_mod.readUnits(a, spd)) {
@@ -1734,6 +1744,7 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
     var list_from_cli = false;
     var pkg_from_cli = false;
     var verify_pkg_plan = false;
+    var verify_elf = false;
     var target_name: ?[]const u8 = env_map.get("EB_PIPELINE_TARGET");
     var build_type: ?[]const u8 = env_map.get("EB_PIPELINE_BUILD_TYPE");
     var run_id: ?[]const u8 = env_map.get("EB_PIPELINE_RUN_ID");
@@ -1773,6 +1784,8 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
             pkg_from_cli = true;
         } else if (std.mem.eql(u8, arg, "--verify-package-plan")) {
             verify_pkg_plan = true;
+        } else if (std.mem.eql(u8, arg, "--verify-elf")) {
+            verify_elf = true;
         } else if (matchFlagName(arg, "--target")) {
             target_name = takeFlagVal(args, &i, "--target") orelse return failUsage("--target requires a value");
         } else if (matchFlagName(arg, "--build-type")) {
@@ -1846,6 +1859,7 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
         return failUsage("the following required arguments were not provided:\n  --list <LIST> | --package-plan <PACKAGE_PLAN>");
     }
     if (verify_pkg_plan and pkg_plan_path == null) return failUsage("--verify-package-plan requires --package-plan");
+    if (verify_elf and pkg_plan_path == null) return failUsage("--verify-elf requires --package-plan");
     if (require_offline and offline_bundle == null) return failUsage("--require-offline requires --offline-bundle");
 
     const sp = site_path orelse return failUsage("the following required arguments were not provided:\n  --site <SITE>");
@@ -1872,6 +1886,7 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
         list_path,
         pkg_plan_path,
         verify_pkg_plan,
+        verify_elf,
         tn,
         bt,
         run_id,
@@ -1916,6 +1931,7 @@ fn cmdRunInner(
     list_path: ?[]const u8,
     pkg_plan_path: ?[]const u8,
     verify_pkg_plan: bool,
+    verify_elf: bool,
     tn: []const u8,
     bt: []const u8,
     run_id: ?[]const u8,
@@ -2149,6 +2165,8 @@ fn cmdRunInner(
         .offline_wrapper = if (require_offline) sources.?.offline_wrapper else &.{},
         .package_plan_input = pkg_input,
         .verify_package_plan = verify_pkg_plan,
+        .verify_elf = verify_elf,
+        .elf_root = elf_check.eessiRoot(env_map.get("EESSI_CVMFS_REPO")),
     };
     const resume_preview = dry_run and resume_result != null;
     planner.scope.resume_preview = resume_preview;
@@ -4036,6 +4054,7 @@ test "import all Phase 4A/4B modules for unit test discovery" {
     _ = staging_mod;
     _ = resume_mod;
     _ = locked_mod;
+    _ = elf_check;
     _ = offline_mod;
     _ = batch_mod;
     _ = fill_mod;
