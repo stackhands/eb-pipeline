@@ -1301,3 +1301,36 @@ The depth of that search is 6.
 `formal/ElfMap-broken-interp.cfg` violates `SecondInterpreterIsRefused`.
 `formal/ElfMap-broken-dynamic.cfg` violates `SecondDynamicIsRefused`.
 `formal/ElfMap-broken-single.cfg` violates `OneOfEachHeaderIsAccepted`.
+
+`formal/StatusDurations.lean` covers `lenientDuration`, `lenientStepDuration`, `stepDuration`, `stepDurationText`, `targetDuration`, `statusTextDurations` and `statusJsonDurations` in `zig/summary.zig` and `cmdStatus` in `zig/eb_pipeline.zig`.
+`missing_duration_is_a_dash` says an absent and a null duration are shown as `-`.
+`invalid_duration_is_named` says a negative, non-finite, non-number or too large duration is shown as `invalid`.
+`known_duration_keeps_its_value` says a duration that fits keeps its value.
+`plain_status_has_no_step_lines` says `status` without `--durations` prints no `step` line.
+`durations_list_every_step` says `--durations` prints one `step` line for each phase, including a phase with no duration.
+`lines_carry_package_durations` says `--lines --durations` ends each unfinished package line with that package's duration.
+`compare_refuses_durations` says `--durations` with `--compare` is refused.
+`formal/ComparatorChallenges/StatusDurations.lean` states the same seven theorems.
+Each of the seven `formal/StatusDurations-broken-*.lean` files changes one definition and keeps one theorem.
+Lean 4 rejects each of those files because `decide` proves that theorem false.
+
+`formal/StatusDurations.tla` models the same reading and the same output.
+`MissingIsDash` says an absent or null duration is shown as `-`.
+`InvalidIsNamed` says a negative, non-finite or non-number duration is shown as `invalid`.
+`KnownKeepsValue` says a duration that fits keeps its value.
+`PlainHasNoSteps` says `status` without `--durations` prints no `step` line and no package duration.
+`EveryStepIsListed` says `--durations` prints one `step` line for each phase, in the order the phases were recorded.
+`LinesCarryDurations` says `--lines --durations` ends the package line with the package duration.
+`CompareRefusesDurations` says `--durations` with `--compare` exits 2 and prints nothing.
+`formal/StatusDurations.cfg` satisfies `TypeOK` and these seven properties.
+The model checker finds 648 initial states, 1944 generated states and 1296 distinct states.
+The depth of that search is 2.
+`formal/StatusDurations-broken-type.cfg` violates `TypeOK`.
+`formal/StatusDurations-broken-missing.cfg` violates `MissingIsDash`.
+`formal/StatusDurations-broken-invalid.cfg` violates `InvalidIsNamed`.
+`formal/StatusDurations-broken-known.cfg` violates `KnownKeepsValue`.
+`formal/StatusDurations-broken-plain.cfg` violates `PlainHasNoSteps`.
+`formal/StatusDurations-broken-steps.cfg` violates `EveryStepIsListed`.
+`formal/StatusDurations-broken-lines.cfg` violates `LinesCarryDurations`.
+`formal/StatusDurations-broken-compare.cfg` violates `CompareRefusesDurations`.
+Each of those seven property configs checks `TypeOK` before its property.

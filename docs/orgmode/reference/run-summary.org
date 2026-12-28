@@ -197,6 +197,7 @@ cat site/logs/20261117_090000/summary.json
 | =counts=           | object  | The number of packages with each status, for the statuses that some package has.                                              |
 | =deselected=       | array   | The easyconfigs of the lines that the target's =[targets.select]= left out; only when there are some.                         |
 | =duration_seconds= | number  | How long the run took, as in the result file.                                                                                 |
+| =durations=        | array   | With =status --format json --durations=, one entry per phase, in the order of =phases=; only then.                            |
 | =ended_at=         | string  | When the run ended, as in the result file.                                                                                    |
 | =exit_code=        | integer | The exit status of the run.                                                                                                   |
 | =interrupted_by=   | string  | =SIGINT= or =SIGTERM=, when a signal stopped the run.                                                                         |
@@ -296,6 +297,17 @@ Each run is a line with its status, its exit status and its page, then a line fo
 With =--lines=, under each target, =status= also prints each package whose status is not =success=, with the easyconfig, the status and the log.
 An empty log is shown as =-=.
 A target whose packages all succeeded gains no extra line.
+With =--durations=, under each target, =status= prints one =step= line for each phase, with the phase name, the phase status and the phase duration.
+A missing duration is =-=.
+An invalid duration is negative, non-finite, non-numeric, or too large for a 64-bit count, and the line shows =invalid=.
+With =--lines --durations=, each unfinished package line ends with that package's duration, in those same forms.
+With =--format json --durations=, each listed target gains =durations=, one entry per phase with =duration=, =duration_seconds=, =status= and =step=.
+In each of those entries, and on the target's =duration_seconds=, a missing or invalid duration is =null=.
+With =--durations=, a phase or a package with no recorded duration leaves =duration_seconds= out.
+With =--durations=, a phase or a package with an invalid duration writes =null=.
+With =--lines --durations=, each entry of =lines= also gains =duration=, the text that ends that package line.
+=--durations= with =--compare= exits 2.
+Without =--durations=, =status= writes the same bytes and exits with the same status as before.
 With =--compare STAMP=, =status= compares the package statuses of the newest run with the run named =STAMP=, and prints each package whose status differs.
 The newest run is the newest log stamp under the log root.
 The comparison is read-only and writes no result file.
@@ -373,7 +385,7 @@ eb-pipeline status --site site.toml --target zen4 --format json
 | =dir=     | string | The run directory.                                                                     |
 | =error=   | string | Why the run has no summary to show, in place of =summary=.                             |
 | =run=     | string | The name of the run directory, its =LOG_STAMP=.                                        |
-| =summary= | object | The run's =summary.json=, narrowed by =--target= and given =lines= by =--lines=.       |
+| =summary= | object | The run's =summary.json=, narrowed by =--target=, given =lines= by =--lines= and =durations= by =--durations=. |
 
 =--format json --compare STAMP= prints one =status-compare= document:
 
