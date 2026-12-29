@@ -9,7 +9,8 @@ from test_run_and_lifecycle import RUN_EB, RUN_STAGED, RunEnv, _setup_sources
 
 
 def observe(script: str) -> str:
-    return script.replace(
+    # Include the chain's variable in the child environment trace.
+    return script.replace("^EB_PIPELINE_", r"^EB_SITE_HOOKS=\|^EB_PIPELINE_").replace(
         'D="${STUB_DIR:?}"',
         '''D="${STUB_DIR:?}"
 case "$1" in --version) ;; *)
