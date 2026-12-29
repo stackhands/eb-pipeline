@@ -625,6 +625,9 @@ the command. Read =plain= for a direct install and =staged= when the
 staged publisher owns the change. A hook that records direct installs
 should require a successful build and a final module file. A missing
 or unrecognised dispatch decision leaves the publisher undetermined.
+For =staged=, =EB_PIPELINE_STAGED_RUN_ID= identifies the run journal in
+=eb-staged-rebuild=. The identifier alone says nothing about the outcome.
+Only a completed journal can establish that the new module reached the live tree.
 
 ** =[caches]=
 

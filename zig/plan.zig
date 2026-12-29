@@ -569,6 +569,7 @@ pub const Planner = struct {
         step: []const u8,
         requested: []const u8,
         mode_file: []const u8 = "",
+        staged_run_id: []const u8 = "",
     };
 
     fn withHooksChain(self: *const Planner, a: Allocator, options: []const []const u8, env: *resolve.EnvMap, context: HookContext) ![]const []const u8 {
@@ -579,6 +580,7 @@ pub const Planner = struct {
         try env.put(a, "EB_PIPELINE_EASYCONFIG", context.requested);
         // The dispatcher decides on the compute node whether staging applies.
         try env.put(a, "EB_PIPELINE_REBUILD_MODE_FILE", context.mode_file);
+        try env.put(a, "EB_PIPELINE_STAGED_RUN_ID", context.staged_run_id);
         if (ch.site) |sf| try env.put(a, "EB_SITE_HOOKS", sf);
         return ch.options;
     }
@@ -1076,11 +1078,13 @@ pub const Planner = struct {
     fn buildLineInner(self: *const Planner, a: Allocator, line: list_mod.ListLine, run: list_mod.ListLine, st: []const u8) !Result(LineInner) {
         if (try self.checkLine(a, line)) |f| return .{ .err = f };
         var staged: std.ArrayList([]const u8) = .empty;
+        var staged_run_id: []const u8 = "";
         var note: ?[]const u8 = try self.inPlaceReason(a, line);
 
         if (try self.isStaged(a, line)) {
             const r = self.site().rebuildOn().?;
             const run_id = try self.stagedRunId(a, st);
+            staged_run_id = run_id;
             try staged.appendSlice(a, &.{
                 tools.Tool.eb_staged_rebuild.bin(self.site()),
                 "run",
@@ -1133,6 +1137,7 @@ pub const Planner = struct {
             .step = "build",
             .requested = line.easyconfig,
             .mode_file = mode_file,
+            .staged_run_id = staged_run_id,
         });
         const wrapper = self.site().buildWrapper(line.easyconfig);
 
