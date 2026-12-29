@@ -934,6 +934,42 @@ def test_a_fetch_downloads_into_staging_and_only_a_fetch_that_succeeds_moves_its
     assert env.staging_entries() == []
 
 
+@pytest.mark.parametrize("contents", [b"downloaded\n", b"DOWNLOADED\n", b"part"])
+def test_concurrent_prefetch_keeps_the_first_file_and_compares_bytes(
+    tmp_path: Path, contents: bytes
+) -> None:
+    env = _setup_sources(tmp_path)
+    dest = env.root / "src" / "cpu" / "s" / "Foo-1.0.tar.gz"
+    dest.parent.mkdir(parents=True)
+    dest.write_bytes(contents)
+    inode = dest.stat().st_ino
+    out = env.go("Foo-1.0.eb\n", {"STUB_EB_DOWNLOAD": "1"})
+    assert dest.read_bytes() == contents
+    assert dest.stat().st_ino == inode
+    assert env.staging_entries() == []
+    if contents == b"downloaded\n":
+        assert out.code == 0, out.stderr
+        assert len(env.calls("eb.calls")) == 2
+    else:
+        assert out.code == 1, out.stderr
+        assert "different content" in out.stderr
+        assert env.calls("eb.calls") == ["Foo-1.0.eb --fetch"]
+
+
+def test_existing_symlink_is_never_a_source_match(tmp_path: Path) -> None:
+    env = _setup_sources(tmp_path)
+    dest = env.root / "src" / "cpu" / "s" / "Foo-1.0.tar.gz"
+    dest.parent.mkdir(parents=True)
+    other = tmp_path / "other"
+    other.write_bytes(b"downloaded\n")
+    dest.symlink_to(other)
+    out = env.go("Foo-1.0.eb\n", {"STUB_EB_DOWNLOAD": "1"})
+    assert out.code == 1, out.stderr
+    assert dest.is_symlink() and other.read_bytes() == b"downloaded\n"
+    assert env.calls("eb.calls") == ["Foo-1.0.eb --fetch"]
+    assert env.staging_entries() == []
+
+
 def test_a_run_removes_the_staging_directories_no_live_run_holds(tmp_path: Path) -> None:
     env = _setup_sources(tmp_path)
     staging = env.root / "src" / "cpu" / ".eb-pipeline-staging"
