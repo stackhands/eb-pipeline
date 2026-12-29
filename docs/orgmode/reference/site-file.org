@@ -523,6 +523,16 @@ A prefetch command gets the options of its line, except those that start with =-
 A line whose prefetch fails is =failed= and is not built.
 A signal during prefetch records the active line as =failed= in =sources= and every other unbuilt line as =skipped= before the run exits 130 or 143.
 =--fetch= takes no account of installed modules, so =run= first probes each line with =eb LINE --robot --missing-modules= (=LINE.probe.log=) and fetches only the easyconfigs it names, with the robot off; a line whose closure is installed fetches nothing. A line with =--rebuild=, =--force= or =-f= also fetches its own easyconfig. =--offline-bundle= fetches the whole closure, those modules EESSI provides included, and so does =plan='s listing of the prefetch commands.
+EasyBuild can wrap a missing recipe onto the next line or split the filename.
+The probe reader joins these lines and checks the number of complete rows against
+the reported count before it removes duplicates. An empty or incomplete report
+fails the line. Inspect =LINE.probe.log= to see which entries EasyBuild printed.
+
+Each run downloads into its own staging directory. If another run publishes the
+same name first, the second run compares both regular files byte for byte.
+It keeps the first file when they agree and stops on conflicting contents.
+Inspect both recipes and the cached file before retrying a conflict.
+
 With =--disable-robot= in =extra_args=, a line fetches its own sources only: the prefetch command has no =--robot=, the line's =--robot= is dropped, and the paths of the line's =--robot=PATH= go first in =--robot-paths=, so that its easyconfig is still found.
 
 =--offline-bundle DIR= needs this phase, at least one =filesystems.source_paths=
