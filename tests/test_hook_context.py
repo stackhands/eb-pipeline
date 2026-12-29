@@ -62,3 +62,20 @@ def test_site_without_a_chain_keeps_its_original_environment(tmp_path: Path) -> 
     out = env.go("Main-2.eb\n")
     assert out.code == 0, out.stderr
     assert env.calls("hook.calls") == ["unset unset direct"]
+
+
+def test_staged_hook_can_join_its_input_observations_to_the_publication_journal(tmp_path: Path) -> None:
+    env = RunEnv.create(tmp_path, "[rebuild]\nstaged = true\n")
+    configure(env)
+    env.install_module("Main/2.lua")
+    write_exec(
+        env.stubs / "eb-staged-rebuild",
+        RUN_STAGED.replace(
+            'echo "$*" >> "$D/staged.calls"',
+            'echo "$EB_PIPELINE_STAGED_RUN_ID" > "$D/selected.id"\necho "$*" >> "$D/staged.calls"',
+        ),
+    )
+    out = env.go("Main-2.eb --rebuild\n")
+    assert out.code == 0, out.stderr
+    args = env.calls("staged.calls")[0].split()
+    assert env.file_text("selected.id").strip() == args[args.index("--run-id") + 1]
