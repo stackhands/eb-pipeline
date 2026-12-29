@@ -565,10 +565,20 @@ pub const Planner = struct {
         return try out.toOwnedSlice(a);
     }
 
-    fn withHooksChain(self: *const Planner, a: Allocator, options: []const []const u8, env: *resolve.EnvMap) ![]const []const u8 {
+    const HookContext = struct {
+        step: []const u8,
+        requested: []const u8,
+        mode_file: []const u8 = "",
+    };
+
+    fn withHooksChain(self: *const Planner, a: Allocator, options: []const []const u8, env: *resolve.EnvMap, context: HookContext) ![]const []const u8 {
         const es = self.site().eessiOn() orelse return options;
         const chain = es.hooks_chain orelse return options;
         const ch = try chainHooks(a, options, chain);
+        try env.put(a, "EB_PIPELINE_STEP", context.step);
+        try env.put(a, "EB_PIPELINE_EASYCONFIG", context.requested);
+        // The dispatcher decides on the compute node whether staging applies.
+        try env.put(a, "EB_PIPELINE_REBUILD_MODE_FILE", context.mode_file);
         if (ch.site) |sf| try env.put(a, "EB_SITE_HOOKS", sf);
         return ch.options;
     }
@@ -584,7 +594,10 @@ pub const Planner = struct {
     ) !Result(Cmd) {
         const alloc_arg = if (self.site().sourcesOn()) |so| so.alloc else null;
         var env = try self.scope.lineEnv(a, line.easyconfig);
-        const options = try self.withHooksChain(a, raw_options, &env);
+        const options = try self.withHooksChain(a, raw_options, &env, .{
+            .step = if (std.mem.startsWith(u8, name, "probe:")) "probe" else "fetch",
+            .requested = line.easyconfig,
+        });
         var argv: std.ArrayList([]const u8) = .empty;
         try argv.append(a, "eb");
         var any_dash = false;
@@ -1115,7 +1128,12 @@ pub const Planner = struct {
         };
 
         var env = try self.scope.lineEnv(a, line.easyconfig);
-        const final_opts = try self.withHooksChain(a, options.items, &env);
+        const mode_file = if (staged.items.len > 0) try self.rebuildModeFile(a, st) else "";
+        const final_opts = try self.withHooksChain(a, options.items, &env, .{
+            .step = "build",
+            .requested = line.easyconfig,
+            .mode_file = mode_file,
+        });
         const wrapper = self.site().buildWrapper(line.easyconfig);
 
         var plain: std.ArrayList([]const u8) = .empty;
@@ -1145,7 +1163,7 @@ pub const Planner = struct {
                 "--module",
                 module,
                 "--mode-file",
-                try self.rebuildModeFile(a, st),
+                mode_file,
             });
             if (node) try inner.append(a, "--roots-from-env");
             try inner.appendSlice(a, &.{

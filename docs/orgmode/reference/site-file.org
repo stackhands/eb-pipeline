@@ -614,6 +614,18 @@ Without =accel_match= every command of the target gets it; with =accel_match=, o
 EasyBuild takes one hooks file, and EESSI-extend sets it to EESSI's own, so a line's =--hooks= would replace EESSI's hooks.
 With =hooks_chain=, each prefetch and build command gets =--hooks=CHAIN= in place of the line's =--hooks= (either form), and the file the line named is exported as =EB_SITE_HOOKS=; the chain file runs EESSI's hooks, which EESSI-extend leaves in =EASYBUILD_HOOKS=, and then that file.
 
+The chain receives =EB_PIPELINE_STEP= (=probe=, =fetch= or =build=) and
+=EB_PIPELINE_EASYCONFIG=, the request on the build list. EasyBuild can
+install several dependencies for one request. Read the current EasyBlock
+to identify the module it actually installed.
+
+=EB_PIPELINE_REBUILD_MODE_FILE= is empty for a direct command. For a
+dispatched rebuild it names the file the build node writes before running
+the command. Read =plain= for a direct install and =staged= when the
+staged publisher owns the change. A hook that records direct installs
+should require a successful build and a final module file. A missing
+or unrecognised dispatch decision leaves the publisher undetermined.
+
 ** =[caches]=
 
 | Key               | Type            | Default | Meaning                                                                                                                                                                               |
