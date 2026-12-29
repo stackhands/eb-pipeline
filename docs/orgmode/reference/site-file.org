@@ -30,7 +30,8 @@ It is one file in Tom's Obvious Minimal Language (TOML), named by =--site=.
 | =filesystems.build_path=                                               | ={target}=, ={job_dir}=                                                                                         |
 | =filesystems.tmp=                                                      | ={job_dir}=                                                                                                     |
 | =filesystems.job_dir=                                                  | ={job}=, ={user}=                                                                                               |
-| the entries of =filesystems.source_paths=, =rebuild.state_root=        | ={target}=                                                                                                      |
+| the entries of =filesystems.source_paths=                              | ={target}=, ={run_id}=                                                                                          |
+| =rebuild.state_root=                                                   | ={target}=                                                                                                      |
 | =watch.state_dir=                                                      | ={target}=                                                                                                      |
 | =targets.route.args=, the values of =targets.route.env=                | ={phase_dir}=, ={log_dir}=, ={work_dir}=, ={target}=, ={phase}=, ={runtime_root}=, ={shares_ro}=, ={shares_rw}= |
 | the entries of =targets.route.shares_ro= and =targets.route.shares_rw= | ={phase_dir}=, ={log_dir}=, ={work_dir}=, ={target}=, ={phase}=                                                 |
@@ -41,6 +42,7 @@ It is one file in Tom's Obvious Minimal Language (TOML), named by =--site=.
 | ={build}=        | the build type                                                                                        |
 | ={phase}=        | the phase that starts the command, such as =build= or =sources=                                       |
 | ={target}=       | the name of the target                                                                                |
+| ={run_id}=       | the run id, with each colon replaced by a tilde in a source path                                       |
 | ={log_dir}=      | the run's log directory, =LOG_ROOT/LOG_STAMP/TARGET=                                                  |
 | ={phase_dir}=    | =LOG_DIR/PHASE=; when =args= or a share has it, the run makes the directory before the command starts |
 | ={work_dir}=     | the target's =filesystems.build_path=                                                                 |
@@ -58,6 +60,7 @@ It is one file in Tom's Obvious Minimal Language (TOML), named by =--site=.
 
 - =build_path = "/scratch/alice/build/{target}"= gives each target an =EASYBUILD_BUILDPATH= of its own, and ={work_dir}= follows it.
 - EasyBuild looks for a source in every entry of =source_paths= and downloads a missing one into the first, so =source_paths = ["/scratch/alice/sources/{target}", "/opt/site/sources"]= gives each target a download directory of its own and still finds the sources in =/opt/site/sources=.
+- For overlapping runs on one target, put ={target}/{run_id}= in the first entry. Supply a distinct =--run-id= for each run. A retry with the same id reuses that directory. =check --stack-checks files= has no run id and searches the other entries.
   A data file uses that same first entry, through =EASYBUILD_SOURCEPATH_DATA=.
 - =state_root = "/opt/site/{target}/.eb-staged-rebuild"= gives each target an eb-staged-rebuild state root, and so a lock, of its own.
 
@@ -288,7 +291,7 @@ With =exclude_option=, a line is planned for a target when =option= names it (or
 | =tmp=                        | string          | required           | =EASYBUILD_TMPDIR=; not empty. Each =eb= makes a directory of its own in it, so targets can share it. ={job_dir}= stands for =job_dir=.                                                      |
 | =build_path=                 | string          | required           | =EASYBUILD_BUILDPATH=; not empty. ={target}= expands to the name of the target, and ={job_dir}= stands for =job_dir=.                                                                        |
 | =job_dir=                    | string          | none               | A directory that each Slurm job has to itself on its node, with ={job}=, the job id, and ={user}=, the job's user; =Placeholders= above says how ={job_dir}= resolves.                       |
-| =source_paths=               | array of string | =[]=               | The entries of =EASYBUILD_SOURCEPATH= and =EASYBUILD_SOURCEPATH_DATA=, joined with =:=. EasyBuild looks for a source in each entry and downloads a missing one into the first. ={target}= expands to the name of the target. |
+| =source_paths=               | array of string | =[]=               | The entries of =EASYBUILD_SOURCEPATH= and =EASYBUILD_SOURCEPATH_DATA=, joined with =:=. EasyBuild looks for a source in each entry and downloads a missing one into the first. Use ={target}/{run_id}= to isolate concurrent downloads. |
 | =install_root=               | string          | required           | The install prefix of a target that sets no =site_prefix=; not empty.                                                                                                                        |
 | =export_install_vars=        | string          | =single=           | =single= exports =EASYBUILD_INSTALLPATH=; =split= exports =EASYBUILD_INSTALLPATH_SOFTWARE= and =EASYBUILD_INSTALLPATH_MODULES= from the target's =software_root= and =modules_root= instead. |
 | =log_root=                   | string          | required           | The root of the log tree, which holds a directory =LOG_STAMP/TARGET= for each run, and the locks of its rotation; not empty.                                                                 |
