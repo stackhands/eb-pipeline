@@ -1798,6 +1798,7 @@ fn decodeSite(arena: Allocator, root: *const std.StringArrayHashMapUnmanaged(Nod
 
 const placeholders_job_name = [_][]const u8{ "project", "build", "phase", "target" };
 const placeholders_per_target = [_][]const u8{"target"};
+const placeholders_sources = [_][]const u8{ "target", "run_id" };
 const placeholders_build_path = [_][]const u8{ "target", "job_dir" };
 const placeholders_per_job = [_][]const u8{ "job", "user" };
 const placeholders_route_all = [_][]const u8{ "phase_dir", "log_dir", "work_dir", "target", "phase", "runtime_root", "shares_ro", "shares_rw" };
@@ -2737,7 +2738,7 @@ pub fn validate(gpa: Allocator, s: *const schema.Site, lists_dir: ?[]const u8) A
     const tmp_no_target = try native_exec.replaceAll(gpa, fs.tmp, "{target}", "");
     defer gpa.free(tmp_no_target);
     try checkPlaceholders(gpa, "filesystems.tmp", tmp_no_target, &.{"job_dir"}, &e);
-    for (fs.source_paths) |p| try checkPlaceholders(gpa, "filesystems.source_paths", p, &placeholders_per_target, &e);
+    for (fs.source_paths) |p| try checkPlaceholders(gpa, "filesystems.source_paths", p, &placeholders_sources, &e);
 
     const shared_fs = [_]struct { k: []const u8, v: ?[]const u8 }{
         .{ .k = "scratch", .v = fs.scratch },
