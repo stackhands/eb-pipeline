@@ -6261,6 +6261,8 @@ OFFLINE_EB = r"""#!/bin/sh
 D="${STUB_DIR:?}"
 echo "$*" >> "$D/eb.calls"
 case " $* " in
+  *" --missing-modules "*)
+    printf '%s\n' '1 out of 1 required modules missing:' '' '* Foo/1.0 (Foo-1.0.eb)';;
   *" --fetch "*)
     first="${EASYBUILD_SOURCEPATH%%:*}"
     mkdir -p "$first/extensions"
