@@ -1,0 +1,20 @@
+{
+  "challenge_module": "ComparatorChallenges.StatusDurations",
+  "solution_module": "StatusDurations",
+  "theorem_names": [
+    "missing_duration_is_a_dash",
+    "invalid_duration_is_named",
+    "known_duration_keeps_its_value",
+    "plain_status_has_no_step_lines",
+    "durations_list_every_step",
+    "lines_carry_package_durations",
+    "compare_refuses_durations"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": false
+}

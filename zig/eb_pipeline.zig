@@ -1550,6 +1550,7 @@ fn cmdStatus(a: Allocator, args: []const []const u8, env_map: zc.env.Env) !u8 {
     var last: u16 = 10;
     var problems_only = false;
     var lines = false;
+    var durations = false;
     var compare_stamp: ?[]const u8 = null;
     var json_fmt = false;
 
@@ -1557,7 +1558,7 @@ fn cmdStatus(a: Allocator, args: []const []const u8, env_map: zc.env.Env) !u8 {
     while (i < args.len) : (i += 1) {
         const arg = args[i];
         if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
-            _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline status [OPTIONS] --site <SITE>\n\nOptions:\n      --site <SITE>      Site file [env: EB_PIPELINE_SITE=]\n      --target <TARGET>  Limit to one target [env: EB_PIPELINE_TARGET=]\n      --last <N>         Show the last N runs [default: 10]\n      --problems-only    Only show runs that were not clean\n      --lines            Under each target, list packages whose status is not success\n      --compare <STAMP>  Compare package statuses of the newest run with the run named STAMP\n      --format <FORMAT>  Output format: text or json [default: text]\n  -h, --help             Print help\n");
+            _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline status [OPTIONS] --site <SITE>\n\nOptions:\n      --site <SITE>      Site file [env: EB_PIPELINE_SITE=]\n      --target <TARGET>  Limit to one target [env: EB_PIPELINE_TARGET=]\n      --last <N>         Show the last N runs [default: 10]\n      --problems-only    Only show runs that were not clean\n      --lines            Under each target, list packages whose status is not success\n      --durations        Under each target, list the duration of each step\n      --compare <STAMP>  Compare package statuses of the newest run with the run named STAMP\n      --format <FORMAT>  Output format: text or json [default: text]\n  -h, --help             Print help\n");
             return eb.Exit.ok;
         } else if (matchFlagName(arg, "--site")) {
             site_path = takeFlagVal(args, &i, "--site") orelse return failUsage("--site requires a value");
@@ -1574,6 +1575,8 @@ fn cmdStatus(a: Allocator, args: []const []const u8, env_map: zc.env.Env) !u8 {
             problems_only = true;
         } else if (std.mem.eql(u8, arg, "--lines")) {
             lines = true;
+        } else if (std.mem.eql(u8, arg, "--durations")) {
+            durations = true;
         } else if (matchFlagName(arg, "--compare")) {
             compare_stamp = takeFlagVal(args, &i, "--compare") orelse return failUsage("--compare requires a value");
         } else if (matchFlagName(arg, "--format")) {
@@ -1589,6 +1592,8 @@ fn cmdStatus(a: Allocator, args: []const []const u8, env_map: zc.env.Env) !u8 {
             return failUsage(try std.fmt.allocPrint(a, "unexpected argument `{s}`", .{arg}));
         }
     }
+
+    if (durations and compare_stamp != null) return failUsage("--durations cannot be used with --compare");
 
     const sp = site_path orelse return failUsage("the following required arguments were not provided:\n  --site <SITE>");
     const s = switch (try loadValidSite(a, sp, null, env_map)) {
@@ -1618,7 +1623,7 @@ fn cmdStatus(a: Allocator, args: []const []const u8, env_map: zc.env.Env) !u8 {
         if (try eb.writeStdoutChecked(a, output)) |e| return failWith(eb.Exit.failed, e);
         return eb.Exit.ok;
     }
-    const runs = switch (try summary_mod.selectedRuns(a, root, target, last, problems_only)) {
+    const runs = switch (try summary_mod.selectedRunsWith(a, root, target, last, problems_only, durations)) {
         .ok => |r| r,
         .err => |e| return failWith(eb.Exit.failed, e),
     };
@@ -1627,8 +1632,12 @@ fn cmdStatus(a: Allocator, args: []const []const u8, env_map: zc.env.Env) !u8 {
         eb.logPrint("INFO [status] {s}: {s} {s}", .{ target orelse "-", what, root });
     }
 
-    const output = if (json_fmt)
+    const output = if (json_fmt and durations)
+        try summary_mod.statusJsonDurations(a, root, runs, lines)
+    else if (json_fmt)
         try summary_mod.statusJsonWith(a, root, runs, lines)
+    else if (durations)
+        try summary_mod.statusTextDurations(a, runs, lines)
     else
         try summary_mod.statusTextWith(a, runs, lines);
     if (try eb.writeStdoutChecked(a, output)) |e| return failWith(eb.Exit.failed, e);
