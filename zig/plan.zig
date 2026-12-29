@@ -1955,31 +1955,67 @@ pub fn withoutRobot(a: Allocator, args: []const []const u8) ![]const []const u8 
     return try out.toOwnedSlice(a);
 }
 
+fn probeNumber(text: []const u8) error{IncompleteProbe}!usize {
+    for (text) |c| if (!std.ascii.isDigit(c)) return error.IncompleteProbe;
+    return std.fmt.parseInt(usize, text, 10) catch error.IncompleteProbe;
+}
+
+/// EasyBuild prints one row per missing module. Terminal formatting can
+/// wrap a row before the parenthesis or in the middle of the basename.
+/// Check the report count before deduplicating the fetch operands.
 pub fn missingRecipes(a: Allocator, output: []const u8) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
+    var row: std.ArrayList(u8) = .empty;
+    defer row.deinit(a);
+    var expected: ?usize = null;
+    var rows: usize = 0;
+    var legacy_list = false;
     var it = std.mem.splitScalar(u8, output, '\n');
     while (it.next()) |raw_line| {
         const line = std.mem.trim(u8, raw_line, " \t\r");
-        if (!std.mem.startsWith(u8, line, "* ")) continue;
-        const rest = line[2..];
-        if (!std.mem.endsWith(u8, rest, ")")) continue;
-        const inner = rest[0 .. rest.len - 1];
-        const open = std.mem.lastIndexOfScalar(u8, inner, '(') orelse continue;
+        const suffix = " required modules missing:";
+        if (std.mem.endsWith(u8, line, suffix) or std.mem.eql(u8, line, "No missing modules!")) {
+            if (rows != 0 or row.items.len != 0 or expected != null) return error.IncompleteProbe;
+            if (std.mem.eql(u8, line, "No missing modules!")) {
+                expected = 0;
+            } else {
+                var counts = std.mem.splitSequence(u8, line[0 .. line.len - suffix.len], " out of ");
+                const n = try probeNumber(counts.first());
+                const total = try probeNumber(counts.next() orelse return error.IncompleteProbe);
+                if (counts.next() != null or n > total) return error.IncompleteProbe;
+                expected = n;
+            }
+            continue;
+        }
+        if (std.mem.startsWith(u8, line, "* ")) {
+            if (row.items.len != 0) return error.IncompleteProbe;
+            try row.appendSlice(a, line[2..]);
+        } else if (row.items.len != 0) {
+            if (line.len == 0 or std.mem.startsWith(u8, line, "==") or line[0] == '*') return error.IncompleteProbe;
+            if (std.mem.indexOfScalar(u8, row.items, '(') == null and line[0] != '(') return error.IncompleteProbe;
+            try row.appendSlice(a, line);
+        } else {
+            if (std.mem.eql(u8, line, "== found missing modules")) legacy_list = true;
+            continue;
+        }
+        if (row.items.len > 4096) return error.IncompleteProbe;
+        if (!std.mem.endsWith(u8, row.items, ")")) continue;
+        const inner = row.items[0 .. row.items.len - 1];
+        const open = std.mem.lastIndexOfScalar(u8, inner, '(') orelse return error.IncompleteProbe;
         const file = inner[open + 1 ..];
-        if (!std.mem.endsWith(u8, file, ".eb")) continue;
-        var has_ws = false;
-        for (file) |c| if (std.ascii.isWhitespace(c)) {
-            has_ws = true;
-            break;
-        };
-        if (has_ws) continue;
+        if (open == 0 or !isOneName(file) or file.len <= 3 or !std.mem.endsWith(u8, file, ".eb")) return error.IncompleteProbe;
+        for (file) |c| if (std.ascii.isWhitespace(c) or std.ascii.isControl(c)) return error.IncompleteProbe;
+        rows += 1;
         var dup = false;
         for (out.items) |prev| if (std.mem.eql(u8, prev, file)) {
             dup = true;
             break;
         };
         if (!dup) try out.append(a, try a.dupe(u8, file));
+        row.clearRetainingCapacity();
     }
+    if (row.items.len != 0 or rows != (expected orelse rows)) return error.IncompleteProbe;
+    if (expected == null and rows == 0 and !legacy_list) return error.IncompleteProbe;
     return try out.toOwnedSlice(a);
 }
 

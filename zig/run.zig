@@ -2207,6 +2207,7 @@ pub fn run(
             if (skip.contains(u.name) and p.offline_bundle == null) continue;
             for (u.lines, ss) |l, s| {
                 makeRouteDirs(a, p, u.role, "sources");
+                var invalid_probe = false;
                 const ex: Exec = step: {
                     const made: plan_mod.Result(Cmd) = if (p.offline_bundle != null)
                         try p.prefetchCmd(a, l, s, u.role)
@@ -2232,7 +2233,15 @@ pub fn run(
                             st.res.message = try std.fmt.allocPrint(a, "cannot read {s}: {s}", .{ pex.log, detail });
                             return finishState(a, &st, eb.Exit.failed);
                         };
-                        const parsed_recipes = try plan_mod.missingRecipes(a, output);
+                        const parsed_recipes = plan_mod.missingRecipes(a, output) catch |err| switch (err) {
+                            error.IncompleteProbe => {
+                                invalid_probe = true;
+                                var failed = pex;
+                                failed.code = eb.Exit.failed;
+                                break :step failed;
+                            },
+                            else => return err,
+                        };
                         var recipes: std.ArrayList([]const u8) = .empty;
                         try recipes.appendSlice(a, parsed_recipes);
                         if (plan_mod.lineForces(l) and !containsStr(recipes.items, l.easyconfig)) {
@@ -2300,7 +2309,11 @@ pub fn run(
                 if (ex.code != 0) {
                     any_failed = true;
                     try fetch_failed.append(a, s);
-                    logPhase("ERROR", "sources", target, try std.fmt.allocPrint(a, "{s}: fetch exited {d}", .{ s, ex.code }));
+                    const msg = if (invalid_probe)
+                        try std.fmt.allocPrint(a, "{s}: incomplete --missing-modules report in {s}", .{ s, ex.log })
+                    else
+                        try std.fmt.allocPrint(a, "{s}: fetch exited {d}", .{ s, ex.code });
+                    logPhase("ERROR", "sources", target, msg);
                     try st.lines.append(a, .{
                         .easyconfig = l.easyconfig,
                         .unit = u.name,
@@ -2308,7 +2321,7 @@ pub fn run(
                         .status = "failed",
                         .exit_code = ex.code,
                         .log = ex.log,
-                        .note = "source fetch failed; line not built",
+                        .note = if (invalid_probe) msg else "source fetch failed; line not built",
                         .duration_seconds = seconds(ex.elapsed_ns),
                     });
                     st.failed = true;
