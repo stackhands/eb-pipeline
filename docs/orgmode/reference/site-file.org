@@ -851,6 +851,10 @@ Groups are set by their ids from =gids=, so a node without the site's directory 
 | =set=    | table           | ={}=    | Variables =run= sets in its own environment, by name and value, such as =MODULEPATH= or =PATH=: the environment a login shell would have given, written down.          |
 
 =run= reads the table before it starts anything, a dry run too.
+The =WARN= line for a variable of =drop= reads =dropping the inherited NAME (VALUE)=.
+=run= prints =(withheld)= in place of the value when =env_diff= would withhold that variable, with or without =--env-diff=.
+The rules for names and values are those of =env_diff= in [[file:plan-and-result.org][the plan and result files]].
+For that line, =run= remembers secret values from its inherited environment and from =set= only, because it prints the line before it computes a plan.
 With =keep= or =set=, the commands a run starts see the variables of =keep= that the job set, the values of =set=, and the variables =run= sets for its phases, and nothing the job happened to inherit.
 =check= refuses a name that is not a variable name, a duplicate, a name in both =refuse= and =drop=, a name of =keep= or =set= that is also in another list, and a value of =set= that holds a NUL byte.
 

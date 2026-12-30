@@ -2,15 +2,17 @@
 \* Models secretName, hasUserinfo, diff, setDiff, record and writeJson in zig/env_diff.zig, runResultToJson in zig/run.zig and cmdRun in zig/eb_pipeline.zig.
 EXTENDS Naturals, Sequences
 
-CONSTANTS DropChanged, KeepUnchanged, SwapValues, LeakSecret, PlainDiff, AllowAny, TypeBroken, MissSegment, MatchInside, EndAuthorityEarly
+CONSTANTS DropChanged, KeepUnchanged, SwapValues, LeakSecret, PlainDiff, AllowAny, TypeBroken, MissSegment, MatchInside, EndAuthorityEarly, LeakUserinfo
 
 VARIABLES envDiff, hasResult, dryRun, start, site, phase, stage, recorded, siteOut, phaseOut
 
 vars == <<envDiff, hasResult, dryRun, start, site, phase, stage, recorded, siteOut, phaseOut>>
 
 Names == {"plain", "secret"}
-Values == {"none", "a", "b"}
+SecretValues == {"none", "a", "b"}
+Values == SecretValues \cup {"url"}
 Env == [Names -> Values]
+StartEnv == {[plain |-> p, secret |-> s] : p \in Values, s \in SecretValues}
 Shown == Values \cup {"withheld"}
 Entry == [name : Names, before : Shown, after : Shown]
 
@@ -42,12 +44,44 @@ PlainSamples ==
     {<<"git", "author", "name">>, <<"ssh", "askpass">>, <<"keyboard">>,
      <<"ssh", "auth", "sock">>, <<"git", "config", "key", "0">>}
 
-Show(n, v) == IF SecretName(SegmentsOf(n)) /\ ~LeakSecret THEN "withheld" ELSE v
+AuthorityEnds ==
+    IF EndAuthorityEarly
+    THEN {"/", "?", "#"}
+    ELSE {}
+
+SchemeAt(s, i) ==
+    /\ i + 2 <= Len(s)
+    /\ s[i] = ":"
+    /\ s[i + 1] = "/"
+    /\ s[i + 2] = "/"
+
+UserAt(s, i, j) ==
+    /\ s[j] = "@"
+    /\ \A k \in (i + 3)..(j - 1) : s[k] \notin AuthorityEnds
+
+HasUserinfo(s) ==
+    \E i \in 1..Len(s) : SchemeAt(s, i) /\ \E j \in (i + 3)..Len(s) : UserAt(s, i, j)
+
+UserUrl(c) == <<"x", ":", "/", "/", "x", c, "@", "x", "/", "x">>
+
+InsideChars == {"x", ":", "'", "\"", " ", "\t", "\n", "\r", "<"}
+DelimChars == {"/", "?", "#"}
+
+CharsOf(v) ==
+    CASE v = "url" -> UserUrl("?")
+      [] v = "b" -> <<"x", "@", "x", ":", "/", "/", "x">>
+      [] OTHER -> <<"x">>
+
+Withheld(n, b, a) ==
+    \/ SecretName(SegmentsOf(n)) /\ ~LeakSecret
+    \/ (HasUserinfo(CharsOf(b)) \/ HasUserinfo(CharsOf(a))) /\ ~LeakUserinfo
+
+Show(n, b, a, v) == IF Withheld(n, b, a) THEN "withheld" ELSE v
 
 Diff(x, y) ==
     {[name |-> n,
-      before |-> Show(n, IF SwapValues THEN y[n] ELSE x[n]),
-      after |-> Show(n, IF SwapValues THEN x[n] ELSE y[n])] : n \in Listed(x, y)}
+      before |-> Show(n, x[n], y[n], IF SwapValues THEN y[n] ELSE x[n]),
+      after |-> Show(n, x[n], y[n], IF SwapValues THEN x[n] ELSE y[n])] : n \in Listed(x, y)}
 
 Allowed == ~envDiff \/ (hasResult /\ ~dryRun)
 
@@ -55,9 +89,9 @@ Init ==
     /\ envDiff \in BOOLEAN
     /\ hasResult \in BOOLEAN
     /\ dryRun \in BOOLEAN
-    /\ start \in Env
-    /\ site \in Env
-    /\ phase \in Env
+    /\ start \in StartEnv
+    /\ site \in StartEnv
+    /\ phase \in StartEnv
     /\ stage = "start"
     /\ recorded = FALSE
     /\ siteOut = {}
@@ -121,10 +155,12 @@ UnchangedNamesAreAbsent ==
         /\ ListedNames(siteOut) \subseteq Changed(start, site)
         /\ ListedNames(phaseOut) \subseteq Changed(site, phase)
 
+CarriesUrl(b, a) == "url" \in {b, a}
+
 PlainValuesKept ==
     Recording =>
-        /\ \A e \in siteOut : e.name = "plain" => (e.before = start.plain /\ e.after = site.plain)
-        /\ \A e \in phaseOut : e.name = "plain" => (e.before = site.plain /\ e.after = phase.plain)
+        /\ \A e \in siteOut : (e.name = "plain" /\ ~CarriesUrl(start.plain, site.plain)) => (e.before = start.plain /\ e.after = site.plain)
+        /\ \A e \in phaseOut : (e.name = "plain" /\ ~CarriesUrl(site.plain, phase.plain)) => (e.before = site.plain /\ e.after = phase.plain)
 
 SecretsWithheld ==
     \A e \in (siteOut \cup phaseOut) : e.name = "secret" => (e.before = "withheld" /\ e.after = "withheld")
@@ -141,31 +177,13 @@ SecretSegmentsWithhold ==
 LongerSegmentsKeep ==
     stage = "written" => \A segs \in PlainSamples : ~SecretName(segs)
 
-AuthorityEnds ==
-    IF EndAuthorityEarly
-    THEN {"/", "?", "#"}
-    ELSE {}
-
-SchemeAt(s, i) ==
-    /\ i + 2 <= Len(s)
-    /\ s[i] = ":"
-    /\ s[i + 1] = "/"
-    /\ s[i + 2] = "/"
-
-UserAt(s, i, j) ==
-    /\ s[j] = "@"
-    /\ \A k \in (i + 3)..(j - 1) : s[k] \notin AuthorityEnds
-
-HasUserinfo(s) ==
-    \E i \in 1..Len(s) : SchemeAt(s, i) /\ \E j \in (i + 3)..Len(s) : UserAt(s, i, j)
-
-UserUrl(c) == <<"x", ":", "/", "/", "x", c, "@", "x", "/", "x">>
-
-InsideChars == {"x", ":", "'", "\"", " ", "\t", "\n", "\r", "<"}
-DelimChars == {"/", "?", "#"}
+UrlEntryHidden(out, x, y) ==
+    \A e \in out : (e.name = "plain" /\ CarriesUrl(x.plain, y.plain)) => (e.before = "withheld" /\ e.after = "withheld")
 
 UserinfoWithheld ==
-    stage = "written" =>
+    /\ UrlEntryHidden(siteOut, start, site)
+    /\ UrlEntryHidden(phaseOut, site, phase)
+    /\ stage = "written" =>
         /\ \A c \in InsideChars : HasUserinfo(UserUrl(c))
         /\ \A c \in DelimChars : HasUserinfo(UserUrl(c))
         /\ HasUserinfo(UserUrl("/") \o UserUrl("'"))

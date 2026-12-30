@@ -15,7 +15,7 @@ eb-pipeline run --site site.toml --list build.list --target cpu --build-type pro
 ** Read the changes
 
 =env_diff.site= lists the changes of the =[environment]= table of the site file.
-=env_diff.phases= has one entry for each phase of the plan that has an environment.
+=env_diff.phases= has one entry for each phase of the plan whose =env= is not empty.
 A phase entry lists the changes of the phase environment.
 Under =commands=, it lists the changes that single commands make over that environment.
 
@@ -44,6 +44,9 @@ A value with an =@= anywhere after =://= is withheld, since libpq keeps =?= and 
   "withheld": true
 }
 #+end_example
+
+The warning that =run= prints when =environment.drop= removes a secret variable shows =(withheld)= in place of the value.
+That warning follows the same rules with or without =--env-diff=.
 
 [[file:../reference/plan-and-result.org][The plan and result files]] lists the names and values that are withheld.
 

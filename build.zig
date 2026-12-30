@@ -631,7 +631,9 @@ pub fn build(b: *std.Build) void {
     addDecideLean(b, formal, &lean_install.step, "RunDefaultPull-broken-static.lean");
     addListingLean(b, formal, &lean_install.step, "ResumePreview.lean", false);
     addListingLean(b, formal, &lean_install.step, "WorkerStatus.lean", false);
-    addListingLean(b, formal, &lean_install.step, "WorkerLines.lean", false);
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/WorkerLinesModel.lean");
+    addLakeLean(b, formal, &lean_install.step, "WorkerLines.lean");
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/WorkerLines.lean");
     for ([_][]const u8{
         "WorkerStatus-broken-launch.lean",
         "WorkerStatus-broken-repeat.lean",
@@ -1033,7 +1035,9 @@ pub fn build(b: *std.Build) void {
     addListingTlc(b, formal, tla_jar, "formal/StatusLineOrder.tla", "formal/StatusLineOrder-broken-target.cfg", ".zig-cache/tlc-status-line-order-target", 12, "Invariant TargetPrecedesPackage is violated");
     addListingTlc(b, formal, tla_jar, "formal/StatusLineOrder.tla", "formal/StatusLineOrder-broken-run.cfg", ".zig-cache/tlc-status-line-order-run", 12, "Invariant RunLineStays is violated");
     addListingTlc(b, formal, tla_jar, "formal/StatusLineOrder.tla", "formal/StatusLineOrder-broken-errline.cfg", ".zig-cache/tlc-status-line-order-errline", 12, "Invariant ErrorLineStays is violated");
-    addListingLean(b, formal, &lean_install.step, "StatusCompare.lean", false);
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/StatusCompareModel.lean");
+    addLakeLean(b, formal, &lean_install.step, "StatusCompare.lean");
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/StatusCompare.lean");
     addDecideLean(b, formal, &lean_install.step, "StatusCompare-broken-self.lean");
     addDecideLean(b, formal, &lean_install.step, "StatusCompare-broken-newest.lean");
     addDecideLean(b, formal, &lean_install.step, "StatusCompare-broken-flags.lean");
@@ -1323,6 +1327,7 @@ pub fn build(b: *std.Build) void {
     addListingTlc(b, formal, tla_jar, "formal/EnvDiff.tla", "formal/EnvDiff-broken-segments.cfg", ".zig-cache/tlc-env-diff-segments", 12, "Invariant SecretSegmentsWithhold is violated");
     addListingTlc(b, formal, tla_jar, "formal/EnvDiff.tla", "formal/EnvDiff-broken-longer.cfg", ".zig-cache/tlc-env-diff-longer", 12, "Invariant LongerSegmentsKeep is violated");
     addListingTlc(b, formal, tla_jar, "formal/EnvDiff.tla", "formal/EnvDiff-broken-userinfo.cfg", ".zig-cache/tlc-env-diff-userinfo", 12, "Invariant UserinfoWithheld is violated");
+    addListingTlc(b, formal, tla_jar, "formal/EnvDiff.tla", "formal/EnvDiff-broken-urlentry.cfg", ".zig-cache/tlc-env-diff-urlentry", 12, "Invariant UserinfoWithheld is violated");
 
     addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/FuzzSeedsModel.lean");
     addLakeLean(b, formal, &lean_install.step, "FuzzSeeds.lean");
@@ -1345,6 +1350,28 @@ pub fn build(b: *std.Build) void {
     addListingTlc(b, formal, tla_jar, "formal/FuzzSeeds.tla", "formal/FuzzSeeds-broken-content.cfg", ".zig-cache/tlc-fuzz-seeds-content", 12, "Invariant BinaryContentRefused is violated");
     addListingTlc(b, formal, tla_jar, "formal/FuzzSeeds.tla", "formal/FuzzSeeds-broken-other.cfg", ".zig-cache/tlc-fuzz-seeds-other", 12, "Invariant OtherEntryRefused is violated");
     addListingTlc(b, formal, tla_jar, "formal/FuzzSeeds.tla", "formal/FuzzSeeds-broken-gate.cfg", ".zig-cache/tlc-fuzz-seeds-gate", 12, "Invariant EveryRunGated is violated");
+
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/DroppedEnvModel.lean");
+    addLakeLean(b, formal, &lean_install.step, "DroppedEnv.lean");
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/DroppedEnv.lean");
+    for ([_][]const u8{
+        "DroppedEnv-broken-secret.lean",
+        "DroppedEnv-broken-plain.lean",
+        "DroppedEnv-broken-echo.lean",
+        "DroppedEnv-broken-agree.lean",
+        "DroppedEnv-broken-github.lean",
+        "DroppedEnv-broken-mysql.lean",
+        "DroppedEnv-broken-pwd.lean",
+    }) |file| addDecideLean(b, formal, &lean_install.step, file);
+    addListingTlc(b, formal, tla_jar, "formal/DroppedEnv.tla", "formal/DroppedEnv.cfg", ".zig-cache/tlc-dropped-env", 0, "Model checking completed. No error has been found.");
+    addListingTlc(b, formal, tla_jar, "formal/DroppedEnv.tla", "formal/DroppedEnv-broken-type.cfg", ".zig-cache/tlc-dropped-env-type", 12, "Invariant TypeOK is violated");
+    addListingTlc(b, formal, tla_jar, "formal/DroppedEnv.tla", "formal/DroppedEnv-broken-secret.cfg", ".zig-cache/tlc-dropped-env-secret", 12, "Invariant SecretDroppedWithheld is violated");
+    addListingTlc(b, formal, tla_jar, "formal/DroppedEnv.tla", "formal/DroppedEnv-broken-plain.cfg", ".zig-cache/tlc-dropped-env-plain", 12, "Invariant PlainDroppedPrinted is violated");
+    addListingTlc(b, formal, tla_jar, "formal/DroppedEnv.tla", "formal/DroppedEnv-broken-echo.cfg", ".zig-cache/tlc-dropped-env-echo", 12, "Invariant CopyOfSecretWithheld is violated");
+    addListingTlc(b, formal, tla_jar, "formal/DroppedEnv.tla", "formal/DroppedEnv-broken-github.cfg", ".zig-cache/tlc-dropped-env-github", 12, "Invariant GithubPrefixWithheld is violated");
+    addListingTlc(b, formal, tla_jar, "formal/DroppedEnv.tla", "formal/DroppedEnv-broken-mysql.cfg", ".zig-cache/tlc-dropped-env-mysql", 12, "Invariant MysqlPwdWithheld is violated");
+    addListingTlc(b, formal, tla_jar, "formal/DroppedEnv.tla", "formal/DroppedEnv-broken-pwd.cfg", ".zig-cache/tlc-dropped-env-pwd", 12, "Invariant PwdStaysPlain is violated");
+    addListingTlc(b, formal, tla_jar, "formal/DroppedEnv.tla", "formal/DroppedEnv-broken-once.cfg", ".zig-cache/tlc-dropped-env-once", 12, "Invariant OneWarningPerDrop is violated");
 
     const comparator_mode = b.option([]const u8, "comparator-mode", "auto, comparator or fallback") orelse "auto";
     if (!std.mem.eql(u8, comparator_mode, "auto") and !std.mem.eql(u8, comparator_mode, "comparator") and !std.mem.eql(u8, comparator_mode, "fallback")) {

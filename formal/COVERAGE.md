@@ -1357,19 +1357,22 @@ Lean 4 rejects each of those files because `decide` finds that theorem false.
 `formal/EnvDiff.tla` models the same changes through the site policy, a phase and the result file.
 `ChangedNamesAreListed` says every changed name of the site policy and of the phase is listed.
 `UnchangedNamesAreAbsent` says no unchanged name is listed.
-`PlainValuesKept` says a plain change keeps its before and after values.
+`PlainValuesKept` says a plain change without a URL user part keeps its before and after values.
 `SecretsWithheld` says a secret change carries neither value.
 `PlainResultHasNoDiff` says `run` without `--env-diff` records no changes.
 `NeedsLiveResult` says `--env-diff` without `--result`, or with `--dry-run`, is refused.
 `SecretName` applies the same rule to the segments of a name.
 A recorded change is withheld when `SecretName` marks its name.
+It is also withheld when `HasUserinfo` is true for its before or after value.
+The value `url` is a URL with `?` inside its user part.
 `SecretSegmentsWithhold` says a name with a segment `pass`, `key` or `auth` is marked secret.
 It says the same of a name with a marker such as `token`.
 `LongerSegmentsKeep` says `author`, `askpass`, `keyboard`, `SSH_AUTH_SOCK` and `GIT_CONFIG_KEY_0` are not marked secret.
 `UserinfoWithheld` says quotes, whitespace, `/`, `?` and `#` all stay inside a URL user part.
 It also says an `@` counts only after the first `://`.
+`UserinfoWithheld` also says a recorded change whose before or after value has a URL user part carries neither value.
 `formal/EnvDiff.cfg` satisfies `TypeOK` and these nine properties.
-The model checker finds 5832 initial states, 25515 generated states and 18954 distinct states.
+The model checker finds 13824 initial states, 60480 generated states and 44928 distinct states.
 The depth of that search is 4.
 `formal/EnvDiff-broken-type.cfg` violates `TypeOK`.
 `formal/EnvDiff-broken-changed.cfg` violates `ChangedNamesAreListed`.
@@ -1381,7 +1384,8 @@ The depth of that search is 4.
 `formal/EnvDiff-broken-segments.cfg` violates `SecretSegmentsWithhold`.
 `formal/EnvDiff-broken-longer.cfg` violates `LongerSegmentsKeep`.
 `formal/EnvDiff-broken-userinfo.cfg` violates `UserinfoWithheld`.
-Each of those nine property configs checks `TypeOK` before its property.
+`formal/EnvDiff-broken-urlentry.cfg` violates `UserinfoWithheld` by recording a URL user part in full.
+Each of those ten property configs checks `TypeOK` before its property.
 
 `formal/ComparatorChallenges/CheckOrder.lean` states and proves the six theorems of `formal/CheckOrder.lean`.
 `formal/ComparatorChallenges/ResultDuration.lean` states and proves the six theorems of `formal/ResultDuration.lean`.
@@ -1396,7 +1400,7 @@ It also covers `gateRuns` in `build.zig`.
 `moved_seeds_keep_their_order` says moved seeds replay in their old order and `pair` frames its two seeds in the order given.
 `binary_name_refused` says `checkFile` refuses a binary name.
 `binary_content_refused` says `checkFile` refuses binary content.
-`other_entry_refused` says `checkDir` refuses a directory, a symlink and every other entry besides a regular file.
+`other_entry_refused` says `checkFile` returns false for `.other`, an entry other than a regular file.
 `plain_file_accepted` says `checkFile` and `checkDir` accept plain-text files under plain names.
 `every_run_waits_for_corpus` says no test run starts when a corpus entry is refused.
 `formal/ComparatorChallenges/FuzzSeeds.lean` states the same eight theorems with their proofs.
@@ -1426,3 +1430,41 @@ Each of those six property configs checks `TypeOK` before its property.
 `formal/ComparatorChallenges/StatusLines.lean` states the eleven theorems with their proofs of `formal/StatusLines.lean`.
 `formal/ComparatorChallenges/StatusLineCount.lean` states the nine theorems with their proofs of `formal/StatusLineCount.lean`.
 The definitions of those two files are in `formal/ComparatorChallenges/StatusLinesModel.lean` and `formal/ComparatorChallenges/StatusLineCountModel.lean`.
+
+`formal/DroppedEnv.lean` covers `secretName`, `secretValue`, `dropSecrets`, `droppedValue` and `addChange` in `zig/env_diff.zig`.
+It also covers the drop loop of `cmdRunInner` in `zig/eb_pipeline.zig`.
+`dropped_secret_is_withheld` says the warning for a dropped variable withholds a value under a secret name and a URL with a user part.
+`dropped_plain_value_is_printed` says that warning prints a plain value unchanged.
+`dropped_copy_of_a_secret_is_withheld` says a plain variable that repeats the value of a secret one is withheld too.
+`warning_agrees_with_env_diff` says the warning shows the same values as the before side of `env_diff` for the same secrets.
+`github_prefixes_mark_a_value` says `ghs_`, `ghu_` and `ghr_` mark a value as secret, as `ghp_` does.
+`mysql_pwd_is_a_secret_name` says `MYSQL_PWD` is a secret name and its dropped value is withheld.
+`pwd_and_oldpwd_stay_plain` says `PWD` and `OLDPWD` are plain names.
+`formal/ComparatorChallenges/DroppedEnv.lean` states the same seven theorems with their proofs.
+Each of the seven `formal/DroppedEnv-broken-*.lean` files changes one definition and keeps one theorem.
+Lean 4 rejects each of those files because `decide` finds that theorem false.
+
+`formal/DroppedEnv.tla` follows `run` as it remembers the secret values of two inherited variables and then drops both.
+`SecretDroppedWithheld` says a dropped variable with a secret name is withheld.
+`PlainDroppedPrinted` says a dropped plain value is printed unchanged.
+`CopyOfSecretWithheld` says a copy of a secret value is withheld, also when the copy is dropped first.
+`GithubPrefixWithheld` says a dropped value with `ghs_`, `ghu_` or `ghr_` is withheld.
+`MysqlPwdWithheld` says a dropped `MYSQL_PWD` is withheld.
+`PwdStaysPlain` says a dropped `PWD` with a plain value is printed.
+`OneWarningPerDrop` says each dropped variable gets one warning.
+`formal/DroppedEnv.cfg` satisfies `TypeOK` and these seven properties.
+The model checker finds 400 initial states, 2400 generated states and 2000 distinct states.
+The depth of that search is 5.
+`formal/DroppedEnv-broken-type.cfg` violates `TypeOK`.
+`formal/DroppedEnv-broken-secret.cfg` violates `SecretDroppedWithheld`.
+`formal/DroppedEnv-broken-plain.cfg` violates `PlainDroppedPrinted`.
+`formal/DroppedEnv-broken-echo.cfg` violates `CopyOfSecretWithheld`.
+`formal/DroppedEnv-broken-github.cfg` violates `GithubPrefixWithheld`.
+`formal/DroppedEnv-broken-mysql.cfg` violates `MysqlPwdWithheld`.
+`formal/DroppedEnv-broken-pwd.cfg` violates `PwdStaysPlain`.
+`formal/DroppedEnv-broken-once.cfg` violates `OneWarningPerDrop`.
+Each of those seven property configs checks `TypeOK` before its property.
+
+`formal/ComparatorChallenges/StatusCompare.lean` states the eleven theorems of `formal/StatusCompare.lean` with their proofs.
+`formal/ComparatorChallenges/WorkerLines.lean` states the nine theorems of `formal/WorkerLines.lean` with their proofs.
+The definitions of those two files are in `formal/ComparatorChallenges/StatusCompareModel.lean` and `formal/ComparatorChallenges/WorkerLinesModel.lean`.

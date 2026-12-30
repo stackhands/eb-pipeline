@@ -1,4 +1,5 @@
 //! The environment changes that run --env-diff records in the result file.
+//! The same rules decide which dropped values run prints in its warnings.
 //! Secret values are withheld before a change is stored.
 
 const std = @import("std");
@@ -25,6 +26,7 @@ pub const secret_names = [_][]const u8{
     "sshpass",
     "pgpass",
     "mysqlpass",
+    "mysql_pwd",
     "rootpass",
     "adminpass",
     "smtppass",
@@ -88,6 +90,9 @@ pub const secret_values = [_][]const u8{
     "-----begin",
     "ghp_",
     "gho_",
+    "ghs_",
+    "ghu_",
+    "ghr_",
     "github_pat_",
     "glpat-",
     "xoxb-",
@@ -274,6 +279,26 @@ fn sortNames(names: [][]const u8) void {
             return std.mem.order(u8, x, y) == .lt;
         }
     }.lt);
+}
+
+/// What run prints in place of a withheld value of a dropped variable.
+pub const withheld_text = "withheld";
+
+/// The secret values of inherited and of set, the two environments known
+/// before run drops any variable. The returned values are copies.
+pub fn dropSecrets(a: Allocator, inherited: *const EnvMap, set: *const EnvMap) Allocator.Error!Secrets {
+    var secrets: Secrets = .{};
+    try secrets.collect(a, inherited);
+    try secrets.collect(a, set);
+    for (secrets.values.items) |*v| v.* = try a.dupe(u8, v.*);
+    return secrets;
+}
+
+/// The text run prints for value when [environment] drops the variable name.
+/// It is withheld_text whenever a change that removes that variable is withheld.
+pub fn droppedValue(secrets: *const Secrets, name: []const u8, value: []const u8) []const u8 {
+    if (secretName(name) or secrets.holds(value)) return withheld_text;
+    return value;
 }
 
 fn addChange(a: Allocator, out: *std.ArrayList(Change), name: []const u8, b: ?[]const u8, c: ?[]const u8, secrets: *const Secrets) Allocator.Error!void {
@@ -941,4 +966,72 @@ test "no byte ends a URL user part" {
         try testing.expect(std.mem.indexOf(u8, out.items, "host.example") == null);
         try testing.expect(std.mem.indexOf(u8, out.items, "user:ab") == null);
     }
+}
+
+test "ghs_, ghu_ and ghr_ mark a value as secret" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    for ([_][]const u8{ "ghs_example1", "ghu_example2", "ghr_example3", "GHS_EXAMPLE4", "x=ghu_example5" }) |v| {
+        try testing.expect(secretValue(v));
+        const before = try mapOf(a, &.{.{ "CI_HANDLE", v }});
+        const after: EnvMap = .{};
+        const secrets: Secrets = .{};
+        const got = try diff(a, &before, &after, &secrets);
+        try testing.expectEqual(@as(usize, 1), got.len);
+        try expectWithheld(got[0], "CI_HANDLE");
+    }
+    for ([_][]const u8{ "ghs", "ghost_mode", "ghx_example", "/usr/share/gh" }) |v| try testing.expect(!secretValue(v));
+}
+
+test "MYSQL_PWD is a secret name and PWD stays plain" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    for ([_][]const u8{ "MYSQL_PWD", "mysql_pwd", "TEST_MYSQL_PWD" }) |n| try testing.expect(secretName(n));
+    for ([_][]const u8{ "PWD", "OLDPWD", "MYSQL_HOME", "EBROOTMYSQL" }) |n| try testing.expect(!secretName(n));
+    const before = try mapOf(a, &.{ .{ "MYSQL_PWD", "hunter2-long" }, .{ "COPY", "x-hunter2-long" }, .{ "PWD", "/home/u/work" } });
+    const after: EnvMap = .{};
+    var secrets: Secrets = .{};
+    try secrets.collect(a, &before);
+    const got = try diff(a, &before, &after, &secrets);
+    try testing.expectEqual(@as(usize, 3), got.len);
+    try expectWithheld(got[0], "COPY");
+    try expectWithheld(got[1], "MYSQL_PWD");
+    try expectChange(got[2], "PWD", "/home/u/work", null);
+}
+
+test "a dropped value is withheld exactly when the diff withholds it" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var inherited = try mapOf(a, &.{
+        .{ "GITHUB_TOKEN", "inherited-hidden-1" },
+        .{ "MYSQL_PWD", "pw" },
+        .{ "EMPTY_SECRET", "" },
+        .{ "HANDLE", "ghs_example1" },
+        .{ "MIRROR", "https://user:pw@example.org/x" },
+        .{ "RAW", "\xff" },
+        .{ "COPY", "x-inherited-hidden-1" },
+        .{ "LATER", "x-site-hidden-22" },
+        .{ "SHORT", "pw" },
+        .{ "PYTHONPATH", "/opt/py" },
+        .{ "EMPTY", "" },
+    });
+    const set = try mapOf(a, &.{.{ "SITE_SECRET", "site-hidden-22" }});
+    const secrets = try dropSecrets(a, &inherited, &set);
+    const none: EnvMap = .{};
+    const got = try diff(a, &inherited, &none, &secrets);
+    try testing.expectEqual(inherited.count(), got.len);
+    var hidden: usize = 0;
+    for (got) |c| {
+        const v = inherited.get(c.name).?;
+        try testing.expectEqualStrings(if (c.withheld) withheld_text else v, droppedValue(&secrets, c.name, v));
+        if (c.withheld) hidden += 1;
+    }
+    try testing.expectEqual(@as(usize, 8), hidden);
+    try testing.expectEqualStrings("/opt/py", droppedValue(&secrets, "PYTHONPATH", "/opt/py"));
+    try testing.expectEqualStrings("", droppedValue(&secrets, "EMPTY", ""));
+    inherited.deinit(a);
+    try testing.expectEqualStrings(withheld_text, droppedValue(&secrets, "COPY", "x-inherited-hidden-1"));
 }

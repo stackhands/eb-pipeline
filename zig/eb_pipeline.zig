@@ -2055,9 +2055,16 @@ fn cmdRunInner(
             }
         }
         var env_mutated = false;
+        var drop_secrets: env_diff_mod.Secrets = .{};
+        if (env_pol.drop.len > 0) {
+            const inherited = env_before orelse try env_diff_mod.snapshot(a, env_map);
+            var site_set: resolve.EnvMap = .{};
+            try site_set.extendFromStringMap(a, env_pol.set);
+            drop_secrets = try env_diff_mod.dropSecrets(a, &inherited, &site_set);
+        }
         for (env_pol.drop) |n| {
             if (env_map.get(n)) |v| {
-                eb.logPrint("WARN [run] {s}: dropping the inherited {s} ({s})", .{ s.site.name, n, v });
+                eb.logPrint("WARN [run] {s}: dropping the inherited {s} ({s})", .{ s.site.name, n, env_diff_mod.droppedValue(&drop_secrets, n, v) });
                 const nz = try a.dupeSentinel(u8, n, 0);
                 if (unsetenv(nz.ptr) != 0) return failWith(eb.Exit.failed, "a dropped environment variable could not be removed");
                 env_mutated = true;

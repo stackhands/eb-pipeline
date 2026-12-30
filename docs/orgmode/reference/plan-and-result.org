@@ -379,7 +379,7 @@ A change is withheld when its name contains, in any case, one of these parts:
 
 #+begin_example
 secret token password passwd passphrase passcode passkey passfile
-dbpass sshpass pgpass mysqlpass rootpass adminpass smtppass
+dbpass sshpass pgpass mysqlpass mysql_pwd rootpass adminpass smtppass
 credential authoriz authentic oauth basicauth httpauth proxyauth
 private cookie session webhook bearer signature cert jwt dsn salt
 license licence keylog keytab keystore keyfile keypair keyring
@@ -402,12 +402,13 @@ The same happens when either value contains, in any case, one of these parts:
 #+begin_example
 secret, token, passw, passphrase, credential, authorization, bearer,
 apikey, api_key, api-key, access_key, private_key, private key,
------begin, ghp_, gho_, github_pat_, glpat-, xoxb-, xoxp-
+-----begin, ghp_, gho_, ghs_, ghu_, ghr_, github_pat_, glpat-, xoxb-, xoxp-
 #+end_example
 
-Such a variable with a value of 8 bytes or more marks that value.
+A value of 8 bytes or more is remembered when its name is secret, when the value is not valid UTF-8, when an =@= follows the first =://= in the value, or when the value contains one of those parts.
 Any other value of the same run that contains those bytes is withheld too.
 A byte of a name that is not valid UTF-8 is written as the Unicode replacement character.
+The =WARN= line that =run= prints for each variable of =environment.drop= follows the same rules, as [[file:site-file.org][the site file]] describes.
 
 ** See also
 
