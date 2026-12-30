@@ -1,1 +1,2 @@
-This public repository runs continuous integration on GitHub Actions.
+This repository is public and may run GitHub Actions.
+ttech-standards audit treats a repository without this file as private: it needs .agent-ci.toml and runs no GitHub Actions.
