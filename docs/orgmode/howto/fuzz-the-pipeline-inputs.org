@@ -6,6 +6,7 @@
 
 Use this to run the fuzz tests of eb-pipeline.
 The tests feed arbitrary bytes to the parsers, decoders and encoders of eb-pipeline.
+=zig/fuzz_corpus_test.zig= checks that =checkFile= accepts only plain text under a plain name.
 Every test that opens a path keeps that open inside its scratch tree.
 
 ** Steps
@@ -25,9 +26,17 @@ Every test that opens a path keeps that open inside its scratch tree.
    zig build test
    #+end_src
 
-The seed inputs are in =zig/fuzz_corpus/=.
-=zig/fuzz_corpus/list-invalid-tail.bin= is the input that stopped =parseList= on an invalid UTF-8 tail.
+Thirteen seed inputs are byte literals and strings in =zig/fuzz_corpus.zig=.
+Twelve of them contain binary bytes, and =empty.bin= moves because its name ends in =.bin=.
+The 31 plain-text seed inputs stay in =zig/fuzz_corpus/=.
+The =list-invalid-tail.bin= seed in =zig/fuzz_corpus.zig= is the input that stopped =parseList= on an invalid UTF-8 tail.
 =zig/fuzz_corpus.zig= frames each seed for =std.testing.Smith.slice=.
 =staysInside= in =zig/fuzz_scratch.zig= refuses a NUL byte, an absolute path, a =..= that leaves the scratch root, and a symbolic link.
-=zig/fuzz_corpus/list-nonlead.bin= holds the bytes =ff 80=, an invalid lead byte followed by a continuation byte.
+The =list-nonlead.bin= seed in =zig/fuzz_corpus.zig= contains the bytes =ff 80=, an invalid lead byte followed by a continuation byte.
 =zig/fuzz_corpus/manifest-abs.json= names an absolute directory, and the manifest gate refuses it.
+
+Every test run under =zig build test=, =zig build fuzz-tests= and =zig build fuzz= waits for a check of =zig/fuzz_corpus/=.
+The check fails on a binary file, on a name that ends in =.bin=, =.gz= or =.tar= in any letter case, and on a directory or a symlink.
+Plain text is valid UTF-8 with no control character other than tab, line feed and carriage return.
+=zig build fuzz-corpus-check= runs that check alone.
+Write a seed that is not plain text, or whose name ends in =.bin=, =.gz= or =.tar=, as a byte literal or a string in =zig/fuzz_corpus.zig=.

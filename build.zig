@@ -270,6 +270,19 @@ fn addLakeLean(b: *std.Build, step: *std.Build.Step, install: *std.Build.Step, f
     step.dependOn(&run.step);
 }
 
+/// Make every run that `step` starts, directly or through another named
+/// step, wait for `gate`.
+fn gateRuns(step: *std.Build.Step, gate: *std.Build.Step) void {
+    for (step.dependencies.items) |dep| {
+        if (dep == gate) continue;
+        switch (dep.tag) {
+            .top_level => gateRuns(dep, gate),
+            .run => dep.dependOn(gate),
+            else => {},
+        }
+    }
+}
+
 /// Build the seven executables of `eb-pipeline` on top of `zig-common`
 /// (static musl by default, or dynamic glibc when targeting `*-gnu*` for
 /// NSS user/group lookup), install shell completions and the section 1 man
@@ -848,7 +861,9 @@ pub fn build(b: *std.Build) void {
         "ResumePreview-broken-suffixed-run.lean",
         "ResumePreview-broken-count.lean",
     }) |file| addDecideLean(b, formal, &lean_install.step, file);
-    addListingLean(b, formal, &lean_install.step, "StatusLines.lean", false);
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/StatusLinesModel.lean");
+    addLakeLean(b, formal, &lean_install.step, "StatusLines.lean");
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/StatusLines.lean");
     for ([_][]const u8{
         "StatusLines-broken-success.lean",
         "StatusLines-broken-other.lean",
@@ -862,7 +877,9 @@ pub fn build(b: *std.Build) void {
         "StatusLines-broken-selection.lean",
         "StatusLines-broken-target.lean",
     }) |file| addDecideLean(b, formal, &lean_install.step, file);
-    addListingLean(b, formal, &lean_install.step, "StatusLineCount.lean", false);
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/StatusLineCountModel.lean");
+    addLakeLean(b, formal, &lean_install.step, "StatusLineCount.lean");
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/StatusLineCount.lean");
     for ([_][]const u8{
         "StatusLineCount-broken-lines.lean",
         "StatusLineCount-broken-flag.lean",
@@ -1307,6 +1324,28 @@ pub fn build(b: *std.Build) void {
     addListingTlc(b, formal, tla_jar, "formal/EnvDiff.tla", "formal/EnvDiff-broken-longer.cfg", ".zig-cache/tlc-env-diff-longer", 12, "Invariant LongerSegmentsKeep is violated");
     addListingTlc(b, formal, tla_jar, "formal/EnvDiff.tla", "formal/EnvDiff-broken-userinfo.cfg", ".zig-cache/tlc-env-diff-userinfo", 12, "Invariant UserinfoWithheld is violated");
 
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/FuzzSeedsModel.lean");
+    addLakeLean(b, formal, &lean_install.step, "FuzzSeeds.lean");
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/FuzzSeeds.lean");
+    for ([_][]const u8{
+        "FuzzSeeds-broken-bytes.lean",
+        "FuzzSeeds-broken-source.lean",
+        "FuzzSeeds-broken-order.lean",
+        "FuzzSeeds-broken-name.lean",
+        "FuzzSeeds-broken-content.lean",
+        "FuzzSeeds-broken-other.lean",
+        "FuzzSeeds-broken-plain.lean",
+        "FuzzSeeds-broken-gate.lean",
+    }) |file| addDecideLean(b, formal, &lean_install.step, file);
+    addListingTlc(b, formal, tla_jar, "formal/FuzzSeeds.tla", "formal/FuzzSeeds.cfg", ".zig-cache/tlc-fuzz-seeds", 0, "Model checking completed. No error has been found.");
+    addListingTlc(b, formal, tla_jar, "formal/FuzzSeeds.tla", "formal/FuzzSeeds-broken-type.cfg", ".zig-cache/tlc-fuzz-seeds-type", 12, "Invariant TypeOK is violated");
+    addListingTlc(b, formal, tla_jar, "formal/FuzzSeeds.tla", "formal/FuzzSeeds-broken-bytes.cfg", ".zig-cache/tlc-fuzz-seeds-bytes", 12, "Invariant SeedsKept is violated");
+    addListingTlc(b, formal, tla_jar, "formal/FuzzSeeds.tla", "formal/FuzzSeeds-broken-order.cfg", ".zig-cache/tlc-fuzz-seeds-order", 12, "Invariant OrderKept is violated");
+    addListingTlc(b, formal, tla_jar, "formal/FuzzSeeds.tla", "formal/FuzzSeeds-broken-name.cfg", ".zig-cache/tlc-fuzz-seeds-name", 12, "Invariant BinaryNameRefused is violated");
+    addListingTlc(b, formal, tla_jar, "formal/FuzzSeeds.tla", "formal/FuzzSeeds-broken-content.cfg", ".zig-cache/tlc-fuzz-seeds-content", 12, "Invariant BinaryContentRefused is violated");
+    addListingTlc(b, formal, tla_jar, "formal/FuzzSeeds.tla", "formal/FuzzSeeds-broken-other.cfg", ".zig-cache/tlc-fuzz-seeds-other", 12, "Invariant OtherEntryRefused is violated");
+    addListingTlc(b, formal, tla_jar, "formal/FuzzSeeds.tla", "formal/FuzzSeeds-broken-gate.cfg", ".zig-cache/tlc-fuzz-seeds-gate", 12, "Invariant EveryRunGated is violated");
+
     const comparator_mode = b.option([]const u8, "comparator-mode", "auto, comparator or fallback") orelse "auto";
     if (!std.mem.eql(u8, comparator_mode, "auto") and !std.mem.eql(u8, comparator_mode, "comparator") and !std.mem.eql(u8, comparator_mode, "fallback")) {
         std.debug.print("-Dcomparator-mode must be auto, comparator or fallback, found {s}\n", .{comparator_mode});
@@ -1329,6 +1368,18 @@ pub fn build(b: *std.Build) void {
     comparator.dependOn(&comparator_unit.step);
     comparator.dependOn(&comparator_run.step);
     formal.dependOn(comparator);
+
+    const corpus_mod = b.createModule(.{
+        .root_source_file = b.path("zig/fuzz_corpus_check.zig"),
+        .target = b.graph.host,
+        .optimize = .safe,
+    });
+    const corpus_exe = b.addExecutable(.{ .name = "fuzz-corpus-check", .root_module = corpus_mod });
+    const corpus_run = b.addRunArtifact(corpus_exe);
+    corpus_run.setCwd(b.path("."));
+    corpus_run.has_side_effects = true;
+    corpus_run.expectExitCode(0);
+    b.step("fuzz-corpus-check", "Refuse a binary file, a .bin, .gz or .tar name in any letter case, a directory or a symlink in zig/fuzz_corpus/").dependOn(&corpus_run.step);
 
     const test_step = b.step("test", "Run Zig unit tests for eb-pipeline modules");
     for ([_]*std.Build.Module{
@@ -1404,6 +1455,7 @@ pub fn build(b: *std.Build) void {
     });
     const run_env_diff_cli = b.addRunArtifact(b.addTest(.{ .root_module = env_diff_cli_mod }));
     test_step.dependOn(&run_env_diff_cli.step);
+    gateRuns(test_step, &corpus_run.step);
 
     // Debug mode in Zig 0.17.1 can stop the fuzzer with "pcs_len was zero",
     // so the fuzz tests are compiled in safe optimization.
@@ -1419,6 +1471,7 @@ pub fn build(b: *std.Build) void {
     fuzz_step.dependOn(&b.addRunArtifact(durations_fuzz).step);
     const env_diff_fuzz = b.addTest(.{ .root_module = envDiffFuzzModule(b, target, .safe, build_options_mod), .use_llvm = true });
     fuzz_step.dependOn(&b.addRunArtifact(env_diff_fuzz).step);
+    gateRuns(fuzz_step, &corpus_run.step);
 
     const fuzz_limit = b.option(u32, "fuzz-limit", "Iterations of zig build fuzz, from 1 to 1000000") orelse 1000;
     if (fuzz_limit == 0 or fuzz_limit > 1_000_000) {
@@ -1443,5 +1496,6 @@ pub fn build(b: *std.Build) void {
     fuzz_run.setCwd(b.path("."));
     fuzz_run.has_side_effects = true;
     fuzz_run.expectExitCode(0);
+    fuzz_run.step.dependOn(&corpus_run.step);
     b.step("fuzz", "Fuzz the eb-pipeline parsers in safe optimization with a bounded --fuzz limit").dependOn(&fuzz_run.step);
 }

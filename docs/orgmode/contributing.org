@@ -41,6 +41,10 @@ EB_PIPELINE_TEST_BIN_DIR=$PWD/zig-out/bin pytest -q tests/
 =tests/test_real_stack_fill.py= runs =eb-pipeline run-fill= on a plan that a released =eb-stack= wrote and schedules; it skips unless =EB_STACK_FILL_REAL= names an =eb-stack= that has =stack fill=, and the =real-eb-stack-fill= job of CI gives it release 0.21.0.
 Set =EB_PIPELINE_LINT_DENY= to a comma-separated list of your own site's names or paths before =pytest tests/test_docs_and_assets.py -k template= to refuse them in the templates as well; the repository names none.
 
+=zig build fuzz-corpus-check= fails when =zig/fuzz_corpus/= contains a binary file, a =.bin=, =.gz= or =.tar= name in any letter case, a directory or a symlink.
+Every test run under =zig build test=, =zig build fuzz-tests= and =zig build fuzz= waits for that check.
+Write a seed that is not plain text as a byte literal or a string in =zig/fuzz_corpus.zig=.
+
 =zig build formal= checks the Lean 4 proofs and the Temporal Logic of Actions models in =formal/=.
 Install =elan= so that =lean= is on =PATH=.
 =formal/lean-toolchain= pins =leanprover/lean4:v4.34.1=.

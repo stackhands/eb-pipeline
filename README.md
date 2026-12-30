@@ -107,6 +107,8 @@ the tests and record a change.
 
 `zig build formal` checks the Lean 4 proofs and the Temporal Logic of Actions models in `formal/`.
 `zig build fuzz` runs the fuzz tests in safe optimization under a bounded limit.
+`zig build fuzz-corpus-check` fails when `zig/fuzz_corpus/` contains a binary file, a `.bin`, `.gz` or `.tar` name in any letter case, a directory or a symlink.
+Every test run under `zig build test`, `zig build fuzz-tests` and `zig build fuzz` waits for that check.
 `zig build comparator` checks the Lean 4 solutions against `formal/ComparatorChallenges/`.
 Install `elan` so that `lean` is on `PATH`.
 `formal/lean-toolchain` pins `leanprover/lean4:v4.34.1`.
