@@ -1,8 +1,10 @@
 # Comparator challenges
 
 `formal/ComparatorChallenges/Model.lean` is the shared vocabulary.
-Each challenge module imports this vocabulary and proves each statement independently.
+The first eight challenge modules in the table below import this vocabulary and state theorems about it.
 `formal/FuzzInputs.lean` and `formal/RunLocked.lean` import the same vocabulary and prove those statements.
+Every other challenge module imports its own definitions, as `LockOpen.lean` imports `LockOpenModel.lean`.
+Each challenge module states its theorems with their proofs.
 [Comparator](https://github.com/leanprover/comparator) checks that both modules state the same theorems and that the solution uses only `propext`, `Quot.sound` and `Classical.choice`.
 
 | Challenge | Theorems |
@@ -31,6 +33,7 @@ Each challenge module imports this vocabulary and proves each statement independ
 | `DroppedEnv.lean` | `dropped_secret_is_withheld`, `dropped_plain_value_is_printed`, `dropped_copy_of_a_secret_is_withheld`, `warning_agrees_with_env_diff`, `github_prefixes_mark_a_value`, `mysql_pwd_is_a_secret_name`, `pwd_and_oldpwd_stay_plain` |
 | `LockOpen.lean` | `fifo_lock_returns`, `fifo_lock_is_refused`, `idle_fifo_is_refused`, `opened_fifo_is_refused`, `opened_fifo_does_not_wait`, `other_lock_is_refused`, `regular_lock_is_taken`, `absent_lock_is_taken`, `symlink_is_not_followed`, `directory_lock_is_dir`, `socket_lock_is_refused`, `socket_refused_without_type_check`, `device_lock_is_refused`, `path_open_is_not_a_lock`, `absent_without_creat_is_not_taken`, `open_lock_forces_nonblock`, `open_lock_forces_nofollow`, `open_lock_forces_cloexec`, `lock_open_numbers`, `classify_leaves_fifo_peer` |
 | `SiteApproval.lean` | `only_approved_bytes_run`, `approved_bytes_run`, `unlisted_bytes_are_refused`, `malformed_list_is_a_usage_error`, `run_uses_the_checked_bytes`, `later_edits_do_not_change_the_outcome`, `without_the_flag_nothing_is_checked` |
+| `WorkerStatus.lean` | `launch_line_only_for_live_slurm`, `reminder_repeats_a_queued_allocation`, `reminder_waits_fifteen_minutes`, `started_worker_ends_reminders`, `unqueued_allocation_has_no_reminder`, `queued_allocation_is_reported`, `started_worker_is_reported`, `local_run_keeps_its_console`, `reminder_interval_is_fifteen_minutes`, `first_reminder_reports_fifteen_minutes`, `reminder_is_quiet_before_fifteen_minutes`, `second_reminder_reports_thirty_minutes`, `scan_before_reminder`, `queued_reminder_survives_a_scan_without_a_start` |
 
 Each `.json` file names the challenge module, the solution module, the theorem names and the permitted axioms.
 

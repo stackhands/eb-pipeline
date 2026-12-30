@@ -1511,3 +1511,6 @@ Each of those seven property configs checks `TypeOK` before its property.
 
 `formal/ComparatorChallenges/LockOpen.lean` states the twenty theorems of `formal/LockOpen.lean` with their proofs.
 The definitions of that file are in `formal/ComparatorChallenges/LockOpenModel.lean`.
+
+`formal/ComparatorChallenges/WorkerStatus.lean` states the fourteen theorems of `formal/WorkerStatus.lean` with their proofs.
+The definitions of that file are in `formal/ComparatorChallenges/WorkerStatusModel.lean`.

@@ -640,7 +640,9 @@ pub fn build(b: *std.Build) void {
     addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/RunDefaultPull.lean");
     addDecideLean(b, formal, &lean_install.step, "RunDefaultPull-broken-static.lean");
     addListingLean(b, formal, &lean_install.step, "ResumePreview.lean", false);
-    addListingLean(b, formal, &lean_install.step, "WorkerStatus.lean", false);
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/WorkerStatusModel.lean");
+    addLakeLean(b, formal, &lean_install.step, "WorkerStatus.lean");
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/WorkerStatus.lean");
     addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/WorkerLinesModel.lean");
     addLakeLean(b, formal, &lean_install.step, "WorkerLines.lean");
     addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/WorkerLines.lean");
