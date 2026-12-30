@@ -4,6 +4,56 @@ All notable changes to this project are documented here.
 
 <!-- towncrier release notes start -->
 
+## 0.16.0 (2026-12-30)
+
+### Features
+
+- A site can retain approved EasyBuild inputs by SHA-256, reuse them across releases and give concurrent runs independent copies. A rejected download leaves the run directory available for a retry.
+- EasyBuild hook chains receive the pipeline step, requested easyconfig and
+  the build node's rebuild decision file and journal run ID. Hooks can distinguish direct installs
+  from prefetch and staged rebuilds.
+- Use `{target}/{run_id}` in the first source path to give overlapping runs
+  separate download directories. The other entries can still serve shared
+  sources and data files.
+- `eb-pipeline plan --verify-elf` adds an `elf-check:MODULE` command for each package-plan module.
+  `eb-pipeline run --verify-elf` runs that command after a clean build.
+  The command reads the ELF files in the module's install directory after that module loads.
+  It accepts an interpreter, `DT_RPATH` or `DT_RUNPATH` only under the EESSI repository, the site's install prefix, or the module installation directory.
+  A `$ORIGIN` path that resolves inside one of those roots is accepted, including `$ORIGIN/../lib`.
+  The plan names the installation directory from the recipe `name` and its full version.
+  When the loaded module's `EBROOT` directory is absolute and has no `..` component, that directory is checked.
+  `EBROOT` uses EasyBuild's name: `+` becomes `PLUS`, `-` becomes `MIN`, `.` is dropped, and the name is then upper case.
+  `SciPy-bundle/2023.06` sets `EBROOTSCIPYMINBUNDLE`.
+  The software root is the line's last `--installpath-software`, else `software` under its last `--installpath`.
+  With `modules.eessi.site_install` and no install path on the line, the plan names `<EASYBUILD_INSTALLPATH>/software` and the check replaces that prefix from the loaded modules.
+  The check maps each installed file and releases that mapping after the inspection.
+  A plain file of any size stays ignored.
+  A second `PT_INTERP` or a second `PT_DYNAMIC` makes the file malformed.
+  An empty `PT_INTERP` makes the file malformed.
+  A dynamic section without `DT_NULL` makes the file malformed.
+  Every `DT_RPATH` and `DT_RUNPATH` entry is read in file order.
+- `eb-pipeline run --locked PLAN` runs only the plan saved in `PLAN`, the document that `run --plan-out` writes.
+  The run exits 78 and starts nothing when the computed plan or a saved input record differs.
+  That refusal writes no result file, no metrics file and no summary.
+- `eb-pipeline status --durations` prints one `step` line for each phase under its target.
+  Each `step` line carries the phase name, the phase status and the phase duration.
+  A missing duration is `-`.
+  An invalid duration is negative, non-finite, non-numeric, or too large for a 64-bit count, and it is shown as `invalid`.
+  `--lines --durations` ends each unfinished package line with that package's duration, in those same forms.
+  `--format json --durations` adds `durations` to each listed target.
+  A missing or invalid `duration_seconds` on a `durations` entry, and on the target, is `null`.
+  With `--durations`, a phase or a package with no recorded duration leaves `duration_seconds` out.
+  With `--durations`, a phase or a package with an invalid duration writes `null`.
+  With `--lines --durations`, each entry of `lines` gains `duration`.
+  `--durations` with `--compare` exits 2.
+  Without `--durations`, `status` writes the same bytes and exits with the same status as before.
+
+### Fixes
+
+- Source prefetch handles wrapped EasyBuild reports and rejects incomplete results.
+  Concurrent fetches reuse identical files and leave conflicting files untouched.
+
+
 ## 0.15.0 (2026-12-26)
 
 ### Features
