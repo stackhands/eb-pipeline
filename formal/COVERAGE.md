@@ -1193,3 +1193,144 @@ The depth of that search is 2.
 `formal/Words-broken-split.cfg` violates `PlainTokenKept`.
 `formal/Words-broken-shell.cfg` violates `ShellNamed`.
 `formal/Words-broken-lmod.cfg` violates `LmodStatusRead`.
+
+`formal/RunLocked.lean` covers `decide`, `identity`, `attestAgrees` and `sameRendering` in `zig/locked.zig`.
+`locked_accepts_only_matching` says a locked run proceeds exactly when the plan and the input record agree.
+`locked_refuses_difference` says a locked run refuses a plan that differs.
+`locked_refuses_input_change` says a locked run refuses an input record that differs.
+`unlocked_always_proceeds` says a run without `--locked` is never refused by the lock.
+`absent_run_id_adopts_saved` says a locked run without `--run-id` takes the saved run id.
+`absent_stamp_adopts_saved` says a locked run without `--log-stamp` takes the saved `log_dir` time.
+`given_run_id_stays` and `given_stamp_stays` say `--run-id` and `--log-stamp` keep their given values.
+`unlocked_absent_identity_uses_clock` says a run without `--locked` keeps the clock defaults.
+`saved_record_must_agree` says a saved input record agrees only with the same record.
+`either_worker_rendering_matches` says the live or the dry-run rendering of the plan matches.
+`formal/ComparatorChallenges/RunLocked.lean` states the same eleven theorems.
+Each of the eleven `formal/RunLocked-broken-*.lean` files changes one definition and keeps one theorem.
+
+`formal/RunLocked.tla` models the same decisions.
+It also models the order of the lock check, the gates and the phases.
+`ExecutedOnlyWhenAccepted` says a phase starts only after the lock accepted.
+`DifferenceIsRefused` says a locked run whose plan differs is refused.
+`InputChangeIsRefused` says a locked run whose input record differs is refused.
+`RefusalWritesNothing` says a refused lock starts nothing and writes nothing.
+`UnlockedIsNotRefused` says a run without `--locked` is not refused by the lock.
+`AbsentIdentityIsSaved` says an absent `--run-id` or `--log-stamp` on a locked run comes from the saved plan.
+`GivenIdentityIsKept` says a given `--run-id` or `--log-stamp` stays.
+`formal/RunLocked.cfg` satisfies `TypeOK` and these seven properties.
+The model checker finds 32 initial states, 148 generated states and 116 distinct states.
+The depth of that search is 4.
+`formal/RunLocked-broken-type.cfg` violates `TypeOK`.
+`formal/RunLocked-broken-early.cfg` violates `ExecutedOnlyWhenAccepted`.
+`formal/RunLocked-broken-differ.cfg` violates `DifferenceIsRefused`.
+`formal/RunLocked-broken-record.cfg` violates `InputChangeIsRefused`.
+`formal/RunLocked-broken-write.cfg` violates `RefusalWritesNothing`.
+`formal/RunLocked-broken-unlocked.cfg` violates `UnlockedIsNotRefused`.
+`formal/RunLocked-broken-clock.cfg` violates `AbsentIdentityIsSaved`.
+`formal/RunLocked-broken-given.cfg` violates `GivenIdentityIsKept`.
+
+`formal/ElfCheck.lean` covers `underRoot`, `originRelative`, `interpreterAllowed`, `libraryAllowed`, `inspect` and `ebRootName` in `zig/elf_check.zig`, and `lineSoftwareRoot` in `zig/plan.zig`.
+`plain_file_is_ignored` says a file without the ELF magic passes.
+`malformed_elf_is_refused` says a truncated or inconsistent ELF image is refused.
+`foreign_interpreter_is_refused` says an interpreter outside the allowed roots is refused.
+`eessi_interpreter_is_accepted` says an EESSI interpreter with EESSI and install library paths is accepted.
+`foreign_library_is_refused` says a library path outside the allowed roots is refused.
+`origin_library_is_accepted` says a library path below `$ORIGIN` is accepted.
+A `$ORIGIN` path with `..` is that same accepted place when it resolves under an allowed root.
+It is a foreign place when it does not.
+`sibling_prefix_is_refused` says a prefix that only shares leading characters with an allowed root is refused.
+`hyphen_becomes_min` says a hyphen in the module name becomes `MIN` in the `EBROOT` variable.
+`plus_becomes_plus` says a plus sign in the module name becomes `PLUS` in the `EBROOT` variable.
+`dot_is_dropped` says a dot in the module name is dropped from the `EBROOT` variable.
+`software_flag_is_kept` says `--installpath-software` stays the software root when `--installpath` follows it.
+`formal/ComparatorChallenges/ElfCheck.lean` states the same eleven theorems.
+Each of the eleven `formal/ElfCheck-broken-*.lean` files changes one definition and keeps one theorem.
+
+`formal/ElfCheck.tla` models the same decisions over a pair of installed files.
+`PlainFileIsIgnored` says a file without the ELF magic passes.
+`MalformedElfIsRefused` says a truncated or inconsistent ELF image is refused.
+`ForeignInterpreterIsRefused` says a foreign interpreter is refused.
+`EessiInterpreterIsAccepted` says an EESSI interpreter with allowed library paths is accepted.
+`ForeignLibraryIsRefused` says a foreign library path is refused.
+`OriginLibraryIsAccepted` says a library path below `$ORIGIN` is accepted.
+`SiblingPrefixIsRefused` says a sibling prefix is refused.
+`formal/ElfCheck.cfg` satisfies `TypeOK` and these seven properties.
+The model checker finds 100 initial states, 400 generated states and 300 distinct states.
+The depth of that search is 3.
+`formal/ElfCheck-broken-type.cfg` violates `TypeOK`.
+`formal/ElfCheck-broken-plain.cfg` violates `PlainFileIsIgnored`.
+`formal/ElfCheck-broken-malformed.cfg` violates `MalformedElfIsRefused`.
+`formal/ElfCheck-broken-foreign-interp.cfg` violates `ForeignInterpreterIsRefused`.
+`formal/ElfCheck-broken-eessi-interp.cfg` violates `EessiInterpreterIsAccepted`.
+`formal/ElfCheck-broken-foreign-lib.cfg` violates `ForeignLibraryIsRefused`.
+`formal/ElfCheck-broken-origin.cfg` violates `OriginLibraryIsAccepted`.
+`formal/ElfCheck-broken-sibling.cfg` violates `SiblingPrefixIsRefused`.
+
+`formal/ElfRoots.tla` models `ebRootName` in `zig/elf_check.zig` and `lineSoftwareRoot` in `zig/plan.zig`.
+`HyphenBecomesMin` says a hyphen becomes `MIN`.
+`PlusBecomesPlus` says a plus sign becomes `PLUS`.
+`DotIsDropped` says a dot is dropped.
+`SoftwareFlagIsKept` says a line that sets `--installpath-software` keeps that software root.
+`formal/ElfRoots.cfg` satisfies `TypeOK` and these four properties.
+The model checker finds 60 generated states and 40 distinct states.
+`formal/ElfRoots-broken-type.cfg` violates `TypeOK`.
+`formal/ElfRoots-broken-hyphen.cfg` violates `HyphenBecomesMin`.
+`formal/ElfRoots-broken-plus.cfg` violates `PlusBecomesPlus`.
+`formal/ElfRoots-broken-dot.cfg` violates `DotIsDropped`.
+`formal/ElfRoots-broken-software.cfg` violates `SoftwareFlagIsKept`.
+
+`formal/ElfMap.lean` covers `walk` and `parse` in `zig/elf_check.zig`.
+`inspected_files_leave_no_mapping` says the mapping of each inspected file is released.
+`second_interpreter_is_refused` says a second `PT_INTERP` is refused.
+`second_dynamic_is_refused` says a second `PT_DYNAMIC` is refused.
+`one_of_each_header_is_accepted` says one `PT_INTERP` and one `PT_DYNAMIC` are accepted.
+`formal/ComparatorChallenges/ElfMap.lean` states the same four theorems.
+Each of the four `formal/ElfMap-broken-*.lean` files changes one definition and keeps one theorem.
+Lean 4 rejects each of those files because `decide` proves that theorem false.
+
+`formal/ElfMap.tla` models the same mapping release and header counts.
+`InspectedFilesLeaveNoMapping` says no mapping stays held after a file is inspected.
+`SecondInterpreterIsRefused` says a second `PT_INTERP` is refused.
+`SecondDynamicIsRefused` says a second `PT_DYNAMIC` is refused.
+`OneOfEachHeaderIsAccepted` says one `PT_INTERP` and one `PT_DYNAMIC` are accepted.
+`formal/ElfMap.cfg` satisfies `TypeOK` and these four properties.
+The model checker finds 36 initial states, 540 generated states and 360 distinct states.
+The depth of that search is 6.
+`formal/ElfMap-broken-type.cfg` violates `TypeOK`.
+`formal/ElfMap-broken-mapping.cfg` violates `InspectedFilesLeaveNoMapping`.
+`formal/ElfMap-broken-interp.cfg` violates `SecondInterpreterIsRefused`.
+`formal/ElfMap-broken-dynamic.cfg` violates `SecondDynamicIsRefused`.
+`formal/ElfMap-broken-single.cfg` violates `OneOfEachHeaderIsAccepted`.
+
+`formal/StatusDurations.lean` covers `lenientDuration`, `lenientStepDuration`, `stepDuration`, `stepDurationText`, `targetDuration`, `statusTextDurations` and `statusJsonDurations` in `zig/summary.zig` and `cmdStatus` in `zig/eb_pipeline.zig`.
+`missing_duration_is_a_dash` says an absent and a null duration are shown as `-`.
+`invalid_duration_is_named` says a negative, non-finite, non-number or too large duration is shown as `invalid`.
+`known_duration_keeps_its_value` says a duration that fits keeps its value.
+`plain_status_has_no_step_lines` says `status` without `--durations` prints no `step` line.
+`durations_list_every_step` says `--durations` prints one `step` line for each phase, including a phase with no duration.
+`lines_carry_package_durations` says `--lines --durations` ends each unfinished package line with that package's duration.
+`compare_refuses_durations` says `--durations` with `--compare` is refused.
+`formal/ComparatorChallenges/StatusDurations.lean` states the same seven theorems.
+Each of the seven `formal/StatusDurations-broken-*.lean` files changes one definition and keeps one theorem.
+Lean 4 rejects each of those files because `decide` proves that theorem false.
+
+`formal/StatusDurations.tla` models the same reading and the same output.
+`MissingIsDash` says an absent or null duration is shown as `-`.
+`InvalidIsNamed` says a negative, non-finite or non-number duration is shown as `invalid`.
+`KnownKeepsValue` says a duration that fits keeps its value.
+`PlainHasNoSteps` says `status` without `--durations` prints no `step` line and no package duration.
+`EveryStepIsListed` says `--durations` prints one `step` line for each phase, in the order the phases were recorded.
+`LinesCarryDurations` says `--lines --durations` ends the package line with the package duration.
+`CompareRefusesDurations` says `--durations` with `--compare` exits 2 and prints nothing.
+`formal/StatusDurations.cfg` satisfies `TypeOK` and these seven properties.
+The model checker finds 648 initial states, 1944 generated states and 1296 distinct states.
+The depth of that search is 2.
+`formal/StatusDurations-broken-type.cfg` violates `TypeOK`.
+`formal/StatusDurations-broken-missing.cfg` violates `MissingIsDash`.
+`formal/StatusDurations-broken-invalid.cfg` violates `InvalidIsNamed`.
+`formal/StatusDurations-broken-known.cfg` violates `KnownKeepsValue`.
+`formal/StatusDurations-broken-plain.cfg` violates `PlainHasNoSteps`.
+`formal/StatusDurations-broken-steps.cfg` violates `EveryStepIsListed`.
+`formal/StatusDurations-broken-lines.cfg` violates `LinesCarryDurations`.
+`formal/StatusDurations-broken-compare.cfg` violates `CompareRefusesDurations`.
+Each of those seven property configs checks `TypeOK` before its property.

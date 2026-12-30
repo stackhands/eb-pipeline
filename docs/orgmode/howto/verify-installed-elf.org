@@ -1,0 +1,47 @@
+#+TITLE: Verify installed ELF binaries
+#+OPTIONS: toc:nil todo:nil num:nil author:nil title:nil
+#+STARTUP: content
+
+* Verify installed ELF binaries
+
+Use =--verify-elf= together with =--package-plan=.
+The option checks the interpreter and the library paths of each installed ELF file.
+
+#+begin_src bash
+eb-pipeline run --site site.toml --package-plan bundle \
+    --verify-elf --target cpu --build-type production \
+    --result verified.json
+#+end_src
+
+After a clean build, the =verification= phase loads each emitted product module.
+Each =elf-check:MODULE= command reads the ELF files installed under that module.
+The interpreter, =DT_RPATH= and =DT_RUNPATH= must lie under the EESSI repository, the site's install prefix, or the module installation directory.
+The EESSI repository is =EESSI_CVMFS_REPO= when that variable is an absolute path.
+Otherwise the repository is =/cvmfs/software.eessi.io=.
+A library path that starts with =$ORIGIN= or =${ORIGIN}= and stays below it is accepted.
+A =$ORIGIN= path that contains =..= is accepted when it resolves under an allowed root from the directory of that file.
+An absolute path is accepted when its =..= components resolve under an allowed root.
+The software root is the line's last =--installpath-software=, else =software= under its last =--installpath=.
+With =modules.eessi.site_install= and no install path on the line, the plan names =<EASYBUILD_INSTALLPATH>/software= and the check replaces that prefix from the loaded modules.
+The plan names the installation directory from the recipe =name= and its full version.
+When the loaded module's =EBROOT= variable is an absolute directory with no =..= component, that directory is checked.
+=EBROOT= uses EasyBuild's name for that module.
+=+= becomes =PLUS=, =-= becomes =MIN=, and =.= is dropped.
+The name is then upper case.
+=SciPy-bundle/2023.06= sets =EBROOTSCIPYMINBUNDLE=.
+EasyBuild records the installation directory there, which can differ from the software root joined with the module name.
+Symbolic links stay unread.
+Each regular file is mapped for the inspection, and that mapping is released before the next file.
+A plain file of any size stays ignored.
+With =--verify-package-plan= as well, the ecosystem checks run first.
+=plan --verify-elf= shows the same commands in the plan document.
+=--dry-run= prints those commands and starts nothing.
+A root matches only on a component boundary, so =/cvmfs/software.eessi.io-old= is refused.
+
+A refused interpreter is logged as =PATH: interpreter INTERP is outside the allowed prefixes=.
+A refused library path is logged as =PATH: library path LIB is outside the allowed prefixes=.
+A second =PT_INTERP= or a second =PT_DYNAMIC= is inconsistent.
+An empty =PT_INTERP= is inconsistent.
+A dynamic section without =DT_NULL= is inconsistent.
+A truncated or inconsistent ELF image is logged as =PATH: malformed ELF=.
+Rebuild that module with the EESSI toolchain.

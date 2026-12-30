@@ -30,7 +30,8 @@ It is one file in Tom's Obvious Minimal Language (TOML), named by =--site=.
 | =filesystems.build_path=                                               | ={target}=, ={job_dir}=                                                                                         |
 | =filesystems.tmp=                                                      | ={job_dir}=                                                                                                     |
 | =filesystems.job_dir=                                                  | ={job}=, ={user}=                                                                                               |
-| the entries of =filesystems.source_paths=, =rebuild.state_root=        | ={target}=                                                                                                      |
+| the entries of =filesystems.source_paths=                              | ={target}=, ={run_id}=                                                                                          |
+| =rebuild.state_root=                                                   | ={target}=                                                                                                      |
 | =watch.state_dir=                                                      | ={target}=                                                                                                      |
 | =targets.route.args=, the values of =targets.route.env=                | ={phase_dir}=, ={log_dir}=, ={work_dir}=, ={target}=, ={phase}=, ={runtime_root}=, ={shares_ro}=, ={shares_rw}= |
 | the entries of =targets.route.shares_ro= and =targets.route.shares_rw= | ={phase_dir}=, ={log_dir}=, ={work_dir}=, ={target}=, ={phase}=                                                 |
@@ -41,6 +42,7 @@ It is one file in Tom's Obvious Minimal Language (TOML), named by =--site=.
 | ={build}=        | the build type                                                                                        |
 | ={phase}=        | the phase that starts the command, such as =build= or =sources=                                       |
 | ={target}=       | the name of the target                                                                                |
+| ={run_id}=       | the run id, with each colon replaced by a tilde in a source path                                       |
 | ={log_dir}=      | the run's log directory, =LOG_ROOT/LOG_STAMP/TARGET=                                                  |
 | ={phase_dir}=    | =LOG_DIR/PHASE=; when =args= or a share has it, the run makes the directory before the command starts |
 | ={work_dir}=     | the target's =filesystems.build_path=                                                                 |
@@ -58,6 +60,7 @@ It is one file in Tom's Obvious Minimal Language (TOML), named by =--site=.
 
 - =build_path = "/scratch/alice/build/{target}"= gives each target an =EASYBUILD_BUILDPATH= of its own, and ={work_dir}= follows it.
 - EasyBuild looks for a source in every entry of =source_paths= and downloads a missing one into the first, so =source_paths = ["/scratch/alice/sources/{target}", "/opt/site/sources"]= gives each target a download directory of its own and still finds the sources in =/opt/site/sources=.
+- For overlapping runs on one target, put ={target}/{run_id}= in the first entry. Supply a distinct =--run-id= for each run. A retry with the same id reuses that directory. =check --stack-checks files= has no run id and searches the other entries.
   A data file uses that same first entry, through =EASYBUILD_SOURCEPATH_DATA=.
 - =state_root = "/opt/site/{target}/.eb-staged-rebuild"= gives each target an eb-staged-rebuild state root, and so a lock, of its own.
 
@@ -288,7 +291,7 @@ With =exclude_option=, a line is planned for a target when =option= names it (or
 | =tmp=                        | string          | required           | =EASYBUILD_TMPDIR=; not empty. Each =eb= makes a directory of its own in it, so targets can share it. ={job_dir}= stands for =job_dir=.                                                      |
 | =build_path=                 | string          | required           | =EASYBUILD_BUILDPATH=; not empty. ={target}= expands to the name of the target, and ={job_dir}= stands for =job_dir=.                                                                        |
 | =job_dir=                    | string          | none               | A directory that each Slurm job has to itself on its node, with ={job}=, the job id, and ={user}=, the job's user; =Placeholders= above says how ={job_dir}= resolves.                       |
-| =source_paths=               | array of string | =[]=               | The entries of =EASYBUILD_SOURCEPATH= and =EASYBUILD_SOURCEPATH_DATA=, joined with =:=. EasyBuild looks for a source in each entry and downloads a missing one into the first. ={target}= expands to the name of the target. |
+| =source_paths=               | array of string | =[]=               | The entries of =EASYBUILD_SOURCEPATH= and =EASYBUILD_SOURCEPATH_DATA=, joined with =:=. EasyBuild looks for a source in each entry and downloads a missing one into the first. Use ={target}/{run_id}= to isolate concurrent downloads. |
 | =install_root=               | string          | required           | The install prefix of a target that sets no =site_prefix=; not empty.                                                                                                                        |
 | =export_install_vars=        | string          | =single=           | =single= exports =EASYBUILD_INSTALLPATH=; =split= exports =EASYBUILD_INSTALLPATH_SOFTWARE= and =EASYBUILD_INSTALLPATH_MODULES= from the target's =software_root= and =modules_root= instead. |
 | =log_root=                   | string          | required           | The root of the log tree, which holds a directory =LOG_STAMP/TARGET= for each run, and the locks of its rotation; not empty.                                                                 |
@@ -512,6 +515,7 @@ The route receipt is the value of the target's =receipt_digest_env= when that va
 |-------------------+-----------------+---------+--------------------------------------------------------------------------------------------------------------------------------|
 | =enabled=         | boolean         | =true=  | =false= turns the phase off.                                                                                                   |
 | =prefetch=        | boolean         | =true=  | Run =eb EASYCONFIG --fetch --robot= for every line before the first build; =false= turns the phase off.                        |
+| =cache=           | table           | none    | Restore approved source files by digest before the fetch. |
 | =extra_args=      | array of string | =[]=    | Arguments of each prefetch command, after the line's own options.                                                              |
 | =alloc=           | string          | =phase_defaults.short= | Launch arguments of each prefetch command, such as a partition meant for downloads and a time limit a large bundle's sources fit in; unset, those of the =short= role. |
 | =easyconfigs=     | array of string | =[]=    | Robot trees for =stack order= and =stack files= with =--offline-bundle=; falls back to =shards.easyconfigs=.                  |
@@ -523,6 +527,16 @@ A prefetch command gets the options of its line, except those that start with =-
 A line whose prefetch fails is =failed= and is not built.
 A signal during prefetch records the active line as =failed= in =sources= and every other unbuilt line as =skipped= before the run exits 130 or 143.
 =--fetch= takes no account of installed modules, so =run= first probes each line with =eb LINE --robot --missing-modules= (=LINE.probe.log=) and fetches only the easyconfigs it names, with the robot off; a line whose closure is installed fetches nothing. A line with =--rebuild=, =--force= or =-f= also fetches its own easyconfig. =--offline-bundle= fetches the whole closure, those modules EESSI provides included, and so does =plan='s listing of the prefetch commands.
+EasyBuild can wrap a missing recipe onto the next line or split the filename.
+The probe reader joins these lines and checks the number of complete rows against
+the reported count before it removes duplicates. An empty or incomplete report
+fails the line. Inspect =LINE.probe.log= to see which entries EasyBuild printed.
+
+Each run downloads into its own staging directory. If another run publishes the
+same name first, the second run compares both regular files byte for byte.
+It keeps the first file when they agree and stops on conflicting contents.
+Inspect both recipes and the cached file before retrying a conflict.
+
 With =--disable-robot= in =extra_args=, a line fetches its own sources only: the prefetch command has no =--robot=, the line's =--robot= is dropped, and the paths of the line's =--robot=PATH= go first in =--robot-paths=, so that its easyconfig is still found.
 
 =--offline-bundle DIR= needs this phase, at least one =filesystems.source_paths=
@@ -534,6 +548,68 @@ and every configured asset into =DIR/objects/sha256=, indexes the planner
 outputs there too, and writes =DIR/manifest.json=.
 The directory must not exist; a rerun therefore cannot overwrite or mix an
 earlier valid bundle.
+
+*** =[sources.cache]=
+
+The first entry of =filesystems.source_paths= holds a private copy for a single run.
+Give ={run_id}= and ={target}= a whole path component each. Use a different run id
+for every concurrent build on a target. Keep the cache and its release views
+outside the search path. A separate entry may point at an existing source archive.
+
+Create the cache root once. Its writer must own it, and neither group nor other
+users may write there. The same holds for the private directory. The filesystem
+must support hard links within the cache. A read-only consumer can use another
+account's published cache if it can read the files and traverse the directories.
+
+| Key | Type | Default | Meaning |
+|-----+------+---------+---------|
+| =root= | string | required | Absolute directory for objects and release views. |
+| =tree= | string | required | Stable release identifier, independent of the job name. |
+| =mode= | string | =read-only= | Choose =off=, =read-only= or =read-write=. Only the last mode publishes files. |
+| =publish_for= | array of string | =["production"]= | In read-write mode only the named build types may add objects and views. |
+| =files= | array of table | =[]= | Give one approval per recipe and input file. |
+
+Set =publish_for= to a nonempty list of exact build types. It replaces the default.
+Other builds still verify the inputs and can restore a private copy. The list
+controls this command. Restrict write access separately to the trusted job account
+and keep its configuration outside untrusted workspaces.
+
+*** =[[sources.cache.files]]=
+
+| Key | Type | Default | Meaning |
+|-----+------+---------+---------|
+| =recipe= | string | required | Exact easyconfig basename, including =.eb=. |
+| =name= | string | required | Relative path below the EasyBuild source directory. |
+| =bytes= | integer | required | Exact file size in bytes. |
+| =sha256= | string | required | Independently checked SHA-256 in lowercase hexadecimal. |
+
+For example, this entry approves the three bytes =abc= without a trailing newline.
+Replace the example with the length and checksum that you verified independently.
+
+#+begin_src toml
+[filesystems]
+source_paths = ["/work/sources/{run_id}/{target}", "/archive/vendor"]
+
+[sources]
+prefetch = true
+
+[sources.cache]
+root = "/archive/verified"
+tree = "2026.06"
+mode = "read-write"
+publish_for = ["production"]
+
+[[sources.cache.files]]
+recipe = "Example-1.eb"
+name = "e/Example/input.dat"
+bytes = 3
+sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+#+end_src
+
+The recipe selects the input when the fetch plan includes that easyconfig.
+An approval permits retention of those exact bytes. It does not grant a licence
+to distribute the input. Other files stay in the run directory.
+See [[file:../explanation/shared-paths.org][How builds share a source archive]] for retries and release rotation.
 
 *** =[[sources.assets]]=
 
@@ -603,6 +679,21 @@ Without =accel_match= every command of the target gets it; with =accel_match=, o
 
 EasyBuild takes one hooks file, and EESSI-extend sets it to EESSI's own, so a line's =--hooks= would replace EESSI's hooks.
 With =hooks_chain=, each prefetch and build command gets =--hooks=CHAIN= in place of the line's =--hooks= (either form), and the file the line named is exported as =EB_SITE_HOOKS=; the chain file runs EESSI's hooks, which EESSI-extend leaves in =EASYBUILD_HOOKS=, and then that file.
+
+The chain receives =EB_PIPELINE_STEP= (=probe=, =fetch= or =build=) and
+=EB_PIPELINE_EASYCONFIG=, the request on the build list. EasyBuild can
+install several dependencies for one request. Read the current EasyBlock
+to identify the module it actually installed.
+
+=EB_PIPELINE_REBUILD_MODE_FILE= is empty for a direct command. For a
+dispatched rebuild it names the file the build node writes before running
+the command. Read =plain= for a direct install and =staged= when the
+staged publisher owns the change. A hook that records direct installs
+should require a successful build and a final module file. A missing
+or unrecognised dispatch decision leaves the publisher undetermined.
+For =staged=, =EB_PIPELINE_STAGED_RUN_ID= identifies the run journal in
+=eb-staged-rebuild=. The identifier alone says nothing about the outcome.
+Only a completed journal can establish that the new module reached the live tree.
 
 ** =[caches]=
 

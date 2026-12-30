@@ -295,6 +295,7 @@ It shows =<run-id>= and =<log-stamp>= where a run puts its own.
 | =--last N=          |                      | How many matching runs to print, from 1 to 65535; 10 when absent. Other values exit 2.               |
 | =--problems-only=   |                      | Keep failed runs and runs without a readable =summary.json=; keep every run when absent.             |
 | =--lines=           |                      | Under each target, print each package whose status is not =success=.                                |
+| =--durations=       |                      | Under each target, print each step with its status and its duration.                                |
 | =--compare STAMP=   |                      | Compare package statuses of the newest run with the run named =STAMP=.                              |
 | =--format FORMAT=   |                      | =text=, the default, prints a line per run and a line per target; =json= prints one JSON document.  |
 
@@ -311,6 +312,23 @@ Each listed target gains =lines=, the packages whose status is not =success=, in
 The length of =lines= on a target is the number of its packages whose status is not =success=.
 Without =--compare=, an unreadable run keeps =error= and has no =lines= key.
 Without =--lines=, the JSON document has no =lines= key.
+With =--durations=, the text keeps the run line and the target line, and prints one =step= line for each phase of the target, in the order of the summary.
+A =step= line carries the phase name, the phase status and the phase duration, in that order.
+The duration uses the forms of the target line, such as =12.5 s=, =1 min 05 s= and =1 h 01 min=.
+A phase whose =duration_seconds= is absent or =null= shows =-=.
+An invalid duration is negative, non-finite, non-numeric, or too large for a 64-bit count, and the line shows =invalid=.
+With =--durations=, the target line shows =-= for an absent or =null= target duration and =invalid= for an invalid target duration.
+With =--durations=, a missing or invalid duration leaves the run readable.
+=--durations= combines with =--target=, =--last=, =--problems-only= and =--lines=.
+With =--lines --durations=, each unfinished package line ends with that package's duration, in the same forms.
+=--durations= with =--compare= exits 2.
+With =--format json --durations=, each listed target gains =durations=, one entry per phase with =duration=, =duration_seconds=, =status= and =step=, in the order of =phases=.
+In each of those entries, and on the target's =duration_seconds=, a missing or invalid duration is =null=.
+With =--durations=, a phase or a package with no recorded duration leaves =duration_seconds= out.
+With =--durations=, a phase or a package with an invalid duration writes =null=.
+With =--lines --durations=, each entry of =lines= also gains =duration=, the text that ends that package line.
+Without =--durations=, =status= writes the same bytes and exits with the same status as before.
+Without =--durations=, the JSON document has no =durations= key.
 Without =--compare=, a run directory whose =summary.json= has another =kind= or an unsupported =schema_version= counts as a run without a readable summary: =status= names the reason on that run's line and exits 0.
 With =--compare STAMP=, =status= compares the package statuses of the newest run with the run named =STAMP=, and prints each package whose status differs.
 The comparison is read-only.
@@ -371,6 +389,7 @@ A duration outside that bound is refused.
 | =--list FILE=       | =EB_PIPELINE_LIST=       | The build list, or an easystack whose name ends in =.yml= or =.yaml=; required unless =--package-plan= is present.                                                            |
 | =--package-plan DIR= | =EB_PIPELINE_PACKAGE_PLAN= | An =eb-stack package plan= bundle. Its emitted recipes replace the build list. Mutually exclusive with =--list=.                                                          |
 | =--verify-package-plan= |                          | Add ecosystem-native verification after the package-plan build. Requires =--package-plan=.                                                                                  |
+| =--verify-elf=      |                          | Check the interpreter and the library paths of each installed ELF file after the package-plan build. Each path must lie under the EESSI repository, the site's install prefix, or the module installation directory. Requires =--package-plan=. |
 | =--target NAME=     | =EB_PIPELINE_TARGET=     | The target to build on; required.                                                                                                                                                |
 | =--build-type NAME= | =EB_PIPELINE_BUILD_TYPE= | The build type; required. A name without a =[targets.build_types.NAME]= table takes the values of the target.                                                                    |
 | =--run-id ID=       | =EB_PIPELINE_RUN_ID=     | The run label passed to the tools; =<run-id>= when absent.                                                                                                                       |
@@ -397,6 +416,7 @@ UTF-8 byte-order marks and CRLF line endings are accepted.
 |------------------------+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | =--result FILE=        | Atomically replace =FILE= with the complete result when the run ends. Without it, no result file is written. An input error leaves an existing =FILE= as it was. It must differ from =--metrics-file=.                              |
 | =--plan-out FILE=      | Atomically replace =FILE= with the plan computed by this invocation before any phase command starts. A dry run writes it too. =FILE= must differ from every result and metrics path.                                               |
+| =--locked PLAN=        | Run only the plan saved in =PLAN=, the document that =--plan-out= writes. Without =--run-id= and =--log-stamp=, take the saved plan's =run_id= and =log_dir= time. Compare the plan this run computes with =PLAN= before =--verify-install=, =--check-licences=, =--check-built-sources=, the admission anchor, the input attestation and any phase command. A difference, or a saved input record that differs, exits 78 and writes no result file, no metrics file and no summary. A file outside the plan document format exits 2. =PLAN= must differ from =--plan-out=, =--result=, =--metrics-file= and =--summary=. See [[file:../howto/run-a-saved-plan.org][Run a saved plan]]. |
 | =--metrics-file FILE=  | Atomically replace =FILE= with Prometheus text when the run ends. Without it, no metrics file is written. A dry run does not write it. It must differ from =--result= and =--resume-result=.                                             |
 | =--summary FILE=       | Append one row per line of the result to =FILE=, as =EASYCONFIG STATUS[: note]=, whatever the run's status; nothing when the run wrote no result. Needs =--result=. |
 | =--resume-result FILE= | Continue from =FILE= when =[resume] enabled= is true and the input digest still matches. With =--dry-run=, print a resume preview and write no result file. Without =[resume] enabled=, exit 2 and write no result file. A mismatch, a missing =input_digest=, or an incomplete identity exits 78. A live resume writes the result. |

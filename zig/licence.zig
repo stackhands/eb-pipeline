@@ -430,6 +430,72 @@ pub fn composedInstallDir(gpa: Allocator, text: []const u8) Allocator.Error!?[]u
     return whole;
 }
 
+fn boundaryAssign(line: []const u8, key: []const u8) bool {
+    if (!std.mem.startsWith(u8, line, key) or line.len == key.len) return false;
+    const c = line[key.len];
+    if (c != '=' and c != ' ' and c != '\t') return false;
+    const t = std.mem.trimStart(u8, line[key.len..], ws);
+    return t.len > 0 and t[0] == '=';
+}
+
+const LiteralParam = union(enum) { absent, unknown, literal: []const u8 };
+
+fn lastLiteral(text: []const u8, key: []const u8) LiteralParam {
+    var state: LiteralParam = .absent;
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |raw| {
+        const l = stripCr(raw);
+        if (!boundaryAssign(l, key)) continue;
+        if (literalAssign(l, key)) |v| {
+            state = .{ .literal = v };
+        } else state = .unknown;
+    }
+    return state;
+}
+
+fn oneComponent(s: []const u8) bool {
+    if (s.len == 0 or s[0] == '.') return false;
+    return std.mem.findAny(u8, s, "/\x00") == null;
+}
+
+/// Installation directory under the software root: `<name>/<versionprefix><version>[-<toolchain>]<versionsuffix>`.
+/// EasyBuild's module name can use `modaltsoftname` instead of `name`, so this directory can differ from `software_root` plus the module path taken from the easyconfig file name.
+/// Returns null when the recipe does not give a literal directory.
+pub fn installSubdir(gpa: Allocator, text: []const u8) Allocator.Error!?[]u8 {
+    const version = try composedInstallDir(gpa, text) orelse return null;
+    const name = declaredName(text) orelse {
+        gpa.free(version);
+        return null;
+    };
+    const prefix: []const u8 = switch (lastLiteral(text, "versionprefix")) {
+        .absent => "",
+        .literal => |v| v,
+        .unknown => {
+            gpa.free(version);
+            return null;
+        },
+    };
+    if (std.mem.findAny(u8, prefix, "%{}") != null or !oneComponent(name)) {
+        gpa.free(version);
+        return null;
+    }
+    const full = std.fmt.allocPrint(gpa, "{s}{s}", .{ prefix, version }) catch |err| {
+        gpa.free(version);
+        return err;
+    };
+    gpa.free(version);
+    if (!oneComponent(full)) {
+        gpa.free(full);
+        return null;
+    }
+    const sub = std.fmt.allocPrint(gpa, "{s}/{s}", .{ name, full }) catch |err| {
+        gpa.free(full);
+        return err;
+    };
+    gpa.free(full);
+    return sub;
+}
+
 pub const NotThisSoftware = error{NotThisSoftware};
 
 fn holds(gpa: Allocator, root: []const u8, n: []const u8, version: []const u8) Allocator.Error!bool {
@@ -2356,6 +2422,57 @@ test "the composed directory follows the recipe" {
     try std.testing.expect((try composedInstallDir(gpa, "version = local_v\n")) == null);
     try std.testing.expect((try composedInstallDir(gpa, "version = '1.0'\ntoolchain = {'name': 'foss'}\n")) == null);
     try std.testing.expect((try composedInstallDir(gpa, "version = '1.0'\nversionsuffix = '-%(pyshortver)s'\n")) == null);
+}
+
+test "the install directory follows the recipe rather than the easyconfig file name" {
+    const gpa = std.testing.allocator;
+    const openfoam =
+        \\name = 'OpenFOAM'
+        \\version = 'v1806'
+        \\toolchain = {'name': 'foss', 'version': '2018b'}
+    ;
+    const a = (try installSubdir(gpa, openfoam)).?;
+    defer gpa.free(a);
+    try std.testing.expectEqualStrings("OpenFOAM/v1806-foss-2018b", a);
+    const from_file = (try eb.moduleRel(gpa, "OpenFOAM-v1806-foss-2018b.eb")).?;
+    defer gpa.free(from_file);
+    try std.testing.expectEqualStrings("OpenFOAM-v1806-foss/2018b", from_file);
+
+    const renamed =
+        \\name = 'VASP6'
+        \\version = '6.4.3'
+        \\versionsuffix = '-VASPsol-VTST'
+        \\toolchain = {'name': 'foss', 'version': '2024a'}
+        \\modaltsoftname = 'VASP'
+    ;
+    const b = (try installSubdir(gpa, renamed)).?;
+    defer gpa.free(b);
+    try std.testing.expectEqualStrings("VASP6/6.4.3-foss-2024a-VASPsol-VTST", b);
+
+    const prefixed =
+        \\name = 'OpenFOAM'
+        \\version = '1806'
+        \\versionprefix = 'v'
+        \\toolchain = {'name': 'foss', 'version': '2018b'}
+    ;
+    const c = (try installSubdir(gpa, prefixed)).?;
+    defer gpa.free(c);
+    try std.testing.expectEqualStrings("OpenFOAM/v1806-foss-2018b", c);
+
+    const plain =
+        \\name = 'Python'
+        \\version = '3.11.5'
+        \\toolchain = {'name': 'GCCcore', 'version': '13.2.0'}
+    ;
+    const d = (try installSubdir(gpa, plain)).?;
+    defer gpa.free(d);
+    try std.testing.expectEqualStrings("Python/3.11.5-GCCcore-13.2.0", d);
+    const same = (try eb.moduleRel(gpa, "Python-3.11.5-GCCcore-13.2.0.eb")).?;
+    defer gpa.free(same);
+    try std.testing.expectEqualStrings(d, same);
+
+    try std.testing.expect((try installSubdir(gpa, "name = 'X'\nversion = '1.0'\nversionprefix = local_prefix\n")) == null);
+    try std.testing.expect((try installSubdir(gpa, "version = '1.0'\n")) == null);
 }
 
 test "the root is EasyBuild's" {

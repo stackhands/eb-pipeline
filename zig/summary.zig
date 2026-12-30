@@ -54,6 +54,8 @@ pub const TargetSummary = struct {
     started_at: []const u8,
     ended_at: []const u8,
     duration_seconds: f64,
+    /// True when a lenient read found `duration_seconds` absent or null on this target.
+    duration_missing: bool = false,
     exit_code: i32,
     status: []const u8,
     message: ?[]const u8 = null,
@@ -84,6 +86,20 @@ pub const RunEntry = struct {
         ok: Summary,
         err: []const u8,
     },
+};
+
+/// The runs `status` lists, or the text of the error that stopped the listing.
+/// Zig 0.17.1 gives each inline `union(enum)` its own type, so both listing functions share this one.
+pub const RunSelection = union(enum) {
+    ok: []RunEntry,
+    err: []u8,
+};
+
+/// A summary loaded from one run directory, or the text of the error.
+/// Zig 0.17.1 gives each inline `union(enum)` its own type, so both read functions share this one.
+pub const SummaryRead = union(enum) {
+    ok: Summary,
+    err: []u8,
 };
 
 /// Status recorded when a package is present on only one of the two runs.
@@ -205,7 +221,32 @@ fn optDuration(v: std.json.Value) OptDur {
     };
 }
 
+/// A recorded duration read by `status --durations`.
+/// `missing` is true for an absent or null value.
+/// `seconds` is NaN when the value is missing or does not fit.
+const LenientDuration = struct { seconds: f64, missing: bool };
+
+fn lenientDuration(v: ?std.json.Value) LenientDuration {
+    const value = v orelse return .{ .seconds = std.math.nan(f64), .missing = true };
+    if (value == .null) return .{ .seconds = std.math.nan(f64), .missing = true };
+    return switch (fitDuration(value)) {
+        .ok => |f| .{ .seconds = f, .missing = false },
+        .structural, .range => .{ .seconds = std.math.nan(f64), .missing = false },
+    };
+}
+
+fn lenientStepDuration(v: ?std.json.Value) ?f64 {
+    const got = lenientDuration(v);
+    return if (got.missing) null else got.seconds;
+}
+
 fn parseSummary(a: Allocator, path: []const u8, text: []const u8) !ParsedSummary {
+    return parseSummaryWith(a, path, text, false);
+}
+
+/// Parse a summary document.
+/// With `lenient`, a missing or invalid `duration_seconds` is kept for `status --durations` instead of refusing the target.
+pub fn parseSummaryWith(a: Allocator, path: []const u8, text: []const u8, lenient: bool) !ParsedSummary {
     const val = std.json.parseFromSliceLeaky(std.json.Value, a, text, .{}) catch |e| {
         return .{ .err_content = try a.dupe(u8, @errorName(e)) };
     };
@@ -257,7 +298,7 @@ fn parseSummary(a: Allocator, path: []const u8, text: []const u8) !ParsedSummary
     for (raw_targets) |tv| {
         if (tv != .object) return .{ .err_content = try a.dupe(u8, "target entry must be object") };
         const to = tv.object;
-        switch (try parseTargetSummary(a, to)) {
+        switch (try parseTargetSummary(a, to, lenient)) {
             .ok => |t| try targets.append(a, t),
             .bad => |msg| return .{ .err_content = try a.dupe(u8, msg) },
         }
@@ -294,7 +335,7 @@ fn badTarget() TargetParse {
     return .{ .bad = "invalid target entry in summary" };
 }
 
-fn parseTargetSummary(a: Allocator, to: std.json.ObjectMap) Allocator.Error!TargetParse {
+fn parseTargetSummary(a: Allocator, to: std.json.ObjectMap, lenient: bool) Allocator.Error!TargetParse {
     const name = getStr(to, "name") orelse return badTarget();
     const command = getStr(to, "command") orelse return badTarget();
     const build_type = getStr(to, "build_type") orelse return badTarget();
@@ -303,7 +344,12 @@ fn parseTargetSummary(a: Allocator, to: std.json.ObjectMap) Allocator.Error!Targ
     const log_dir = getStr(to, "log_dir") orelse return badTarget();
     const started_at = getStr(to, "started_at") orelse return badTarget();
     const ended_at = getStr(to, "ended_at") orelse return badTarget();
-    const dur = if (to.get("duration_seconds")) |v| switch (fitDuration(v)) {
+    var dur_missing = false;
+    const dur = if (lenient) blk: {
+        const got = lenientDuration(to.get("duration_seconds"));
+        dur_missing = got.missing;
+        break :blk got.seconds;
+    } else if (to.get("duration_seconds")) |v| switch (fitDuration(v)) {
         .ok => |f| f,
         .structural => return badTarget(),
         .range => return .{ .bad = "duration_seconds must be a finite non-negative number that fits in 64 bits" },
@@ -346,7 +392,7 @@ fn parseTargetSummary(a: Allocator, to: std.json.ObjectMap) Allocator.Error!Targ
                 .structural => return badTarget(),
                 .range => return .{ .bad = "exit_code is out of range" },
             } else null;
-            const pdur: ?f64 = if (po.get("duration_seconds")) |v| switch (optDuration(v)) {
+            const pdur: ?f64 = if (lenient) lenientStepDuration(po.get("duration_seconds")) else if (po.get("duration_seconds")) |v| switch (optDuration(v)) {
                 .ok => |f| f,
                 .structural => return badTarget(),
                 .range => return .{ .bad = "duration_seconds must be a finite non-negative number that fits in 64 bits" },
@@ -377,7 +423,7 @@ fn parseTargetSummary(a: Allocator, to: std.json.ObjectMap) Allocator.Error!Targ
                 .structural => return badTarget(),
                 .range => return .{ .bad = "exit_code is out of range" },
             } else null;
-            const pdur: ?f64 = if (po.get("duration_seconds")) |v| switch (optDuration(v)) {
+            const pdur: ?f64 = if (lenient) lenientStepDuration(po.get("duration_seconds")) else if (po.get("duration_seconds")) |v| switch (optDuration(v)) {
                 .ok => |f| f,
                 .structural => return badTarget(),
                 .range => return .{ .bad = "duration_seconds must be a finite non-negative number that fits in 64 bits" },
@@ -418,6 +464,7 @@ fn parseTargetSummary(a: Allocator, to: std.json.ObjectMap) Allocator.Error!Targ
         .started_at = started_at,
         .ended_at = ended_at,
         .duration_seconds = dur,
+        .duration_missing = dur_missing,
         .exit_code = ec,
         .status = status,
         .message = getOptStr(to, "message"),
@@ -460,14 +507,18 @@ fn openSummary(a: Allocator, path: []const u8) !SummaryBytes {
     return .{ .ok = bytes };
 }
 
-pub fn read(a: Allocator, run_dir: []const u8) !union(enum) { ok: Summary, err: []u8 } {
+pub fn read(a: Allocator, run_dir: []const u8) !SummaryRead {
+    return readWith(a, run_dir, false);
+}
+
+fn readWith(a: Allocator, run_dir: []const u8, lenient: bool) !SummaryRead {
     const path = try std.fs.path.join(a, &.{ run_dir, JSON });
     const text = switch (try openSummary(a, path)) {
         .ok => |t| t,
         .missing => return .{ .err = try std.fmt.allocPrint(a, "cannot read {s}: {s}", .{ path, try eb.formatOsError(a, error.NotFound) }) },
         .err => |e| return .{ .err = e },
     };
-    return switch (try parseSummary(a, path, text)) {
+    return switch (try parseSummaryWith(a, path, text, lenient)) {
         .current => |s| .{ .ok = s },
         .other_schema => |ver| .{ .err = try std.fmt.allocPrint(a, "{s}: schema_version {d} is not {d}", .{ path, ver, SCHEMA_VERSION }) },
         .err_content => |msg| .{ .err = try std.fmt.allocPrint(a, "{s}: {s}", .{ path, msg }) },
@@ -578,7 +629,20 @@ pub fn selectedRuns(
     target: ?[]const u8,
     last: usize,
     problems_only: bool,
-) !union(enum) { ok: []RunEntry, err: []u8 } {
+) !RunSelection {
+    return selectedRunsWith(a, log_root, target, last, problems_only, false);
+}
+
+/// The runs `status` lists, newest first.
+/// With `lenient`, a missing or invalid duration stays on its run instead of turning the run into an error.
+pub fn selectedRunsWith(
+    a: Allocator,
+    log_root: []const u8,
+    target: ?[]const u8,
+    last: usize,
+    problems_only: bool,
+    lenient: bool,
+) !RunSelection {
     const raw_entries = eb.listDirEntries(a, log_root) catch |err| {
         if (err == error.NotFound) return .{ .ok = &.{} };
         const detail = if (zc.sys.asError(err)) |se| try eb.formatOsError(a, se) else @errorName(err);
@@ -618,7 +682,7 @@ pub fn selectedRuns(
             .summary = undefined,
         };
         if (exists) {
-            switch (try read(a, dir)) {
+            switch (try readWith(a, dir, lenient)) {
                 .ok => |s_in| {
                     var s = s_in;
                     if (target) |t| {
@@ -706,12 +770,52 @@ pub fn statusText(a: Allocator, run_list: []const RunEntry) Allocator.Error![]u8
     return statusTextWith(a, run_list, false);
 }
 
+/// A recorded step duration, read as missing, invalid, or known.
+pub const StepDuration = enum { missing, invalid, known };
+
+/// Classify a recorded step duration.
+/// Null is missing, a value that `durationFits` refuses is invalid, and every other value is known.
+pub fn stepDuration(secs: ?f64) StepDuration {
+    const d = secs orelse return .missing;
+    return if (durationFits(d)) .known else .invalid;
+}
+
+/// The duration column of `status --durations`.
+/// A missing duration is `-`, an invalid duration is `invalid`, and a known duration is `durationText`.
+pub fn stepDurationText(a: Allocator, secs: ?f64) Allocator.Error![]u8 {
+    return switch (stepDuration(secs)) {
+        .missing => a.dupe(u8, "-"),
+        .invalid => a.dupe(u8, "invalid"),
+        .known => durationText(a, secs.?),
+    };
+}
+
+/// The target duration that `status --durations` shows.
+/// Returns null when that duration was absent or null.
+pub fn targetDuration(t: *const TargetSummary) ?f64 {
+    return if (t.duration_missing) null else t.duration_seconds;
+}
+
 pub fn statusTextWith(a: Allocator, run_list: []const RunEntry, lines: bool) Allocator.Error![]u8 {
+    return statusTextMode(a, run_list, lines, false);
+}
+
+/// The text of `status --durations`.
+/// Under each target, every phase is one `step` line with its status and its duration.
+/// With `lines`, each unfinished package line ends with that package's duration.
+pub fn statusTextDurations(a: Allocator, run_list: []const RunEntry, lines: bool) Allocator.Error![]u8 {
+    return statusTextMode(a, run_list, lines, true);
+}
+
+fn statusTextMode(a: Allocator, run_list: []const RunEntry, lines: bool, durations: bool) Allocator.Error![]u8 {
     var name_w: usize = 0;
     var cmd_w: usize = 0;
     var status_w: usize = 0;
     var easy_w: usize = 0;
     var pkg_status_w: usize = 0;
+    var step_w: usize = 0;
+    var step_status_w: usize = 0;
+    var step_dur_w: usize = 11;
     for (run_list) |r| {
         if (r.summary == .ok) {
             for (r.summary.ok.targets) |t| {
@@ -723,6 +827,14 @@ pub fn statusTextWith(a: Allocator, run_list: []const RunEntry, lines: bool) All
                         if (!unfinishedStatus(pk.status)) continue;
                         easy_w = @max(easy_w, pk.easyconfig.len);
                         pkg_status_w = @max(pkg_status_w, pk.status.len);
+                    }
+                }
+                if (durations) {
+                    for (t.phases) |ph| {
+                        step_w = @max(step_w, ph.name.len);
+                        step_status_w = @max(step_status_w, ph.status.len);
+                        const d = try stepDurationText(a, ph.duration_seconds);
+                        step_dur_w = @max(step_dur_w, d.len);
                     }
                 }
             }
@@ -763,7 +875,7 @@ pub fn statusTextWith(a: Allocator, run_list: []const RunEntry, lines: bool) All
                     }
 
                     const ec_s = try std.fmt.allocPrint(a, "{d}", .{t.exit_code});
-                    const dur_s = try durationText(a, t.duration_seconds);
+                    const dur_s = if (durations) try stepDurationText(a, targetDuration(&t)) else try durationText(a, t.duration_seconds);
 
                     try out.appendSlice(a, "  ");
                     try appendPaddedLeft(&out, a, t.name, name_w);
@@ -782,6 +894,17 @@ pub fn statusTextWith(a: Allocator, run_list: []const RunEntry, lines: bool) All
                         try out.appendSlice(a, phases_buf.items);
                     }
                     try out.append(a, '\n');
+                    if (durations) {
+                        for (t.phases) |ph| {
+                            try out.appendSlice(a, "    step ");
+                            try appendPaddedLeft(&out, a, ph.name, step_w);
+                            try out.appendSlice(a, "  ");
+                            try appendPaddedLeft(&out, a, ph.status, step_status_w);
+                            try out.appendSlice(a, "  ");
+                            try appendPaddedRight(&out, a, try stepDurationText(a, ph.duration_seconds), step_dur_w);
+                            try out.append(a, '\n');
+                        }
+                    }
                     if (lines) {
                         for (t.packages) |pk| {
                             if (!unfinishedStatus(pk.status)) continue;
@@ -791,6 +914,10 @@ pub fn statusTextWith(a: Allocator, run_list: []const RunEntry, lines: bool) All
                             try appendPaddedLeft(&out, a, pk.status, pkg_status_w);
                             try out.appendSlice(a, "  ");
                             try out.appendSlice(a, if (pk.log.len == 0) "-" else pk.log);
+                            if (durations) {
+                                try out.appendSlice(a, "  ");
+                                try out.appendSlice(a, try stepDurationText(a, pk.duration_seconds));
+                            }
                             try out.append(a, '\n');
                         }
                     }
@@ -806,6 +933,17 @@ pub fn statusJson(a: Allocator, log_root: []const u8, run_list: []const RunEntry
 }
 
 pub fn statusJsonWith(a: Allocator, log_root: []const u8, run_list: []const RunEntry, lines: bool) Allocator.Error![]u8 {
+    return statusJsonMode(a, log_root, run_list, lines, false);
+}
+
+/// The JSON document of `status --format json --durations`.
+/// Each target gains `durations`, one entry per phase in summary order.
+/// A missing or invalid duration in that entry is null, and so is the target duration.
+pub fn statusJsonDurations(a: Allocator, log_root: []const u8, run_list: []const RunEntry, lines: bool) Allocator.Error![]u8 {
+    return statusJsonMode(a, log_root, run_list, lines, true);
+}
+
+fn statusJsonMode(a: Allocator, log_root: []const u8, run_list: []const RunEntry, lines: bool, durations: bool) Allocator.Error![]u8 {
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(a, "{\n  \"kind\": \"status\",\n  \"log_root\": ");
     try eb.writeJsonString(&out, a, log_root);
@@ -829,7 +967,7 @@ pub fn statusJsonWith(a: Allocator, log_root: []const u8, run_list: []const RunE
                     try out.appendSlice(a, ",\n      \"run\": ");
                     try eb.writeJsonString(&out, a, r.run);
                     try out.appendSlice(a, ",\n      \"summary\": ");
-                    try writeSummaryJsonWith(&out, a, &s, 3, lines);
+                    try writeSummaryJsonMode(&out, a, &s, 3, lines, durations);
                 },
             }
             try out.appendSlice(a, "\n    }");
@@ -1126,6 +1264,10 @@ pub fn writeSummaryJson(out: *std.ArrayList(u8), a: Allocator, s: *const Summary
 }
 
 fn writeSummaryJsonWith(out: *std.ArrayList(u8), a: Allocator, s: *const Summary, depth: usize, lines: bool) Allocator.Error!void {
+    return writeSummaryJsonMode(out, a, s, depth, lines, false);
+}
+
+fn writeSummaryJsonMode(out: *std.ArrayList(u8), a: Allocator, s: *const Summary, depth: usize, lines: bool, durations: bool) Allocator.Error!void {
     try out.appendSlice(a, "{\n");
     try indent(out, a, depth + 1);
     try out.print(a, "\"exit_code\": {d},\n", .{s.exit_code});
@@ -1156,7 +1298,7 @@ fn writeSummaryJsonWith(out: *std.ArrayList(u8), a: Allocator, s: *const Summary
         for (s.targets, 0..) |t, idx| {
             if (idx > 0) try out.appendSlice(a, ",\n");
             try indent(out, a, depth + 2);
-            try writeTargetSummaryJson(out, a, &t, depth + 2, lines);
+            try writeTargetSummaryJson(out, a, &t, depth + 2, lines, durations);
         }
         try out.append(a, '\n');
         try indent(out, a, depth + 1);
@@ -1181,6 +1323,7 @@ fn writePackageArray(
     packages: []const PackageSummary,
     depth: usize,
     unfinished_only: bool,
+    durations: bool,
 ) Allocator.Error!void {
     const count = if (unfinished_only) unfinishedCount(packages) else packages.len;
     if (count == 0) {
@@ -1193,7 +1336,7 @@ fn writePackageArray(
         if (unfinished_only and !unfinishedStatus(pk.status)) continue;
         if (wrote > 0) try out.appendSlice(a, ",\n");
         try indent(out, a, depth + 2);
-        try writePackageJson(out, a, &pk, depth + 2);
+        try writePackageJson(out, a, &pk, depth + 2, durations, durations and unfinished_only);
         wrote += 1;
     }
     try out.append(a, '\n');
@@ -1201,7 +1344,48 @@ fn writePackageArray(
     try out.append(a, ']');
 }
 
-fn writeTargetSummaryJson(out: *std.ArrayList(u8), a: Allocator, t: *const TargetSummary, depth: usize, lines: bool) Allocator.Error!void {
+fn writeJsonStepDuration(out: *std.ArrayList(u8), a: Allocator, secs: ?f64) Allocator.Error!void {
+    switch (stepDuration(secs)) {
+        .known => try writeJsonFloat(out, a, secs.?),
+        .missing, .invalid => try out.appendSlice(a, "null"),
+    }
+}
+
+fn writeDurationArray(out: *std.ArrayList(u8), a: Allocator, phases: []const PhaseSummary, depth: usize) Allocator.Error!void {
+    if (phases.len == 0) {
+        try out.appendSlice(a, "[]");
+        return;
+    }
+    try out.appendSlice(a, "[\n");
+    for (phases, 0..) |ph, idx| {
+        if (idx > 0) try out.appendSlice(a, ",\n");
+        try indent(out, a, depth + 2);
+        try out.appendSlice(a, "{\n");
+        try indent(out, a, depth + 3);
+        try out.appendSlice(a, "\"duration\": ");
+        try eb.writeJsonString(out, a, try stepDurationText(a, ph.duration_seconds));
+        try out.appendSlice(a, ",\n");
+        try indent(out, a, depth + 3);
+        try out.appendSlice(a, "\"duration_seconds\": ");
+        try writeJsonStepDuration(out, a, ph.duration_seconds);
+        try out.appendSlice(a, ",\n");
+        try indent(out, a, depth + 3);
+        try out.appendSlice(a, "\"status\": ");
+        try eb.writeJsonString(out, a, ph.status);
+        try out.appendSlice(a, ",\n");
+        try indent(out, a, depth + 3);
+        try out.appendSlice(a, "\"step\": ");
+        try eb.writeJsonString(out, a, ph.name);
+        try out.append(a, '\n');
+        try indent(out, a, depth + 2);
+        try out.append(a, '}');
+    }
+    try out.append(a, '\n');
+    try indent(out, a, depth + 1);
+    try out.append(a, ']');
+}
+
+fn writeTargetSummaryJson(out: *std.ArrayList(u8), a: Allocator, t: *const TargetSummary, depth: usize, lines: bool, durations: bool) Allocator.Error!void {
     // Keys written in alphabetical order to match `serde_json::to_value` + sorted pretty print.
     try out.appendSlice(a, "{\n");
     try indent(out, a, depth + 1);
@@ -1244,7 +1428,13 @@ fn writeTargetSummaryJson(out: *std.ArrayList(u8), a: Allocator, t: *const Targe
     try out.appendSlice(a, ",\n");
     try indent(out, a, depth + 1);
     try out.appendSlice(a, "\"duration_seconds\": ");
-    try writeJsonFloat(out, a, t.duration_seconds);
+    if (durations) {
+        try writeJsonStepDuration(out, a, targetDuration(t));
+        try out.appendSlice(a, ",\n");
+        try indent(out, a, depth + 1);
+        try out.appendSlice(a, "\"durations\": ");
+        try writeDurationArray(out, a, t.phases, depth);
+    } else try writeJsonFloat(out, a, t.duration_seconds);
     try out.appendSlice(a, ",\n");
     try indent(out, a, depth + 1);
     try out.appendSlice(a, "\"ended_at\": ");
@@ -1262,7 +1452,7 @@ fn writeTargetSummaryJson(out: *std.ArrayList(u8), a: Allocator, t: *const Targe
     if (lines) {
         try indent(out, a, depth + 1);
         try out.appendSlice(a, "\"lines\": ");
-        try writePackageArray(out, a, t.packages, depth, true);
+        try writePackageArray(out, a, t.packages, depth, true, durations);
         try out.appendSlice(a, ",\n");
     }
     try indent(out, a, depth + 1);
@@ -1285,7 +1475,7 @@ fn writeTargetSummaryJson(out: *std.ArrayList(u8), a: Allocator, t: *const Targe
     try out.appendSlice(a, ",\n");
     try indent(out, a, depth + 1);
     try out.appendSlice(a, "\"packages\": ");
-    try writePackageArray(out, a, t.packages, depth, false);
+    try writePackageArray(out, a, t.packages, depth, false, durations);
     try out.appendSlice(a, ",\n");
     try indent(out, a, depth + 1);
     try out.appendSlice(a, "\"phases\": ");
@@ -1296,7 +1486,7 @@ fn writeTargetSummaryJson(out: *std.ArrayList(u8), a: Allocator, t: *const Targe
         for (t.phases, 0..) |p, idx| {
             if (idx > 0) try out.appendSlice(a, ",\n");
             try indent(out, a, depth + 2);
-            try writePhaseJson(out, a, &p, depth + 2);
+            try writePhaseJson(out, a, &p, depth + 2, durations);
         }
         try out.append(a, '\n');
         try indent(out, a, depth + 1);
@@ -1331,14 +1521,14 @@ fn writeTargetSummaryJson(out: *std.ArrayList(u8), a: Allocator, t: *const Targe
     try out.append(a, '}');
 }
 
-fn writePhaseJson(out: *std.ArrayList(u8), a: Allocator, p: *const PhaseSummary, depth: usize) Allocator.Error!void {
+fn writePhaseJson(out: *std.ArrayList(u8), a: Allocator, p: *const PhaseSummary, depth: usize, durations: bool) Allocator.Error!void {
     try out.appendSlice(a, "{\n");
     var first = true;
     if (p.duration_seconds) |d| {
         first = false;
         try indent(out, a, depth + 1);
         try out.appendSlice(a, "\"duration_seconds\": ");
-        try writeJsonFloat(out, a, d);
+        if (durations) try writeJsonStepDuration(out, a, d) else try writeJsonFloat(out, a, d);
     }
     if (p.exit_code) |ec| {
         if (!first) try out.appendSlice(a, ",\n");
@@ -1365,14 +1555,21 @@ fn writePhaseJson(out: *std.ArrayList(u8), a: Allocator, p: *const PhaseSummary,
     try out.append(a, '}');
 }
 
-fn writePackageJson(out: *std.ArrayList(u8), a: Allocator, p: *const PackageSummary, depth: usize) Allocator.Error!void {
+fn writePackageJson(out: *std.ArrayList(u8), a: Allocator, p: *const PackageSummary, depth: usize, durations: bool, duration_text: bool) Allocator.Error!void {
     try out.appendSlice(a, "{\n");
     var first = true;
+    if (duration_text) {
+        first = true;
+        try indent(out, a, depth + 1);
+        try out.appendSlice(a, "\"duration\": ");
+        try eb.writeJsonString(out, a, try stepDurationText(a, p.duration_seconds));
+        try out.appendSlice(a, ",\n");
+    }
     if (p.duration_seconds) |d| {
         first = false;
         try indent(out, a, depth + 1);
         try out.appendSlice(a, "\"duration_seconds\": ");
-        try writeJsonFloat(out, a, d);
+        if (durations) try writeJsonStepDuration(out, a, d) else try writeJsonFloat(out, a, d);
     }
     if (!first) try out.appendSlice(a, ",\n");
     try indent(out, a, depth + 1);
@@ -2849,4 +3046,260 @@ test "compareRuns names the run that has not written summary.json" {
     const after = try sortedNames(gpa, logs);
     defer freeNames(gpa, after);
     for (after) |name| try std.testing.expect(!std.mem.eql(u8, name, "result.json"));
+}
+
+/// Render one summary document as `status --durations` renders its run.
+/// Null means the lenient read refused the document.
+pub fn durationsFromBytes(a: Allocator, raw: []const u8, lines: bool, json: bool) !?[]u8 {
+    switch (try parseSummaryWith(a, JSON, raw, true)) {
+        .current => |s| {
+            const runs = [_]RunEntry{.{ .run = s.run, .dir = "logs/run", .summary = .{ .ok = s } }};
+            if (json) return try statusJsonDurations(a, "logs", &runs, lines);
+            return try statusTextDurations(a, &runs, lines);
+        },
+        else => return null,
+    }
+}
+
+test "step durations name a missing duration and an invalid one" {
+    const a = std.testing.allocator;
+    const cases = [_]struct { secs: ?f64, kind: StepDuration, text: []const u8 }{
+        .{ .secs = null, .kind = .missing, .text = "-" },
+        .{ .secs = std.math.nan(f64), .kind = .invalid, .text = "invalid" },
+        .{ .secs = std.math.inf(f64), .kind = .invalid, .text = "invalid" },
+        .{ .secs = -1, .kind = .invalid, .text = "invalid" },
+        .{ .secs = 1e20, .kind = .invalid, .text = "invalid" },
+        .{ .secs = 0, .kind = .known, .text = "0.0 s" },
+        .{ .secs = 12.5, .kind = .known, .text = "12.5 s" },
+        .{ .secs = 65, .kind = .known, .text = "1 min 05 s" },
+        .{ .secs = 3660, .kind = .known, .text = "1 h 01 min" },
+    };
+    for (cases) |c| {
+        try std.testing.expectEqual(c.kind, stepDuration(c.secs));
+        const got = try stepDurationText(a, c.secs);
+        defer a.free(got);
+        try std.testing.expectEqualStrings(c.text, got);
+    }
+}
+
+fn durationsTarget(phases: []const PhaseSummary, packages: []const PackageSummary) TargetSummary {
+    var t = linesTarget("cpu", "failed", 1, &.{.{ .status = "failed", .count = 1 }}, packages);
+    t.duration_seconds = 90;
+    t.phases = phases;
+    return t;
+}
+
+test "status --durations lists each step under its target and keeps the plain text without it" {
+    const gpa = std.testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+
+    const phases = [_]PhaseSummary{
+        .{ .name = "fetch", .status = "ok", .duration_seconds = 12.5 },
+        .{ .name = "build", .status = "failed", .exit_code = 1, .duration_seconds = 65 },
+        .{ .name = "logs", .status = "ok" },
+        .{ .name = "install", .status = "ok", .duration_seconds = std.math.nan(f64) },
+    };
+    const packages = [_]PackageSummary{
+        .{ .easyconfig = "Bar-2.0.eb", .unit = "all", .phase = "build", .status = "failed", .log = "bar.log", .duration_seconds = 3.2 },
+        .{ .easyconfig = "B-3.eb", .unit = "all", .phase = "build", .status = "pending", .log = "" },
+    };
+    var target = durationsTarget(&phases, &packages);
+    target.duration_missing = true;
+    const summary: Summary = .{
+        .schema_version = SCHEMA_VERSION,
+        .kind = "summary",
+        .tool = "eb-pipeline test",
+        .site = "example",
+        .run = "20260102_000000",
+        .updated_at = "2026-01-02T00:00:00Z",
+        .exit_code = 1,
+        .status = "failed",
+        .targets = &.{target},
+    };
+    const runs = [_]RunEntry{
+        .{ .run = "20260103_000000", .dir = "logs/20260103_000000", .summary = .{ .err = "no summary.json" } },
+        .{ .run = "20260102_000000", .dir = "logs/20260102_000000", .summary = .{ .ok = summary } },
+    };
+
+    const plain = try statusTextWith(a, &runs, false);
+    const plain_lines = try statusTextWith(a, &runs, true);
+    try std.testing.expect(std.mem.indexOf(u8, plain, "step ") == null);
+    try std.testing.expect(std.mem.indexOf(u8, plain_lines, "step ") == null);
+    try std.testing.expect(std.mem.indexOf(u8, plain, " 1 min 30 s  1 failed") != null);
+
+    const shown = try statusTextDurations(a, &runs, false);
+    const want =
+        "20260103_000000  no summary.json\n" ++
+        "20260102_000000  failed (exit 1)  logs/20260102_000000/summary.html\n" ++
+        "  cpu  run  failed  exit 1              -  1 failed; build failed (exit 1)\n" ++
+        "    step fetch    ok           12.5 s\n" ++
+        "    step build    failed   1 min 05 s\n" ++
+        "    step logs     ok                -\n" ++
+        "    step install  ok          invalid\n";
+    try std.testing.expectEqualStrings(want, shown);
+
+    const lined = try statusTextDurations(a, &runs, true);
+    try std.testing.expect(std.mem.startsWith(u8, lined, want));
+    try std.testing.expectEqualStrings(
+        "    Bar-2.0.eb  failed   bar.log  3.2 s\n" ++
+            "    B-3.eb      pending  -  -\n",
+        lined[want.len..],
+    );
+
+    const plain_json = try statusJsonWith(a, "logs", &runs, false);
+    try std.testing.expect(std.mem.indexOf(u8, plain_json, "\"durations\"") == null);
+    const js = try statusJsonDurations(a, "logs", &runs, true);
+    const doc = (try std.json.parseFromSliceLeaky(std.json.Value, a, js, .{})).object;
+    const targets = doc.get("runs").?.array.items[1].object.get("summary").?.object.get("targets").?.array.items;
+    const t = targets[0].object;
+    try std.testing.expect(t.get("duration_seconds").? == .null);
+    const steps = t.get("durations").?.array.items;
+    try std.testing.expectEqual(@as(usize, 4), steps.len);
+    try std.testing.expectEqualStrings("fetch", steps[0].object.get("step").?.string);
+    try std.testing.expectEqualStrings("12.5 s", steps[0].object.get("duration").?.string);
+    try std.testing.expectEqual(@as(f64, 12.5), steps[0].object.get("duration_seconds").?.float);
+    try std.testing.expectEqualStrings("-", steps[2].object.get("duration").?.string);
+    try std.testing.expect(steps[2].object.get("duration_seconds").? == .null);
+    try std.testing.expectEqualStrings("invalid", steps[3].object.get("duration").?.string);
+    try std.testing.expect(steps[3].object.get("duration_seconds").? == .null);
+    const ph = t.get("phases").?.array.items;
+    try std.testing.expect(ph[3].object.get("duration_seconds").? == .null);
+    const ls = t.get("lines").?.array.items;
+    try std.testing.expectEqualStrings("3.2 s", ls[0].object.get("duration").?.string);
+    try std.testing.expectEqualStrings("-", ls[1].object.get("duration").?.string);
+    try std.testing.expect(t.get("packages").?.array.items[0].object.get("duration") == null);
+}
+
+test "a lenient summary read keeps a missing or invalid duration" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const bad_phase = try std.mem.replaceOwned(u8, a, summary_ok, "\"name\":\"build\",\"status\":\"ok\",\"exit_code\":0,\"duration_seconds\":1.5", "\"name\":\"build\",\"status\":\"ok\",\"exit_code\":0,\"duration_seconds\":\"soon\"");
+    try expectSummaryError(bad_phase, "invalid target entry in summary");
+    switch (try parseSummaryWith(a, "summary.json", bad_phase, true)) {
+        .current => |s| {
+            try std.testing.expectEqual(StepDuration.invalid, stepDuration(s.targets[0].phases[0].duration_seconds));
+            try std.testing.expectEqual(StepDuration.known, stepDuration(targetDuration(&s.targets[0])));
+        },
+        else => return error.TestUnexpectedResult,
+    }
+
+    const no_target = try std.mem.replaceOwned(u8, a, summary_ok, "\"duration_seconds\":1.5,\"exit_code\":0,\"status\":\"success\"", "\"exit_code\":0,\"status\":\"success\"");
+    try expectSummaryError(no_target, "invalid target entry in summary");
+    switch (try parseSummaryWith(a, "summary.json", no_target, true)) {
+        .current => |s| {
+            try std.testing.expect(s.targets[0].duration_missing);
+            try std.testing.expectEqual(StepDuration.missing, stepDuration(targetDuration(&s.targets[0])));
+        },
+        else => return error.TestUnexpectedResult,
+    }
+
+    const negative = try std.mem.replaceOwned(u8, a, summary_ok, "\"duration_seconds\":1.5,\"exit_code\":0,\"status\":\"success\"", "\"duration_seconds\":-4,\"exit_code\":0,\"status\":\"success\"");
+    switch (try parseSummaryWith(a, "summary.json", negative, true)) {
+        .current => |s| {
+            try std.testing.expect(!s.targets[0].duration_missing);
+            try std.testing.expectEqual(StepDuration.invalid, stepDuration(targetDuration(&s.targets[0])));
+        },
+        else => return error.TestUnexpectedResult,
+    }
+
+    switch (try parseSummaryWith(a, "summary.json", summary_ok, true)) {
+        .current => |s| {
+            try std.testing.expect(!s.targets[0].duration_missing);
+            try std.testing.expectEqual(@as(f64, 1.5), s.targets[0].duration_seconds);
+            try std.testing.expectEqual(@as(?f64, 1.5), s.targets[0].packages[0].duration_seconds);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "lenient durations keep a missing or invalid value on the target, the phase and the package" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const target_null = try replaceOnce(a, summary_ok, "\"duration_seconds\":1.5,\"exit_code\":0,\"status\":\"success\"", "\"duration_seconds\":null,\"exit_code\":0,\"status\":\"success\"");
+    try expectSummaryError(target_null, "invalid target entry in summary");
+    const phase_neg = try replaceOnce(a, summary_ok, "\"name\":\"build\",\"status\":\"ok\",\"exit_code\":0,\"duration_seconds\":1.5", "\"name\":\"build\",\"status\":\"ok\",\"exit_code\":0,\"duration_seconds\":-2");
+    try expectSummaryError(phase_neg, "duration_seconds must be a finite non-negative number that fits in 64 bits");
+    const phase_null = try replaceOnce(a, summary_ok, "\"name\":\"build\",\"status\":\"ok\",\"exit_code\":0,\"duration_seconds\":1.5", "\"name\":\"build\",\"status\":\"ok\",\"exit_code\":0,\"duration_seconds\":null");
+    const phase_gone = try replaceOnce(a, summary_ok, "\"name\":\"build\",\"status\":\"ok\",\"exit_code\":0,\"duration_seconds\":1.5", "\"name\":\"build\",\"status\":\"ok\",\"exit_code\":0");
+    const package_neg = try replaceOnce(a, summary_ok, "\"duration_seconds\":1.5,\"log\":\"Example.stdout.log\"", "\"duration_seconds\":-8,\"log\":\"Example.stdout.log\"");
+    try expectSummaryError(package_neg, "duration_seconds must be a finite non-negative number that fits in 64 bits");
+    const package_word = try replaceOnce(a, summary_ok, "\"duration_seconds\":1.5,\"log\":\"Example.stdout.log\"", "\"duration_seconds\":\"nope\",\"log\":\"Example.stdout.log\"");
+    try expectSummaryError(package_word, "invalid target entry in summary");
+    const package_null = try replaceOnce(a, summary_ok, "\"duration_seconds\":1.5,\"log\":\"Example.stdout.log\"", "\"duration_seconds\":null,\"log\":\"Example.stdout.log\"");
+    const package_gone = try replaceOnce(a, summary_ok, ",\"duration_seconds\":1.5,\"log\":\"Example.stdout.log\"", ",\"log\":\"Example.stdout.log\"");
+    const package_inf = try replaceOnce(a, summary_ok, "\"duration_seconds\":1.5,\"log\":\"Example.stdout.log\"", "\"duration_seconds\":1e309,\"log\":\"Example.stdout.log\"");
+    try expectSummaryError(package_inf, "duration_seconds must be a finite non-negative number that fits in 64 bits");
+
+    switch (try parseSummary(a, "summary.json", phase_null)) {
+        .current => |s| try std.testing.expectEqual(StepDuration.missing, stepDuration(s.targets[0].phases[0].duration_seconds)),
+        else => return error.TestUnexpectedResult,
+    }
+    switch (try parseSummary(a, "summary.json", phase_gone)) {
+        .current => |s| try std.testing.expectEqual(StepDuration.missing, stepDuration(s.targets[0].phases[0].duration_seconds)),
+        else => return error.TestUnexpectedResult,
+    }
+    switch (try parseSummary(a, "summary.json", package_null)) {
+        .current => |s| try std.testing.expectEqual(StepDuration.missing, stepDuration(s.targets[0].packages[0].duration_seconds)),
+        else => return error.TestUnexpectedResult,
+    }
+    switch (try parseSummary(a, "summary.json", package_gone)) {
+        .current => |s| try std.testing.expectEqual(StepDuration.missing, stepDuration(s.targets[0].packages[0].duration_seconds)),
+        else => return error.TestUnexpectedResult,
+    }
+
+    switch (try parseSummaryWith(a, "summary.json", target_null, true)) {
+        .current => |s| {
+            try std.testing.expect(s.targets[0].duration_missing);
+            const text = try statusTextDurations(a, &.{.{ .run = s.run, .dir = "logs/run", .summary = .{ .ok = s } }}, false);
+            try std.testing.expect(std.mem.indexOf(u8, text, "step ") != null);
+            try std.testing.expect(std.mem.indexOf(u8, text, "-  1 success\n") != null);
+            try std.testing.expect(std.mem.indexOf(u8, text, "invalid") == null);
+            const plain = try statusTextWith(a, &.{.{ .run = "other", .dir = "logs/other", .summary = .{ .ok = s } }}, false);
+            try std.testing.expect(std.mem.indexOf(u8, plain, "step ") == null);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+    switch (try parseSummaryWith(a, "summary.json", phase_neg, true)) {
+        .current => |s| {
+            try std.testing.expectEqual(StepDuration.invalid, stepDuration(s.targets[0].phases[0].duration_seconds));
+            try std.testing.expectEqual(StepDuration.known, stepDuration(targetDuration(&s.targets[0])));
+            const text = try statusTextDurations(a, &.{.{ .run = s.run, .dir = "logs/run", .summary = .{ .ok = s } }}, false);
+            try std.testing.expect(std.mem.indexOf(u8, text, "    step build  ok      invalid\n") != null);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+    switch (try parseSummaryWith(a, "summary.json", package_word, true)) {
+        .current => |s| {
+            try std.testing.expectEqual(StepDuration.invalid, stepDuration(s.targets[0].packages[0].duration_seconds));
+            var failed = s.targets[0].packages[0];
+            failed.status = "failed";
+            var target = s.targets[0];
+            target.packages = &.{failed};
+            var summary = s;
+            summary.targets = &.{target};
+            const text = try statusTextDurations(a, &.{.{ .run = s.run, .dir = "logs/run", .summary = .{ .ok = summary } }}, true);
+            try std.testing.expect(std.mem.endsWith(u8, text, "  invalid\n"));
+            const js = try statusJsonDurations(a, "logs", &.{.{ .run = s.run, .dir = "logs/run", .summary = .{ .ok = summary } }}, true);
+            const doc = (try std.json.parseFromSliceLeaky(std.json.Value, a, js, .{})).object;
+            const row = doc.get("runs").?.array.items[0].object.get("summary").?.object.get("targets").?.array.items[0].object;
+            const line = row.get("lines").?.array.items[0].object;
+            try std.testing.expectEqualStrings("invalid", line.get("duration").?.string);
+            try std.testing.expect(line.get("duration_seconds").? == .null);
+            try std.testing.expectEqual(@as(f64, 1.5), row.get("duration_seconds").?.float);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+    switch (try parseSummaryWith(a, "summary.json", package_inf, true)) {
+        .current => |s| try std.testing.expectEqual(StepDuration.invalid, stepDuration(s.targets[0].packages[0].duration_seconds)),
+        else => return error.TestUnexpectedResult,
+    }
+    switch (try parseSummaryWith(a, "summary.json", package_neg, true)) {
+        .current => |s| try std.testing.expectEqual(StepDuration.invalid, stepDuration(s.targets[0].packages[0].duration_seconds)),
+        else => return error.TestUnexpectedResult,
+    }
 }

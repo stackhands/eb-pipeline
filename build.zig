@@ -108,6 +108,115 @@ fn fuzzModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     });
 }
 
+fn lockedFuzzModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, build_options_mod: *std.Build.Module) *std.Build.Module {
+    const common = b.dependency("zig_common", .{ .target = target, .optimize = optimize });
+    const zig_common_mod = common.module("zig_common");
+    const shared_mod = b.createModule(.{
+        .root_source_file = b.path("zig/common.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "zig_common", .module = zig_common_mod },
+            .{ .name = "build_options", .module = build_options_mod },
+        },
+    });
+    const list_mod = b.createModule(.{
+        .root_source_file = b.path("zig/list.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const easystack_mod = b.createModule(.{
+        .root_source_file = b.path("zig/easystack.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "zig_common", .module = zig_common_mod },
+            .{ .name = "eb_common", .module = shared_mod },
+            .{ .name = "list", .module = list_mod },
+        },
+    });
+    return b.createModule(.{
+        .root_source_file = b.path("zig/fuzz_locked.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "zig_common", .module = zig_common_mod },
+            .{ .name = "build_options", .module = build_options_mod },
+            .{ .name = "eb_common", .module = shared_mod },
+            .{ .name = "list", .module = list_mod },
+            .{ .name = "easystack", .module = easystack_mod },
+        },
+    });
+}
+
+fn durationsFuzzModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, build_options_mod: *std.Build.Module) *std.Build.Module {
+    const common = b.dependency("zig_common", .{ .target = target, .optimize = optimize });
+    const zig_common_mod = common.module("zig_common");
+    const shared_mod = b.createModule(.{
+        .root_source_file = b.path("zig/common.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "zig_common", .module = zig_common_mod },
+            .{ .name = "build_options", .module = build_options_mod },
+        },
+    });
+    const list_mod = b.createModule(.{
+        .root_source_file = b.path("zig/list.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const easystack_mod = b.createModule(.{
+        .root_source_file = b.path("zig/easystack.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "zig_common", .module = zig_common_mod },
+            .{ .name = "eb_common", .module = shared_mod },
+            .{ .name = "list", .module = list_mod },
+        },
+    });
+    return b.createModule(.{
+        .root_source_file = b.path("zig/fuzz_durations.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "zig_common", .module = zig_common_mod },
+            .{ .name = "build_options", .module = build_options_mod },
+            .{ .name = "eb_common", .module = shared_mod },
+            .{ .name = "list", .module = list_mod },
+            .{ .name = "easystack", .module = easystack_mod },
+        },
+    });
+}
+
+fn elfFuzzModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, build_options_mod: *std.Build.Module) *std.Build.Module {
+    const common = b.dependency("zig_common", .{ .target = target, .optimize = optimize });
+    const zig_common_mod = common.module("zig_common");
+    const shared_mod = b.createModule(.{
+        .root_source_file = b.path("zig/common.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "zig_common", .module = zig_common_mod },
+            .{ .name = "build_options", .module = build_options_mod },
+        },
+    });
+    return b.createModule(.{
+        .root_source_file = b.path("zig/fuzz_elf.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "zig_common", .module = zig_common_mod },
+            .{ .name = "build_options", .module = build_options_mod },
+            .{ .name = "eb_common", .module = shared_mod },
+        },
+    });
+}
+
 // FuzzInputs imports ComparatorChallenges.Model.
 // `lake lean` builds that import. Plain `lean` does not search the package.
 fn addLakeLean(b: *std.Build, step: *std.Build.Step, install: *std.Build.Step, file: []const u8) void {
@@ -723,6 +832,8 @@ pub fn build(b: *std.Build) void {
     lean_count_all.expectStdOutMatch("omega could not prove the goal");
     formal.dependOn(&lean_count_all.step);
     const tla_jar = b.option([]const u8, "tla2tools", "Path to tla2tools.jar") orelse "tla2tools.jar";
+    addListingTlc(b, formal, tla_jar, "formal/VerifiedSourceCache.tla", "formal/VerifiedSourceCache.cfg", ".zig-cache/tlc-source-cache", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/VerifiedSourceCache.tla", "formal/VerifiedSourceCache-broken-verify.cfg", ".zig-cache/tlc-source-cache-broken", 12, "Invariant SafeConsume is violated");
     const tla_run = b.addSystemCommand(&.{
         "java",                   "-cp",     tla_jar,                  "tlc2.TLC",
         "-workers",               "1",       "-noGenerateSpecTE",      "-metadir",
@@ -1023,6 +1134,103 @@ pub fn build(b: *std.Build) void {
     addListingTlc(b, formal, tla_jar, "formal/Words.tla", "formal/Words-broken-shell.cfg", ".zig-cache/tlc-words-shell", 12, "Invariant ShellNamed is violated");
     addListingTlc(b, formal, tla_jar, "formal/Words.tla", "formal/Words-broken-lmod.cfg", ".zig-cache/tlc-words-lmod", 12, "Invariant LmodStatusRead is violated");
 
+    addLakeLean(b, formal, &lean_install.step, "RunLocked.lean");
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/RunLocked.lean");
+    for ([_][]const u8{
+        "RunLocked-broken-accept.lean",
+        "RunLocked-broken-differ.lean",
+        "RunLocked-broken-record.lean",
+        "RunLocked-broken-unlocked.lean",
+        "RunLocked-broken-runid.lean",
+        "RunLocked-broken-givenid.lean",
+        "RunLocked-broken-stamp.lean",
+        "RunLocked-broken-givenstamp.lean",
+        "RunLocked-broken-clock.lean",
+        "RunLocked-broken-attest.lean",
+        "RunLocked-broken-render.lean",
+    }) |file| addDecideLean(b, formal, &lean_install.step, file);
+    addListingTlc(b, formal, tla_jar, "formal/RunLocked.tla", "formal/RunLocked.cfg", ".zig-cache/tlc-run-locked", 0, "Model checking completed. No error has been found.");
+    addListingTlc(b, formal, tla_jar, "formal/RunLocked.tla", "formal/RunLocked-broken-type.cfg", ".zig-cache/tlc-run-locked-type", 12, "Invariant TypeOK is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunLocked.tla", "formal/RunLocked-broken-early.cfg", ".zig-cache/tlc-run-locked-early", 12, "Invariant ExecutedOnlyWhenAccepted is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunLocked.tla", "formal/RunLocked-broken-differ.cfg", ".zig-cache/tlc-run-locked-differ", 12, "Invariant DifferenceIsRefused is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunLocked.tla", "formal/RunLocked-broken-record.cfg", ".zig-cache/tlc-run-locked-record", 12, "Invariant InputChangeIsRefused is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunLocked.tla", "formal/RunLocked-broken-write.cfg", ".zig-cache/tlc-run-locked-write", 12, "Invariant RefusalWritesNothing is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunLocked.tla", "formal/RunLocked-broken-unlocked.cfg", ".zig-cache/tlc-run-locked-unlocked", 12, "Invariant UnlockedIsNotRefused is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunLocked.tla", "formal/RunLocked-broken-clock.cfg", ".zig-cache/tlc-run-locked-clock", 12, "Invariant AbsentIdentityIsSaved is violated");
+    addListingTlc(b, formal, tla_jar, "formal/RunLocked.tla", "formal/RunLocked-broken-given.cfg", ".zig-cache/tlc-run-locked-given", 12, "Invariant GivenIdentityIsKept is violated");
+
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/ElfCheckModel.lean");
+    addLakeLean(b, formal, &lean_install.step, "ElfCheck.lean");
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/ElfCheck.lean");
+    for ([_][]const u8{
+        "ElfCheck-broken-plain.lean",
+        "ElfCheck-broken-malformed.lean",
+        "ElfCheck-broken-foreign-interp.lean",
+        "ElfCheck-broken-eessi-interp.lean",
+        "ElfCheck-broken-foreign-lib.lean",
+        "ElfCheck-broken-origin.lean",
+    }) |file| addListingLean(b, formal, &lean_install.step, file, true);
+    addDecideLean(b, formal, &lean_install.step, "ElfCheck-broken-sibling.lean");
+    for ([_][]const u8{
+        "ElfCheck-broken-hyphen.lean",
+        "ElfCheck-broken-plus.lean",
+        "ElfCheck-broken-dot.lean",
+        "ElfCheck-broken-software.lean",
+    }) |file| addDecideLean(b, formal, &lean_install.step, file);
+    addListingTlc(b, formal, tla_jar, "formal/ElfCheck.tla", "formal/ElfCheck.cfg", ".zig-cache/tlc-elf-check", 0, "Model checking completed. No error has been found.");
+    addListingTlc(b, formal, tla_jar, "formal/ElfCheck.tla", "formal/ElfCheck-broken-type.cfg", ".zig-cache/tlc-elf-check-type", 12, "Invariant TypeOK is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ElfCheck.tla", "formal/ElfCheck-broken-plain.cfg", ".zig-cache/tlc-elf-check-plain", 12, "Invariant PlainFileIsIgnored is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ElfCheck.tla", "formal/ElfCheck-broken-malformed.cfg", ".zig-cache/tlc-elf-check-malformed", 12, "Invariant MalformedElfIsRefused is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ElfCheck.tla", "formal/ElfCheck-broken-foreign-interp.cfg", ".zig-cache/tlc-elf-check-foreign-interp", 12, "Invariant ForeignInterpreterIsRefused is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ElfCheck.tla", "formal/ElfCheck-broken-eessi-interp.cfg", ".zig-cache/tlc-elf-check-eessi-interp", 12, "Invariant EessiInterpreterIsAccepted is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ElfCheck.tla", "formal/ElfCheck-broken-foreign-lib.cfg", ".zig-cache/tlc-elf-check-foreign-lib", 12, "Invariant ForeignLibraryIsRefused is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ElfCheck.tla", "formal/ElfCheck-broken-origin.cfg", ".zig-cache/tlc-elf-check-origin", 12, "Invariant OriginLibraryIsAccepted is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ElfCheck.tla", "formal/ElfCheck-broken-sibling.cfg", ".zig-cache/tlc-elf-check-sibling", 12, "Invariant SiblingPrefixIsRefused is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ElfRoots.tla", "formal/ElfRoots.cfg", ".zig-cache/tlc-elf-roots", 0, "Model checking completed. No error has been found.");
+    addListingTlc(b, formal, tla_jar, "formal/ElfRoots.tla", "formal/ElfRoots-broken-type.cfg", ".zig-cache/tlc-elf-roots-type", 12, "Invariant TypeOK is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ElfRoots.tla", "formal/ElfRoots-broken-hyphen.cfg", ".zig-cache/tlc-elf-roots-hyphen", 12, "Invariant HyphenBecomesMin is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ElfRoots.tla", "formal/ElfRoots-broken-plus.cfg", ".zig-cache/tlc-elf-roots-plus", 12, "Invariant PlusBecomesPlus is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ElfRoots.tla", "formal/ElfRoots-broken-dot.cfg", ".zig-cache/tlc-elf-roots-dot", 12, "Invariant DotIsDropped is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ElfRoots.tla", "formal/ElfRoots-broken-software.cfg", ".zig-cache/tlc-elf-roots-software", 12, "Invariant SoftwareFlagIsKept is violated");
+
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/ElfMapModel.lean");
+    addLakeLean(b, formal, &lean_install.step, "ElfMap.lean");
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/ElfMap.lean");
+    for ([_][]const u8{
+        "ElfMap-broken-mapping.lean",
+        "ElfMap-broken-interp.lean",
+        "ElfMap-broken-dynamic.lean",
+        "ElfMap-broken-single.lean",
+    }) |file| addDecideLean(b, formal, &lean_install.step, file);
+    addListingTlc(b, formal, tla_jar, "formal/ElfMap.tla", "formal/ElfMap.cfg", ".zig-cache/tlc-elf-map", 0, "Model checking completed. No error has been found.");
+    addListingTlc(b, formal, tla_jar, "formal/ElfMap.tla", "formal/ElfMap-broken-type.cfg", ".zig-cache/tlc-elf-map-type", 12, "Invariant TypeOK is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ElfMap.tla", "formal/ElfMap-broken-mapping.cfg", ".zig-cache/tlc-elf-map-mapping", 12, "Invariant InspectedFilesLeaveNoMapping is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ElfMap.tla", "formal/ElfMap-broken-interp.cfg", ".zig-cache/tlc-elf-map-interp", 12, "Invariant SecondInterpreterIsRefused is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ElfMap.tla", "formal/ElfMap-broken-dynamic.cfg", ".zig-cache/tlc-elf-map-dynamic", 12, "Invariant SecondDynamicIsRefused is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ElfMap.tla", "formal/ElfMap-broken-single.cfg", ".zig-cache/tlc-elf-map-single", 12, "Invariant OneOfEachHeaderIsAccepted is violated");
+
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/StatusDurationsModel.lean");
+    addLakeLean(b, formal, &lean_install.step, "StatusDurations.lean");
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/StatusDurations.lean");
+    for ([_][]const u8{
+        "StatusDurations-broken-missing.lean",
+        "StatusDurations-broken-invalid.lean",
+        "StatusDurations-broken-known.lean",
+        "StatusDurations-broken-plain.lean",
+        "StatusDurations-broken-steps.lean",
+        "StatusDurations-broken-lines.lean",
+        "StatusDurations-broken-compare.lean",
+    }) |file| addDecideLean(b, formal, &lean_install.step, file);
+    addListingTlc(b, formal, tla_jar, "formal/StatusDurations.tla", "formal/StatusDurations.cfg", ".zig-cache/tlc-status-durations", 0, "Model checking completed. No error has been found.");
+    addListingTlc(b, formal, tla_jar, "formal/StatusDurations.tla", "formal/StatusDurations-broken-type.cfg", ".zig-cache/tlc-status-durations-type", 12, "Invariant TypeOK is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusDurations.tla", "formal/StatusDurations-broken-missing.cfg", ".zig-cache/tlc-status-durations-missing", 12, "Invariant MissingIsDash is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusDurations.tla", "formal/StatusDurations-broken-invalid.cfg", ".zig-cache/tlc-status-durations-invalid", 12, "Invariant InvalidIsNamed is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusDurations.tla", "formal/StatusDurations-broken-known.cfg", ".zig-cache/tlc-status-durations-known", 12, "Invariant KnownKeepsValue is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusDurations.tla", "formal/StatusDurations-broken-plain.cfg", ".zig-cache/tlc-status-durations-plain", 12, "Invariant PlainHasNoSteps is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusDurations.tla", "formal/StatusDurations-broken-steps.cfg", ".zig-cache/tlc-status-durations-steps", 12, "Invariant EveryStepIsListed is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusDurations.tla", "formal/StatusDurations-broken-lines.cfg", ".zig-cache/tlc-status-durations-lines", 12, "Invariant LinesCarryDurations is violated");
+    addListingTlc(b, formal, tla_jar, "formal/StatusDurations.tla", "formal/StatusDurations-broken-compare.cfg", ".zig-cache/tlc-status-durations-compare", 12, "Invariant CompareRefusesDurations is violated");
+
     const comparator_mode = b.option([]const u8, "comparator-mode", "auto, comparator or fallback") orelse "auto";
     if (!std.mem.eql(u8, comparator_mode, "auto") and !std.mem.eql(u8, comparator_mode, "comparator") and !std.mem.eql(u8, comparator_mode, "fallback")) {
         std.debug.print("-Dcomparator-mode must be auto, comparator or fallback, found {s}\n", .{comparator_mode});
@@ -1065,16 +1273,59 @@ pub fn build(b: *std.Build) void {
         smoke_reexec_mod,
     }) |m| {
         const unit = b.addTest(.{ .root_module = m });
-        test_step.dependOn(&b.addRunArtifact(unit).step);
+        const run_unit = b.addRunArtifact(unit);
+        // Zig 0.17.1 deadlocks in the test protocol after this binary reports its metadata.
+        // The process still returns a failing status when a test fails.
+        if (m == pipeline_mod) run_unit.stdio = .inherit;
+        test_step.dependOn(&run_unit.step);
     }
     const fuzz_replay = b.addTest(.{ .root_module = fuzzModule(b, target, optimize, build_options_mod) });
     test_step.dependOn(&b.addRunArtifact(fuzz_replay).step);
+    const locked_replay = b.addTest(.{ .root_module = lockedFuzzModule(b, target, optimize, build_options_mod), .use_llvm = true });
+    test_step.dependOn(&b.addRunArtifact(locked_replay).step);
+    const elf_replay = b.addTest(.{ .root_module = elfFuzzModule(b, target, optimize, build_options_mod), .use_llvm = true });
+    test_step.dependOn(&b.addRunArtifact(elf_replay).step);
+    const durations_replay = b.addTest(.{ .root_module = durationsFuzzModule(b, target, optimize, build_options_mod), .use_llvm = true });
+    test_step.dependOn(&b.addRunArtifact(durations_replay).step);
+    const locked_cli_options = b.addOptions();
+    locked_cli_options.addOptionPath("eb_pipeline", pipeline_exe.getEmittedBin());
+    const locked_cli_mod = b.createModule(.{
+        .root_source_file = b.path("zig/locked_cli.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "locked_cli_options", .module = locked_cli_options.createModule() },
+        },
+    });
+    const run_locked_cli = b.addRunArtifact(b.addTest(.{ .root_module = locked_cli_mod }));
+    test_step.dependOn(&run_locked_cli.step);
+    const durations_cli_options = b.addOptions();
+    durations_cli_options.addOptionPath("eb_pipeline", pipeline_exe.getEmittedBin());
+    const durations_cli_mod = b.createModule(.{
+        .root_source_file = b.path("zig/durations_cli.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "durations_cli_options", .module = durations_cli_options.createModule() },
+        },
+    });
+    const run_durations_cli = b.addRunArtifact(b.addTest(.{ .root_module = durations_cli_mod }));
+    test_step.dependOn(&run_durations_cli.step);
 
     // Debug mode in Zig 0.17.1 can stop the fuzzer with "pcs_len was zero",
     // so the fuzz tests are compiled in safe optimization.
     const fuzz_tests = b.addTest(.{ .root_module = fuzzModule(b, target, .safe, build_options_mod) });
     const run_fuzz_tests = b.addRunArtifact(fuzz_tests);
-    b.step("fuzz-tests", "Run the fuzz tests in safe optimization, fuzzing under --fuzz").dependOn(&run_fuzz_tests.step);
+    const fuzz_step = b.step("fuzz-tests", "Run the fuzz tests in safe optimization, fuzzing under --fuzz");
+    fuzz_step.dependOn(&run_fuzz_tests.step);
+    const locked_fuzz = b.addTest(.{ .root_module = lockedFuzzModule(b, target, .safe, build_options_mod), .use_llvm = true });
+    fuzz_step.dependOn(&b.addRunArtifact(locked_fuzz).step);
+    const elf_fuzz = b.addTest(.{ .root_module = elfFuzzModule(b, target, .safe, build_options_mod), .use_llvm = true });
+    fuzz_step.dependOn(&b.addRunArtifact(elf_fuzz).step);
+    const durations_fuzz = b.addTest(.{ .root_module = durationsFuzzModule(b, target, .safe, build_options_mod), .use_llvm = true });
+    fuzz_step.dependOn(&b.addRunArtifact(durations_fuzz).step);
 
     const fuzz_limit = b.option(u32, "fuzz-limit", "Iterations of zig build fuzz, from 1 to 1000000") orelse 1000;
     if (fuzz_limit == 0 or fuzz_limit > 1_000_000) {

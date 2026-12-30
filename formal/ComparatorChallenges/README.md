@@ -1,8 +1,8 @@
 # Comparator challenges
 
 `formal/ComparatorChallenges/Model.lean` is the shared vocabulary.
-Each challenge module imports it and states its theorems with `sorry`.
-`formal/FuzzInputs.lean` imports the same vocabulary and proves those statements.
+Each challenge module imports this vocabulary and proves each statement independently.
+`formal/FuzzInputs.lean` and `formal/RunLocked.lean` import the same vocabulary and prove those statements.
 [Comparator](https://github.com/leanprover/comparator) checks that both modules state the same theorems and that the solution uses only `propext`, `Quot.sound` and `Classical.choice`.
 
 | Challenge | Theorems |
@@ -14,6 +14,10 @@ Each challenge module imports it and states its theorems with `sorry`.
 | `Leaks.lean` | `rejected_item_releases_argv`, `rejected_item_releases_env`, `accepted_item_hands_over`, `digest_releases_log_text`, `digest_releases_hash_file`, `digest_releases_os_error`, `digest_hands_result`, `duplicate_env_releases_spare_key`, `duplicate_env_releases_replaced_value`, `duplicate_env_keeps_latest` |
 | `Archive.lean` | `gzip_round_trip_agrees`, `gunzip_refuses_non_gzip`, `gunzip_refuses_trailing_bytes` |
 | `Words.lean` | `split_args_keeps_plain_token`, `shell_parse_names_shells`, `lmod_reads_status_document` |
+| `RunLocked.lean` | `locked_accepts_only_matching`, `locked_refuses_difference`, `locked_refuses_input_change`, `unlocked_always_proceeds`, `absent_run_id_adopts_saved`, `given_run_id_stays`, `absent_stamp_adopts_saved`, `given_stamp_stays`, `unlocked_absent_identity_uses_clock`, `saved_record_must_agree`, `either_worker_rendering_matches` |
+| `ElfCheck.lean` | `plain_file_is_ignored`, `malformed_elf_is_refused`, `foreign_interpreter_is_refused`, `eessi_interpreter_is_accepted`, `foreign_library_is_refused`, `origin_library_is_accepted`, `sibling_prefix_is_refused`, `hyphen_becomes_min`, `plus_becomes_plus`, `dot_is_dropped`, `software_flag_is_kept` |
+| `ElfMap.lean` | `inspected_files_leave_no_mapping`, `second_interpreter_is_refused`, `second_dynamic_is_refused`, `one_of_each_header_is_accepted` |
+| `StatusDurations.lean` | `missing_duration_is_a_dash`, `invalid_duration_is_named`, `known_duration_keeps_its_value`, `plain_status_has_no_step_lines`, `durations_list_every_step`, `lines_carry_package_durations`, `compare_refuses_durations` |
 
 Each `.json` file names the challenge module, the solution module, the theorem names and the permitted axioms.
 

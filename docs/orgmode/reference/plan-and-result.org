@@ -19,6 +19,9 @@ An existing file is atomically replaced after the complete plan is written and s
 If the plan cannot be written, no phase command starts and the run exits 1.
 A plan holds every phase, planned or not, in the order a run goes through them, and every command a run would start, with its whole argument vector and environment.
 
+=run --locked FILE= reads that document and runs only when the plan it computes equals it.
+A saved input record must match this run.
+
 #+begin_src bash
 eb-pipeline plan --site site.toml --list build.list --target cpu --build-type production \
     --run-id nightly --log-stamp 20261117_090000 --out plan.json

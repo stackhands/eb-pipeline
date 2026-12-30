@@ -1,0 +1,24 @@
+{
+  "challenge_module": "ComparatorChallenges.RunLocked",
+  "solution_module": "RunLocked",
+  "theorem_names": [
+    "locked_accepts_only_matching",
+    "locked_refuses_difference",
+    "locked_refuses_input_change",
+    "unlocked_always_proceeds",
+    "absent_run_id_adopts_saved",
+    "given_run_id_stays",
+    "absent_stamp_adopts_saved",
+    "given_stamp_stays",
+    "unlocked_absent_identity_uses_clock",
+    "saved_record_must_agree",
+    "either_worker_rendering_matches"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": false
+}

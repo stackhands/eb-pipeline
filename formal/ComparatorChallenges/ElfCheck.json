@@ -1,0 +1,24 @@
+{
+  "challenge_module": "ComparatorChallenges.ElfCheck",
+  "solution_module": "ElfCheck",
+  "theorem_names": [
+    "plain_file_is_ignored",
+    "malformed_elf_is_refused",
+    "foreign_interpreter_is_refused",
+    "eessi_interpreter_is_accepted",
+    "foreign_library_is_refused",
+    "origin_library_is_accepted",
+    "sibling_prefix_is_refused",
+    "hyphen_becomes_min",
+    "plus_becomes_plus",
+    "dot_is_dropped",
+    "software_flag_is_kept"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": false
+}

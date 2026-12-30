@@ -430,7 +430,7 @@ pub const Filesystems = struct {
         .{ .key = "tmp", .ty = "string", .default = "", .required = true, .doc = "EASYBUILD_TMPDIR. `{job_dir}` stands for `job_dir`, which gives each job a directory of its own." },
         .{ .key = "build_path", .ty = "string", .default = "", .required = true, .doc = "EASYBUILD_BUILDPATH. `{target}` expands to the target name, which gives each target a build directory of its own, and `{job_dir}` stands for `job_dir`, which gives each job one; no other placeholder is allowed." },
         .{ .key = "job_dir", .ty = "string", .default = "none", .required = false, .doc = "A directory that each Slurm job has to itself on its node, such as the node-local mount a prolog makes: `{job}` is the job id, which it must hold, and `{user}` the job's user. Each command resolves `{job_dir}` in `build_path` and `tmp` inside its job, from SLURM_JOB_ID and SLURM_JOB_USER (no user database is read), and exits 1 before it starts when the job has no such directory that its user owns and can write to, or when the name is a symbolic link. Needs `scheduler.kind = \"slurm\"`." },
-        .{ .key = "source_paths", .ty = "array of string", .default = "[]", .required = false, .doc = "EASYBUILD_SOURCEPATH and EASYBUILD_SOURCEPATH_DATA entries, joined with `:`. EasyBuild looks for a source in every entry and downloads a missing one into the first; `{target}` expands to the target name, so `{target}` in the first entry gives each target a download directory of its own. A data file uses that same directory. No other placeholder is allowed." },
+        .{ .key = "source_paths", .ty = "array of string", .default = "[]", .required = false, .doc = "EASYBUILD_SOURCEPATH and EASYBUILD_SOURCEPATH_DATA entries, joined with `:`. EasyBuild searches all entries and downloads into the first. Use `{target}/{run_id}` there to separate concurrent downloads. In this path `:` in a run id becomes `~`. Stack file checks omit paths that require a run id." },
         .{ .key = "install_root", .ty = "string", .default = "", .required = true, .doc = "EASYBUILD_INSTALLPATH unless a target sets `site_prefix`." },
         .{ .key = "export_install_vars", .ty = "string", .default = "single", .required = false, .doc = "`single` exports EASYBUILD_INSTALLPATH; `split` exports EASYBUILD_INSTALLPATH_SOFTWARE and EASYBUILD_INSTALLPATH_MODULES from the target's software and modules roots instead." },
         .{ .key = "log_root", .ty = "string", .default = "", .required = true, .doc = "Root of per-run log directories, `<log_root>/<log-stamp>/<target>/`." },
@@ -594,9 +594,42 @@ pub const ForeignInput = struct {
     };
 };
 
+pub const CacheFile = struct {
+    recipe: []const u8,
+    name: []const u8,
+    bytes: u64,
+    sha256: []const u8,
+
+    pub const fields = [_]FieldDoc{
+        .{ .key = "recipe", .ty = "string", .default = "", .required = true, .doc = "Exact easyconfig basename, including .eb, for which the site approves this file." },
+        .{ .key = "name", .ty = "string", .default = "", .required = true, .doc = "Relative name below the EasyBuild source directory." },
+        .{ .key = "bytes", .ty = "integer", .default = "", .required = true, .doc = "Exact size in bytes." },
+        .{ .key = "sha256", .ty = "string", .default = "", .required = true, .doc = "Expected SHA-256 from a trusted source, in lowercase hexadecimal." },
+    };
+};
+
+pub const SourceCache = struct {
+    root: []const u8,
+    tree: []const u8,
+    mode: []const u8 = "read-only",
+    publish_for: []const []const u8 = default_publishers,
+    files: []const CacheFile = &.{},
+
+    pub const default_publishers: []const []const u8 = &.{"production"};
+
+    pub const fields = [_]FieldDoc{
+        .{ .key = "root", .ty = "string", .default = "", .required = true, .doc = "Absolute directory for objects and release views. Keep it outside the EasyBuild search path." },
+        .{ .key = "tree", .ty = "string", .default = "", .required = true, .doc = "Stable release identifier for the view, independent of job names." },
+        .{ .key = "mode", .ty = "string", .default = "read-only", .required = false, .doc = "off, read-only or read-write. Only read-write publishes verified copies." },
+        .{ .key = "publish_for", .ty = "array of string", .default = "[\"production\"]", .required = false, .doc = "Only these build types may publish in read-write mode. Other types verify and restore private copies." },
+        .{ .key = "files", .ty = "array of table", .default = "[]", .required = false, .doc = "Approved recipe inputs. Other downloads stay private." },
+    };
+};
+
 pub const Sources = struct {
     enabled: bool = true,
     prefetch: bool = true,
+    cache: ?SourceCache = null,
     extra_args: []const []const u8 = &.{},
     alloc: ?[]const u8 = null,
     easyconfigs: []const []const u8 = &.{},
@@ -607,6 +640,7 @@ pub const Sources = struct {
     pub const fields = [_]FieldDoc{
         .{ .key = "enabled", .ty = "boolean", .default = "true", .required = false, .doc = "Set false to skip the phase." },
         .{ .key = "prefetch", .ty = "boolean", .default = "true", .required = false, .doc = "Run `eb --fetch --robot` for every list line before building." },
+        .{ .key = "cache", .ty = "table", .default = "none", .required = false, .doc = "Restore approved inputs by digest into a private directory before fetching." },
         .{ .key = "extra_args", .ty = "array of string", .default = "[]", .required = false, .doc = "Extra arguments for the prefetch command, after the line's own. `--disable-robot` drops `--robot`, so a line fetches its own sources only; a line's `--robot=PATH` moves to the front of `--robot-paths`." },
         .{ .key = "alloc", .ty = "string", .default = "phase_defaults.short", .required = false, .doc = "Launch arguments of each prefetch command, such as a partition meant for downloads and a time limit a large bundle's sources fit in; unset, those of the `short` role." },
         .{ .key = "easyconfigs", .ty = "array of string", .default = "[]", .required = false, .doc = "Robot trees passed to `eb-stack stack order` and `stack files` when `--offline-bundle` is set." },
@@ -1302,6 +1336,8 @@ pub const sections = [_]Section{
     .{ .path = "resume", .fields = &Resume.fields },
     .{ .path = "attest", .fields = &Attest.fields },
     .{ .path = "sources", .fields = &Sources.fields },
+    .{ .path = "sources.cache", .fields = &SourceCache.fields },
+    .{ .path = "sources.cache.files[]", .fields = &CacheFile.fields },
     .{ .path = "sources.assets[]", .fields = &OfflineAsset.fields },
     .{ .path = "sources.foreign[]", .fields = &ForeignInput.fields },
     .{ .path = "modules", .fields = &Modules.fields },

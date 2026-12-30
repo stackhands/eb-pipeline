@@ -19,8 +19,10 @@ const plan_mod = @import("plan.zig");
 const tools = @import("tools.zig");
 const native_exec = @import("native_exec.zig");
 const staging_mod = @import("staging.zig");
+const SourceCache = @import("source_cache.zig").Cache;
 const offline_mod = @import("offline.zig");
 const resume_mod = @import("resume.zig");
+const locked_mod = @import("locked.zig");
 const batch_mod = @import("batch.zig");
 const fill_mod = @import("fill.zig");
 const attest_mod = @import("attest.zig");
@@ -138,6 +140,9 @@ pub const RunResult = struct {
     deselected: []const plan_mod.Deselected = &.{},
     message: ?[]const u8 = null,
     interrupted_by: ?[]const u8 = null,
+    /// `--locked` refused this run. No phase started, and no result, metrics
+    /// file or summary is written.
+    lock_refused: bool = false,
 };
 
 /// The units of a shard plan as the one unit of a pulled run, or the reason
@@ -188,6 +193,7 @@ pub const Options = struct {
     resume_prior: ?*const resume_mod.Prior = null,
     resume_refused: ?[]const u8 = null,
     plan_out: ?[]const u8 = null,
+    locked: ?*const locked_mod.Saved = null,
     site_path: ?[]const u8 = null,
     list_path: ?[]const u8 = null,
 };
@@ -207,6 +213,7 @@ fn isInternalHelper(sub: []const u8) bool {
         std.mem.eql(u8, sub, "__rebuild-dispatch") or
         std.mem.eql(u8, sub, "__env0") or
         std.mem.eql(u8, sub, "__inventory-emit") or
+        std.mem.eql(u8, sub, "__elf-check") or
         std.mem.eql(u8, sub, "run-batch") or
         std.mem.eql(u8, sub, "run-fill");
 }
@@ -1593,6 +1600,18 @@ pub fn run(
         },
     };
 
+    if (opts.locked) |sv| {
+        switch (try locked_mod.check(a, sv, p, lines, opts.shard_units, &plan, env_map, envp)) {
+            .ok => {},
+            .err => |f| {
+                st.res.message = f.msg;
+                st.res.exit_code = f.code;
+                st.res.lock_refused = true;
+                return st.res;
+            },
+        }
+    }
+
     // 3. Dry run
     const resume_preview = opts.dry_run and opts.resume_prior != null;
     if (opts.dry_run and !resume_preview) {
@@ -2117,6 +2136,18 @@ pub fn run(
             }
         }
 
+        const source_cache: ?SourceCache = if (sources_conf.cache) |conf|
+            SourceCache.open(a, conf, spaths, p.scope.buildName()) catch |err| {
+                const msg = try std.fmt.allocPrint(a, "cannot open source cache {s}: {s}", .{ conf.root, @errorName(err) });
+                logPhase("ERROR", "sources", target, msg);
+                try st.addPhase(a, "sources", "failed", eb.Exit.failed, msg);
+                st.res.message = msg;
+                return finishState(a, &st, eb.Exit.failed);
+            }
+        else
+            null;
+        defer if (source_cache) |*cache| cache.close();
+
         var any_failed = false;
         var bundle_lines: std.ArrayList(list_mod.ListLine) = .empty;
         for (units) |u| try bundle_lines.appendSlice(a, u.lines);
@@ -2189,6 +2220,9 @@ pub fn run(
             if (skip.contains(u.name) and p.offline_bundle == null) continue;
             for (u.lines, ss) |l, s| {
                 makeRouteDirs(a, p, u.role, "sources");
+                var invalid_probe = false;
+                const direct = [_][]const u8{l.easyconfig};
+                var selected: []const []const u8 = &direct;
                 const ex: Exec = step: {
                     const made: plan_mod.Result(Cmd) = if (p.offline_bundle != null)
                         try p.prefetchCmd(a, l, s, u.role)
@@ -2214,7 +2248,15 @@ pub fn run(
                             st.res.message = try std.fmt.allocPrint(a, "cannot read {s}: {s}", .{ pex.log, detail });
                             return finishState(a, &st, eb.Exit.failed);
                         };
-                        const parsed_recipes = try plan_mod.missingRecipes(a, output);
+                        const parsed_recipes = plan_mod.missingRecipes(a, output) catch |err| switch (err) {
+                            error.IncompleteProbe => {
+                                invalid_probe = true;
+                                var failed = pex;
+                                failed.code = eb.Exit.failed;
+                                break :step failed;
+                            },
+                            else => return err,
+                        };
                         var recipes: std.ArrayList([]const u8) = .empty;
                         try recipes.appendSlice(a, parsed_recipes);
                         if (plan_mod.lineForces(l) and !containsStr(recipes.items, l.easyconfig)) {
@@ -2238,6 +2280,7 @@ pub fn run(
                             }
                             continue;
                         }
+                        selected = recipes.items;
                         break :blk try p.fetchMissingCmd(a, l, s, u.role, recipes.items);
                     };
 
@@ -2252,6 +2295,14 @@ pub fn run(
                         const search = try sg.searchPath(a, spaths);
                         try cmd.env.put(a, "EASYBUILD_SOURCEPATH", search);
                         try cmd.env.put(a, "EASYBUILD_SOURCEPATH_DATA", search);
+                    }
+                    if (source_cache) |*cache| {
+                        if (try cache.apply(a, selected, .restore)) |msg| {
+                            logPhase("ERROR", "sources", target, msg);
+                            try st.addPhase(a, "sources", "failed", eb.Exit.failed, msg);
+                            st.res.message = msg;
+                            return finishState(a, &st, eb.Exit.failed);
+                        }
                     }
                     const fetch_log = try std.fs.path.join(a, &.{ log_dir, try std.fmt.allocPrint(a, "{s}.fetch.log", .{s}) });
                     break :step switch (try st.exec(a, "sources", &cmd, &env, unset_env, fetch_log, env_map)) {
@@ -2282,7 +2333,11 @@ pub fn run(
                 if (ex.code != 0) {
                     any_failed = true;
                     try fetch_failed.append(a, s);
-                    logPhase("ERROR", "sources", target, try std.fmt.allocPrint(a, "{s}: fetch exited {d}", .{ s, ex.code }));
+                    const msg = if (invalid_probe)
+                        try std.fmt.allocPrint(a, "{s}: incomplete --missing-modules report in {s}", .{ s, ex.log })
+                    else
+                        try std.fmt.allocPrint(a, "{s}: fetch exited {d}", .{ s, ex.code });
+                    logPhase("ERROR", "sources", target, msg);
                     try st.lines.append(a, .{
                         .easyconfig = l.easyconfig,
                         .unit = u.name,
@@ -2290,17 +2345,25 @@ pub fn run(
                         .status = "failed",
                         .exit_code = ex.code,
                         .log = ex.log,
-                        .note = "source fetch failed; line not built",
+                        .note = if (invalid_probe) msg else "source fetch failed; line not built",
                         .duration_seconds = seconds(ex.elapsed_ns),
                     });
                     st.failed = true;
                 }
                 if (staging) |*sg| {
-                    const sg_err: ?[]u8 = if (ex.code == 0) switch (try sg.promote(a)) {
+                    const invalid = if (ex.code == 0 and source_cache != null)
+                        try source_cache.?.checkFetch(a, selected, sg.dir)
+                    else
+                        null;
+                    const sg_err: ?[]u8 = if (invalid != null) invalid else if (ex.code == 0) switch (try sg.promote(a)) {
                         .ok => null,
                         .err => |e| e,
                     } else try sg.clear(a);
-                    if (sg_err) |msg| {
+                    const cache_err = if (sg_err == null and ex.code == 0 and source_cache != null)
+                        try source_cache.?.apply(a, selected, .publish)
+                    else
+                        null;
+                    if (sg_err orelse cache_err) |msg| {
                         logPhase("ERROR", "sources", target, msg);
                         try st.addPhase(a, "sources", "failed", eb.Exit.failed, msg);
                         st.res.message = msg;
@@ -2807,7 +2870,7 @@ pub fn run(
     }
 
     // 20. Verification phase (package-plan --verify)
-    if (p.package_plan_input != null and p.verify_package_plan) {
+    if (p.package_plan_input != null and (p.verify_package_plan or p.verify_elf)) {
         switch (try p.verificationCmds(a)) {
             .ok => |cmds| {
                 if (!st.failed and !st.refused and !st.pending) {

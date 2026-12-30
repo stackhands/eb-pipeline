@@ -86,6 +86,7 @@ fn isInternalHelper(sub: []const u8) bool {
         std.mem.eql(u8, sub, "__rebuild-dispatch") or
         std.mem.eql(u8, sub, "__env0") or
         std.mem.eql(u8, sub, "__inventory-emit") or
+        std.mem.eql(u8, sub, "__elf-check") or
         std.mem.eql(u8, sub, "run-batch") or
         std.mem.eql(u8, sub, "run-fill");
 }
