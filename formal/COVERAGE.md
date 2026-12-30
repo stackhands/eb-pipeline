@@ -1388,3 +1388,41 @@ Each of those nine property configs checks `TypeOK` before its property.
 `formal/ComparatorChallenges/RunDefaultPull.lean` states and proves the five theorems of `formal/RunDefaultPull.lean`.
 `formal/ComparatorChallenges/StampType.lean` states and proves the five theorems of `formal/StampType.lean`.
 The definitions of those four files are in `formal/ComparatorChallenges/CheckOrderModel.lean`, `formal/ComparatorChallenges/ResultDurationModel.lean`, `formal/ComparatorChallenges/RunDefaultPullModel.lean` and `formal/ComparatorChallenges/StampTypeModel.lean`.
+
+`formal/FuzzSeeds.lean` covers `raw`, `pair`, `checkFile` and `checkDir` in `zig/fuzz_corpus.zig`.
+It also covers `gateRuns` in `build.zig`.
+`moved_seed_keeps_bytes` says a seed moved from a corpus file into source keeps its bytes.
+`moved_seed_is_in_source` says the moved seed is stored in source.
+`moved_seeds_keep_their_order` says moved seeds replay in their old order and `pair` frames its two seeds in the order given.
+`binary_name_refused` says `checkFile` refuses a binary name.
+`binary_content_refused` says `checkFile` refuses binary content.
+`other_entry_refused` says `checkDir` refuses a directory, a symlink and every other entry besides a regular file.
+`plain_file_accepted` says `checkFile` and `checkDir` accept plain-text files under plain names.
+`every_run_waits_for_corpus` says no test run starts when a corpus entry is refused.
+`formal/ComparatorChallenges/FuzzSeeds.lean` states the same eight theorems with their proofs.
+Each of the eight `formal/FuzzSeeds-broken-*.lean` files changes one definition and keeps one theorem.
+Lean 4 rejects each of those files because `decide` finds that theorem false.
+
+`formal/FuzzSeeds.tla` follows the move of two seeds into source, the scan of one or two corpus entries and the start of two test runs.
+The scan stops at the first entry it refuses, as `checkDir` does.
+`SeedsKept` says the seeds stored in source are the seeds of the old corpus files.
+`OrderKept` says those seeds stay in their old order.
+`BinaryNameRefused` says the scan refuses a corpus with a binary name.
+`BinaryContentRefused` says the scan refuses a corpus with binary content.
+`OtherEntryRefused` says the scan refuses a corpus with an entry other than a regular file.
+`EveryRunGated` says a test run starts only after the scan, and only when every corpus entry is plain text.
+`formal/FuzzSeeds.cfg` satisfies `TypeOK` and these six properties.
+The model checker finds 40 initial states, 148 generated states and 144 distinct states.
+The depth of that search is 7.
+`formal/FuzzSeeds-broken-type.cfg` violates `TypeOK`.
+`formal/FuzzSeeds-broken-bytes.cfg` violates `SeedsKept`.
+`formal/FuzzSeeds-broken-order.cfg` violates `OrderKept`.
+`formal/FuzzSeeds-broken-name.cfg` violates `BinaryNameRefused`.
+`formal/FuzzSeeds-broken-content.cfg` violates `BinaryContentRefused`.
+`formal/FuzzSeeds-broken-other.cfg` violates `OtherEntryRefused`.
+`formal/FuzzSeeds-broken-gate.cfg` violates `EveryRunGated`.
+Each of those six property configs checks `TypeOK` before its property.
+
+`formal/ComparatorChallenges/StatusLines.lean` states the eleven theorems with their proofs of `formal/StatusLines.lean`.
+`formal/ComparatorChallenges/StatusLineCount.lean` states the nine theorems with their proofs of `formal/StatusLineCount.lean`.
+The definitions of those two files are in `formal/ComparatorChallenges/StatusLinesModel.lean` and `formal/ComparatorChallenges/StatusLineCountModel.lean`.

@@ -23,6 +23,9 @@ Each challenge module imports this vocabulary and proves each statement independ
 | `RunDefaultPull.lean` | `static_units_stay`, `unsharded_units_stay`, `a_schedule_is_pulled_by_default`, `the_default_never_refuses`, `the_default_pulls_only_a_plan_it_can` |
 | `StampType.lean` | `listed_directory_stays`, `listed_file_leaves`, `listed_link_leaves`, `unknown_uses_stat`, `unknown_stat_failure` |
 | `EnvDiff.lean` | `diff_lists_exactly_the_changed_names`, `unchanged_names_are_absent`, `plain_changes_keep_both_values`, `secret_values_are_withheld`, `plain_result_has_no_env_diff`, `env_diff_needs_a_live_result`, `secret_segments_withhold_names`, `longer_segments_keep_names`, `url_user_part_has_no_end_byte` |
+| `StatusLines.lean` | `success_is_not_a_line`, `other_statuses_are_lines`, `lines_keep_package_order`, `plain_text_has_no_package_lines`, `unreadable_summary_has_no_package_lines`, `json_stays_one_document`, `json_lines_are_the_unfinished_packages`, `json_without_lines_keeps_every_package`, `unreadable_run_is_a_problem`, `selection_ignores_lines`, `target_lines_stay_on_that_target` |
+| `StatusLineCount.lean` | `lines_match_unfinished`, `flag_off_lists_zero`, `unreadable_lists_zero`, `success_adds_zero`, `other_adds_one`, `partition_three`, `text_matches_json`, `unfinished_at_most_length`, `counts_partition_all` |
+| `FuzzSeeds.lean` | `moved_seed_keeps_bytes`, `moved_seed_is_in_source`, `moved_seeds_keep_their_order`, `binary_name_refused`, `binary_content_refused`, `other_entry_refused`, `plain_file_accepted`, `every_run_waits_for_corpus` |
 
 Each `.json` file names the challenge module, the solution module, the theorem names and the permitted axioms.
 

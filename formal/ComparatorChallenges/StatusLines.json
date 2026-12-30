@@ -1,0 +1,24 @@
+{
+  "challenge_module": "ComparatorChallenges.StatusLines",
+  "solution_module": "StatusLines",
+  "theorem_names": [
+    "success_is_not_a_line",
+    "other_statuses_are_lines",
+    "lines_keep_package_order",
+    "plain_text_has_no_package_lines",
+    "unreadable_summary_has_no_package_lines",
+    "json_stays_one_document",
+    "json_lines_are_the_unfinished_packages",
+    "json_without_lines_keeps_every_package",
+    "unreadable_run_is_a_problem",
+    "selection_ignores_lines",
+    "target_lines_stay_on_that_target"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": false
+}
