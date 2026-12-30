@@ -1468,3 +1468,46 @@ Each of those seven property configs checks `TypeOK` before its property.
 `formal/ComparatorChallenges/StatusCompare.lean` states the eleven theorems of `formal/StatusCompare.lean` with their proofs.
 `formal/ComparatorChallenges/WorkerLines.lean` states the nine theorems of `formal/WorkerLines.lean` with their proofs.
 The definitions of those two files are in `formal/ComparatorChallenges/StatusCompareModel.lean` and `formal/ComparatorChallenges/WorkerLinesModel.lean`.
+
+`formal/SiteApproval.lean` covers `parse`, `listed` and `check` in `zig/site_approval.zig` and `loadText` in `zig/site.zig`.
+It also covers `approveSite`, `loadSiteText`, `runGates` and `cmdRun` in `zig/eb_pipeline.zig`.
+Each theorem ranges over three site file contents, six approval lists and three contents that the file can take after it was read.
+`approves` and `isMalformed` state the expected answers and call neither `parse` nor `listed`.
+`Body` and `Listing` each have a `Decidable` instance for a statement over every constructor, which `decide` needs.
+In these theorems a run starts when the approval check lets it pass, and no other error is represented.
+`only_approved_bytes_run` says that with `--site-approvals` a run starts only when a well-formed list names the digest of the bytes read.
+`approved_bytes_run` says that with `--site-approvals` a run starts whenever a well-formed list names that digest.
+`unlisted_bytes_are_refused` says that with `--site-approvals` a well-formed list without that digest, an empty list included, gives the refusal.
+`malformed_list_is_a_usage_error` says that with `--site-approvals` a malformed line, before or after an entry, gives the usage error.
+`run_uses_the_checked_bytes` says that with `--site-approvals` the pre-start checks and the plan use the bytes that were checked, whichever of the three contents the file takes later.
+`later_edits_do_not_change_the_outcome` says that with `--site-approvals` the outcome stays the same for any two of those later contents.
+`without_the_flag_nothing_is_checked` says that without `--site-approvals` the run starts, whatever the list says.
+`formal/ComparatorChallenges/SiteApproval.lean` states the same seven theorems with their proofs.
+Each of the seven `formal/SiteApproval-broken-*.lean` files changes one definition and keeps one theorem.
+Lean 4 rejects each of those files because `decide` finds that theorem false.
+
+`formal/SiteApproval.tla` follows `run` as it reads the site file, checks its digest, runs the pre-start checks and computes the plan.
+Another writer can replace the file once after it was read.
+In these properties a run starts when it reaches the end of the plan step, and the approval check is the only reason to stop.
+`OnlyApprovedRuns` says that with `--site-approvals` every byte string the pre-start checks or the plan use has a digest in a well-formed list.
+`ApprovedRuns` says that with `--site-approvals` a run whose checked bytes a well-formed list names ends with the run started.
+`UnlistedRefused` says that with `--site-approvals` a well-formed list without the digest of the checked bytes ends the run with exit 78.
+`MalformedIsUsage` says that with `--site-approvals` a malformed list ends the run with exit 2 before the pre-start checks and the plan.
+`SameBytesUsed` says that with `--site-approvals` the pre-start checks and the plan use the bytes that were checked.
+`CheckBeforeUse` says that with `--site-approvals` neither the pre-start checks nor the plan use any bytes before the check has passed.
+`DefaultUnchecked` says that without `--site-approvals` the run starts and is never stopped by the approval check.
+`formal/SiteApproval.cfg` satisfies `TypeOK` and these seven properties.
+The model checker finds 48 initial states, 662 generated states and 474 distinct states.
+The depth of that search is 6.
+`formal/SiteApproval-broken-type.cfg` violates `TypeOK`.
+`formal/SiteApproval-broken-unapproved.cfg` violates `OnlyApprovedRuns`.
+`formal/SiteApproval-broken-refuse-all.cfg` violates `ApprovedRuns`.
+`formal/SiteApproval-broken-no-refusal.cfg` violates `UnlistedRefused`.
+`formal/SiteApproval-broken-skip-bad.cfg` violates `MalformedIsUsage`.
+`formal/SiteApproval-broken-reread.cfg` violates `SameBytesUsed`.
+`formal/SiteApproval-broken-early-gate.cfg` violates `CheckBeforeUse`.
+`formal/SiteApproval-broken-always-on.cfg` violates `DefaultUnchecked`.
+Each of those seven property configs checks `TypeOK` before its property.
+
+`formal/ComparatorChallenges/LockOpen.lean` states the twenty theorems of `formal/LockOpen.lean` with their proofs.
+The definitions of that file are in `formal/ComparatorChallenges/LockOpenModel.lean`.

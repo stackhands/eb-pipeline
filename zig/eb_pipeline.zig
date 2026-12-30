@@ -42,6 +42,7 @@ const completions_mod = @import("completions.zig");
 const run_mod = @import("run.zig");
 const locked_mod = @import("locked.zig");
 const env_diff_mod = @import("env_diff.zig");
+const approval_mod = @import("site_approval.zig");
 const elf_check = @import("elf_check.zig");
 const watch_mod = @import("watch.zig");
 const eessi_mod = @import("eessi.zig");
@@ -447,8 +448,56 @@ fn loadValidSite(a: Allocator, path: []const u8, lists_dir: ?[]const u8, env_map
     return loadValidSiteFor(a, path, lists_dir, null, env_map);
 }
 
+/// Parse `pinned`, the approved bytes of the site file, when it is set.
+/// Otherwise read `path`.
+fn loadSiteText(a: Allocator, path: []const u8, pinned: ?[]const u8, build_type: ?[]const u8, env_map: zc.env.Env) !site_mod.ParseResult {
+    if (pinned) |text| return site_mod.loadText(a, text, env_map, build_type);
+    return site_mod.loadFor(a, path, env_map, build_type);
+}
+
+const ApprovedSite = union(enum) {
+    ok: []const u8,
+    err: struct { code: u8, msg: []const u8 },
+};
+
+/// Read the site file once and return its bytes when the approval list at
+/// `list` names their SHA-256.
+fn approveSite(a: Allocator, list: []const u8, path: []const u8) !ApprovedSite {
+    const shown_list = try eb.displayLossy(a, list);
+    const text = eb.readRegularFile(a, list, approval_mod.max_list_bytes) catch |err| {
+        const detail = switch (err) {
+            error.StreamTooLong => "file exceeds size limit",
+            error.OutOfMemory => return error.OutOfMemory,
+            else => |se| try eb.formatOsError(a, se),
+        };
+        return .{ .err = .{ .code = eb.Exit.usage, .msg = try std.fmt.allocPrint(a, "cannot read --site-approvals {s}: {s}", .{ shown_list, detail }) } };
+    };
+    const approved = switch (try approval_mod.parse(a, text)) {
+        .ok => |d| d,
+        .bad_line => |n| return .{ .err = .{
+            .code = eb.Exit.usage,
+            .msg = try std.fmt.allocPrint(a, "--site-approvals {s}: line {d} is not a lowercase SHA-256 digest, alone or followed by two spaces or \" *\" and a label", .{ shown_list, n }),
+        } },
+    };
+    const bytes = switch (try site_mod.readText(a, path)) {
+        .ok => |t| t,
+        .err => |m| return .{ .err = .{ .code = eb.Exit.usage, .msg = m } },
+    };
+    switch (approval_mod.check(approved, bytes)) {
+        .approved => |same| return .{ .ok = same },
+        .refused => |d| return .{ .err = .{
+            .code = eb.Exit.refused,
+            .msg = try std.fmt.allocPrint(a, "site file {s} is not approved: SHA-256 {s} is not in {s}", .{ try eb.displayLossy(a, path), &d, shown_list }),
+        } },
+    }
+}
+
 fn loadValidSiteFor(a: Allocator, path: []const u8, lists_dir: ?[]const u8, build_type: ?[]const u8, env_map: zc.env.Env) !LoadSiteResult {
-    const s = switch (try site_mod.loadFor(a, path, env_map, build_type)) {
+    return loadValidSiteText(a, path, null, lists_dir, build_type, env_map);
+}
+
+fn loadValidSiteText(a: Allocator, path: []const u8, pinned: ?[]const u8, lists_dir: ?[]const u8, build_type: ?[]const u8, env_map: zc.env.Env) !LoadSiteResult {
+    const s = switch (try loadSiteText(a, path, pinned, build_type, env_map)) {
         .ok => |st| st,
         .err => |m| return .{ .err = .{ .code = eb.Exit.usage, .msg = m } },
     };
@@ -829,6 +878,7 @@ fn checkLicenceInstalled(a: Allocator, s: *const schema.Site, raw_roots: []const
 
 const CheckArgs = struct {
     site_path: ?[]const u8 = null,
+    site_bytes: ?[]const u8 = null,
     lists_dir: ?[]const u8 = null,
     probe_tools: bool = false,
     list_path: ?[]const u8 = null,
@@ -845,13 +895,13 @@ const CheckArgs = struct {
 fn runCheck(a: Allocator, ca: CheckArgs, env_map: zc.env.Env, envp: zc.proc.Envp) !u8 {
     var loaded_site: ?schema.Site = null;
     if (ca.site_path) |sp| {
-        const s = switch (try loadValidSiteFor(a, sp, ca.lists_dir, null, env_map)) {
+        const s = switch (try loadValidSiteText(a, sp, ca.site_bytes, ca.lists_dir, null, env_map)) {
             .ok => |st| st,
             .err => |e| return failWith(e.code, e.msg),
         };
         // Each build type is the file as its runs read it.
         for (s.build_types.entries) |ent| {
-            switch (try loadValidSiteFor(a, sp, ca.lists_dir, ent.key, env_map)) {
+            switch (try loadValidSiteText(a, sp, ca.site_bytes, ca.lists_dir, ent.key, env_map)) {
                 .ok => {},
                 .err => |e| return failWith(e.code, e.msg),
             }
@@ -1255,6 +1305,7 @@ fn nameTheEnvironment(a: Allocator, site_name: []const u8, keep: []const []const
 fn runGates(
     a: Allocator,
     site_path: []const u8,
+    site_bytes: ?[]const u8,
     verify_install: bool,
     licences: bool,
     built_sources: bool,
@@ -1262,7 +1313,7 @@ fn runGates(
     envp: zc.proc.Envp,
 ) !?u8 {
     if (verify_install) {
-        const c = try runInstall(a, site_path, true, &.{}, env_map);
+        const c = try runInstall(a, site_path, site_bytes, true, &.{}, env_map);
         if (c != eb.Exit.ok) {
             eb.logPrint("ERROR [run] -: install --verify exited {d}; the run is refused", .{c});
             return eb.Exit.refused;
@@ -1271,6 +1322,7 @@ fn runGates(
     if (!(licences or built_sources)) return null;
     const c = try runCheck(a, .{
         .site_path = site_path,
+        .site_bytes = site_bytes,
         .licences = licences,
         .built_sources = if (built_sources) false else null,
     }, env_map, envp);
@@ -1774,6 +1826,7 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
     var summary_path: ?[]const u8 = null;
     var resume_result: ?[]const u8 = null;
     var locked_path: ?[]const u8 = null;
+    var approvals_path: ?[]const u8 = null;
     var verify_install = false;
     var check_licences = false;
     var check_built_sources = false;
@@ -1783,7 +1836,7 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
     while (i < args.len) : (i += 1) {
         const arg = args[i];
         if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
-            _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline run [OPTIONS] --site <SITE> --target <TARGET> --build-type <BUILD_TYPE>\n\nOptions:\n      --site <SITE>              Site file [env: EB_PIPELINE_SITE=]\n      --list <LIST>              Build list or easystack [env: EB_PIPELINE_LIST=]\n      --package-plan <DIR>       Package plan directory\n      --verify-package-plan      Verify package plan checksums\n      --target <TARGET>          Target name [env: EB_PIPELINE_TARGET=]\n      --build-type <BUILD_TYPE>  Build type [env: EB_PIPELINE_BUILD_TYPE=]\n      --run-id <RUN_ID>          Run identifier [env: EB_PIPELINE_RUN_ID=]\n      --log-stamp <LOG_STAMP>    Log directory stamp [env: EB_PIPELINE_LOG_STAMP=]\n      --result <FILE>            Write run result JSON to FILE\n      --env-diff                 Record the environment changes of the site and each phase in --result, with secret values withheld\n      --plan-out <FILE>          Write plan JSON to FILE before running\n      --locked <PLAN>            Run only the plan saved in PLAN; exit 78 and write nothing when the plan or input record differs\n      --metrics-file <FILE>      Write Prometheus metrics textfile to FILE\n      --shard-plan <DIR>         Precomputed shard plan directory\n      --pull                     Build the --shard-plan through a node agent that pulls tasks; a plan that cannot be pulled is refused\n      --static                   Build a shard plan as its units; without it a plan with schedule.json is pulled\n      --dry-run                  Print planned commands without executing; with --resume-result, print a resume preview\n      --oom-preflight            Check for known OOM recipes before building\n      --node <SPEC>              Node memory spec for --oom-preflight\n      --summary <FILE>           Append one row per line of the result to FILE\n      --resume-result <FILE>     Resume from a previous run result JSON; with --dry-run, print a resume preview\n      --verify-install           Verify installed binaries before starting\n      --check-licences           Run check --licences before starting\n      --check-built-sources      Run check --built-sources before starting\n      --offline-bundle <DIR>     Offline bundle directory\n      --require-offline          Refuse to run without an offline bundle\n      --force <EASYCONFIG>       Add -f to lines starting with this easyconfig name\n  -h, --help                     Print help\n");
+            _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline run [OPTIONS] --site <SITE> --target <TARGET> --build-type <BUILD_TYPE>\n\nOptions:\n      --site <SITE>              Site file [env: EB_PIPELINE_SITE=]\n      --site-approvals <FILE>    Run only when FILE lists the SHA-256 of the site file; exit 78 and write no output file when it does not\n      --list <LIST>              Build list or easystack [env: EB_PIPELINE_LIST=]\n      --package-plan <DIR>       Package plan directory\n      --verify-package-plan      Verify package plan checksums\n      --target <TARGET>          Target name [env: EB_PIPELINE_TARGET=]\n      --build-type <BUILD_TYPE>  Build type [env: EB_PIPELINE_BUILD_TYPE=]\n      --run-id <RUN_ID>          Run identifier [env: EB_PIPELINE_RUN_ID=]\n      --log-stamp <LOG_STAMP>    Log directory stamp [env: EB_PIPELINE_LOG_STAMP=]\n      --result <FILE>            Write run result JSON to FILE\n      --env-diff                 Record the environment changes of the site and each phase in --result, with secret values withheld\n      --plan-out <FILE>          Write plan JSON to FILE before running\n      --locked <PLAN>            Run only the plan saved in PLAN; exit 78 and write nothing when the plan or input record differs\n      --metrics-file <FILE>      Write Prometheus metrics textfile to FILE\n      --shard-plan <DIR>         Precomputed shard plan directory\n      --pull                     Build the --shard-plan through a node agent that pulls tasks; a plan that cannot be pulled is refused\n      --static                   Build a shard plan as its units; without it a plan with schedule.json is pulled\n      --dry-run                  Print planned commands without executing; with --resume-result, print a resume preview\n      --oom-preflight            Check for known OOM recipes before building\n      --node <SPEC>              Node memory spec for --oom-preflight\n      --summary <FILE>           Append one row per line of the result to FILE\n      --resume-result <FILE>     Resume from a previous run result JSON; with --dry-run, print a resume preview\n      --verify-install           Verify installed binaries before starting\n      --check-licences           Run check --licences before starting\n      --check-built-sources      Run check --built-sources before starting\n      --offline-bundle <DIR>     Offline bundle directory\n      --require-offline          Refuse to run without an offline bundle\n      --force <EASYCONFIG>       Add -f to lines starting with this easyconfig name\n  -h, --help                     Print help\n");
             return eb.Exit.ok;
         } else if (matchFlagName(arg, "--site")) {
             site_path = takeFlagVal(args, &i, "--site") orelse return failUsage("--site requires a value");
@@ -1817,6 +1870,11 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
             plan_out = takeFlagVal(args, &i, "--plan-out") orelse return failUsage("--plan-out requires a value");
         } else if (matchFlagName(arg, "--locked")) {
             locked_path = takeFlagVal(args, &i, "--locked") orelse return failUsage("--locked requires a value");
+        } else if (matchFlagName(arg, "--site-approvals")) {
+            const ap = takeFlagVal(args, &i, "--site-approvals") orelse return failUsage("--site-approvals requires a value");
+            if (approvals_path != null) return failUsage("--site-approvals is given more than once");
+            if (ap.len == 0) return failUsage("--site-approvals must name a file");
+            approvals_path = ap;
         } else if (matchFlagName(arg, "--metrics-file")) {
             metrics_file = takeFlagVal(args, &i, "--metrics-file") orelse return failUsage("--metrics-file requires a value");
         } else if (matchFlagName(arg, "--shard-plan")) {
@@ -1881,6 +1939,26 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
     const tn = target_name orelse return failUsage("the following required arguments were not provided:\n  --target <TARGET>");
     const bt = build_type orelse return failUsage("the following required arguments were not provided:\n  --build-type <BUILD_TYPE>");
 
+    var site_bytes: ?[]const u8 = null;
+    if (approvals_path) |ap| {
+        const approval_inputs = [_]eb.NamedInput{
+            .{ .option = "--site-approvals", .path = ap },
+        };
+        const outputs = [_]eb.NamedInput{
+            .{ .option = "--plan-out", .path = plan_out },
+            .{ .option = "--result", .path = result_path },
+            .{ .option = "--metrics-file", .path = metrics_file },
+            .{ .option = "--summary", .path = summary_path },
+        };
+        for (outputs) |o| {
+            if (try eb.refuseOutputAlias(a, o.option, o.path, &approval_inputs)) |e| return failUsage(e);
+        }
+        switch (try approveSite(a, ap, sp)) {
+            .ok => |bytes| site_bytes = bytes,
+            .err => |e| return failWith(e.code, e.msg),
+        }
+    }
+
     var saved_plan: ?locked_mod.Saved = null;
     var gates: ?PendingGates = null;
     if (locked_path) |lp| {
@@ -1890,7 +1968,7 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
             .err => |f| return failWith(f.code, f.msg),
         }
         gates = .{ .verify_install = verify_install, .licences = check_licences, .built_sources = check_built_sources };
-    } else if (try runGates(a, sp, verify_install, check_licences, check_built_sources, env_map, envp)) |refused| {
+    } else if (try runGates(a, sp, site_bytes, verify_install, check_licences, check_built_sources, env_map, envp)) |refused| {
         return refused;
     }
 
@@ -1898,6 +1976,7 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
     const code = try cmdRunInner(
         a,
         sp,
+        site_bytes,
         list_path,
         pkg_plan_path,
         verify_pkg_plan,
@@ -1944,6 +2023,7 @@ const PendingGates = struct {
 fn cmdRunInner(
     a: Allocator,
     sp: []const u8,
+    site_bytes: ?[]const u8,
     list_path: ?[]const u8,
     pkg_plan_path: ?[]const u8,
     verify_pkg_plan: bool,
@@ -2025,7 +2105,7 @@ fn cmdRunInner(
         }
     }
 
-    var s = switch (try site_mod.loadFor(a, sp, env_map, bt)) {
+    var s = switch (try loadSiteText(a, sp, site_bytes, bt, env_map)) {
         .ok => |st| st,
         .err => |m| return failUsage(m),
     };
@@ -2178,6 +2258,7 @@ fn cmdRunInner(
         .scope = .{
             .site = &s,
             .site_file = try siteFileCanonical(a, sp),
+            .site_bytes = site_bytes,
             .target = target,
             .build_type = bt,
             .run_id = eff_run_id,
@@ -2250,7 +2331,7 @@ fn cmdRunInner(
             .err => |f| return failWith(f.code, f.msg),
         }
         if (gates) |g| {
-            if (try runGates(a, sp, g.verify_install, g.licences, g.built_sources, env_map, envp)) |refused| {
+            if (try runGates(a, sp, site_bytes, g.verify_install, g.licences, g.built_sources, env_map, envp)) |refused| {
                 return refused;
             }
         }
@@ -3271,8 +3352,8 @@ fn installLogCb(_: ?*anyopaque, msg: []const u8) void {
     eb.logPrint("INFO [install] -: {s}", .{msg});
 }
 
-fn runInstall(a: Allocator, site_path: []const u8, verify: bool, only: []const []const u8, env_map: zc.env.Env) !u8 {
-    const s = switch (try loadValidSite(a, site_path, null, env_map)) {
+fn runInstall(a: Allocator, site_path: []const u8, site_bytes: ?[]const u8, verify: bool, only: []const []const u8, env_map: zc.env.Env) !u8 {
+    const s = switch (try loadValidSiteText(a, site_path, site_bytes, null, null, env_map)) {
         .ok => |st| st,
         .err => |e| return failWith(e.code, e.msg),
     };
@@ -3315,7 +3396,7 @@ fn cmdInstall(a: Allocator, args: []const []const u8, env_map: zc.env.Env) !u8 {
         }
     }
     const sp = site_path orelse return failUsage("the following required arguments were not provided:\n  --site <SITE>");
-    return runInstall(a, sp, verify, only.items, env_map);
+    return runInstall(a, sp, null, verify, only.items, env_map);
 }
 
 // ---------- Subcommand: exec (hidden node steps) ----------
@@ -4063,6 +4144,128 @@ test "run --locked compares the plan before resume, gates and output files" {
     try absent(attest_result);
 }
 
+fn runWith(a: Allocator, head: []const []const u8, tail: []const []const u8, env_map: zc.env.Env, envp: zc.proc.Envp) !u8 {
+    var args: std.ArrayList([]const u8) = .empty;
+    try args.appendSlice(a, head);
+    try args.appendSlice(a, tail);
+    return cmdRun(a, args.items, env_map, envp);
+}
+
+test "run --site-approvals refuses an unlisted site file before gates and output files" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const envp: zc.proc.Envp = @ptrCast(std.c.environ);
+    const env_map = zc.env.Env.fromEnvp(envp);
+
+    const root = try std.fmt.allocPrint(a, "/tmp/eb-pipeline-site-approvals-{d}-{d}", .{ linux.getpid(), eb.monoNanos() });
+    defer eb.removeTree(a, root);
+    try native_exec.mkdirAllNative(a, try std.fs.path.join(a, &.{ root, "logs" }));
+    try native_exec.mkdirAllNative(a, try std.fs.path.join(a, &.{ root, "scratch" }));
+
+    const site_path = try std.fs.path.join(a, &.{ root, "site.toml" });
+    const list_path = try std.fs.path.join(a, &.{ root, "build.list" });
+    const approvals = try std.fs.path.join(a, &.{ root, "approved.sha256" });
+    const plain_plan = try std.fs.path.join(a, &.{ root, "plain.json" });
+    const plan_path = try std.fs.path.join(a, &.{ root, "plan.json" });
+    const result_path = try std.fs.path.join(a, &.{ root, "result.json" });
+
+    const site = try std.fmt.allocPrint(a,
+        \\schema_version = 1
+        \\kind = "site"
+        \\
+        \\[site]
+        \\name = "example"
+        \\
+        \\[scheduler]
+        \\kind = "local"
+        \\
+        \\[[targets]]
+        \\name = "cpu"
+        \\
+        \\[filesystems]
+        \\scratch = "{s}/scratch"
+        \\tmp = "{s}/scratch/tmp"
+        \\build_path = "{s}/scratch/build"
+        \\install_root = "{s}/software"
+        \\log_root = "{s}/logs"
+        \\
+    , .{ root, root, root, root, root });
+    try writeOwned(a, site_path, site);
+    try writeOwned(a, list_path, "Example-1.0.eb\n");
+    const digest = eb.sha256Hex(site);
+    const listing = try std.fmt.allocPrint(a, "# approved\n{s}  site.toml\n", .{&digest});
+    try writeOwned(a, approvals, listing);
+
+    const base = [_][]const u8{
+        "--site",
+        site_path,
+        "--list",
+        list_path,
+        "--target",
+        "cpu",
+        "--build-type",
+        "production",
+        "--run-id",
+        "nightly",
+        "--log-stamp",
+        "20261117_090000",
+    };
+    try std.testing.expectEqual(eb.Exit.ok, try runWith(a, &base, &.{ "--dry-run", "--plan-out", plain_plan }, env_map, envp));
+    try std.testing.expectEqual(eb.Exit.ok, try runWith(a, &base, &.{ "--dry-run", "--plan-out", plan_path, "--site-approvals", approvals }, env_map, envp));
+    try std.testing.expectEqualStrings(try eb.readTextFile(a, plain_plan, 4 * 1024 * 1024), try eb.readTextFile(a, plan_path, 4 * 1024 * 1024));
+    const joined = try std.fmt.allocPrint(a, "--site-approvals={s}", .{approvals});
+    try std.testing.expectEqual(eb.Exit.ok, try runWith(a, &base, &.{ "--dry-run", "--locked", plan_path, joined }, env_map, envp));
+    try std.testing.expectEqual(eb.Exit.refused, try runWith(a, &base, &.{ "--dry-run", "--verify-install", "--site-approvals", approvals }, env_map, envp));
+
+    try std.testing.expectEqual(eb.Exit.usage, try runWith(a, &base, &.{ "--dry-run", "--site-approvals" }, env_map, envp));
+    try std.testing.expectEqual(eb.Exit.usage, try runWith(a, &base, &.{ "--dry-run", "--site-approvals=" }, env_map, envp));
+    try std.testing.expectEqual(eb.Exit.usage, try runWith(a, &base, &.{ "--dry-run", joined, joined }, env_map, envp));
+    try std.testing.expectEqual(eb.Exit.usage, try runWith(a, &base, &.{ "--dry-run", "--site-approvals", result_path }, env_map, envp));
+    try std.testing.expectEqual(eb.Exit.usage, try runWith(a, &base, &.{ "--dry-run", joined, "--plan-out", approvals }, env_map, envp));
+    try std.testing.expectEqual(eb.Exit.usage, try runWith(a, &base, &.{ joined, "--result", approvals }, env_map, envp));
+    try std.testing.expectEqualStrings(listing, try eb.readTextFile(a, approvals, 4096));
+
+    const pinned = (try approveSite(a, approvals, site_path)).ok;
+    try std.testing.expectEqualStrings(site, pinned);
+    const loaded = (try site_mod.loadText(a, pinned, env_map, "production")).ok;
+    var planner = plan_mod.Planner.init(.{
+        .site = &loaded,
+        .site_file = try siteFileCanonical(a, site_path),
+        .target = &loaded.targets[0],
+        .run_id = "nightly",
+        .log_stamp = "20261117_090000",
+    }, list_path);
+    const from_disk = (try watch_mod.computeInputs(a, &planner)).ok.site_file;
+    planner.scope.site_bytes = pinned;
+    const from_bytes = (try watch_mod.computeInputs(a, &planner)).ok.site_file;
+    try std.testing.expectEqualStrings(from_disk.path, from_bytes.path);
+    try std.testing.expectEqual(from_disk.size, from_bytes.size);
+    try std.testing.expectEqualStrings(from_disk.sha256, from_bytes.sha256);
+
+    try writeOwned(a, site_path, try std.mem.concat(a, u8, &.{ site, "\n" }));
+    try std.testing.expectEqual(eb.Exit.refused, try runWith(a, &base, &.{ "--dry-run", joined }, env_map, envp));
+    try std.testing.expectEqual(eb.Exit.refused, try runWith(a, &base, &.{ joined, "--result", result_path, "--plan-out", result_path }, env_map, envp));
+    try std.testing.expectEqual(eb.Exit.refused, try runWith(a, &base, &.{ joined, "--locked", result_path }, env_map, envp));
+    try absent(result_path);
+
+    // The file on disk no longer parses, so success shows the pinned bytes were used.
+    try writeOwned(a, site_path, "not a site file\n");
+    try std.testing.expectEqual(eb.Exit.refused, try runWith(a, &base, &.{ "--dry-run", joined, "--verify-install" }, env_map, envp));
+    try std.testing.expectEqual(eb.Exit.usage, try runWith(a, &base, &.{"--dry-run"}, env_map, envp));
+    try std.testing.expectEqual(eb.Exit.usage, try runCheck(a, .{ .site_path = site_path }, env_map, envp));
+    try std.testing.expectEqual(eb.Exit.ok, try runCheck(a, .{ .site_path = site_path, .site_bytes = pinned }, env_map, envp));
+    try std.testing.expect((try loadSiteText(a, site_path, pinned, "production", env_map)) == .ok);
+    const after_swap = (try watch_mod.computeInputs(a, &planner)).ok.site_file;
+    try std.testing.expectEqualStrings(from_disk.sha256, after_swap.sha256);
+
+    try writeOwned(a, site_path, site);
+    try writeOwned(a, approvals, "# nothing approved\n");
+    try std.testing.expectEqual(eb.Exit.refused, try runWith(a, &base, &.{ "--dry-run", joined }, env_map, envp));
+    try writeOwned(a, approvals, try std.mem.concat(a, u8, &.{ listing, "not a digest\n" }));
+    try std.testing.expectEqual(eb.Exit.usage, try runWith(a, &base, &.{ "--dry-run", joined }, env_map, envp));
+}
+
 test "import all Phase 4A/4B modules for unit test discovery" {
     _ = schema;
     _ = templates;
@@ -4083,6 +4286,7 @@ test "import all Phase 4A/4B modules for unit test discovery" {
     _ = resume_mod;
     _ = locked_mod;
     _ = env_diff_mod;
+    _ = approval_mod;
     _ = elf_check;
     _ = offline_mod;
     _ = batch_mod;

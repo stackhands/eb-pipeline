@@ -70,6 +70,7 @@ So does a summary that cannot be sent to the webhook of =[notify]=, as [[file:ru
 - The list cannot be read, holds no line, or has a quote that is not closed.
 - The list is an easystack that is not YAML, has no =easyconfigs= list, or has an entry that is not an easyconfig name with its =options=, or an option value that a line cannot carry as EasyBuild would write it.
 - =run --env-diff=: the option is given without =--result=, or together with =--dry-run=.
+- =run --site-approvals=: reading =FILE= fails, =FILE= is larger than 1 MiB or has a malformed line, the option is repeated or has no value, or =--plan-out=, =--result=, =--metrics-file= or =--summary= names =FILE=.
 - =run --locked=: reading =PLAN= fails, or its =kind= or =schema_version= differs from a plan of =schema_version= 1.
   A repeated key, and the stand-ins =<run-id>= and =<log-stamp>=, are the same usage error.
 - =run=, and =check --probe-tools=: a tool that needs a =min_version= cannot be started, prints no version, or prints one below the minimum.
@@ -102,6 +103,8 @@ So does a summary that cannot be sent to the webhook of =[notify]=, as [[file:ru
 - =run=: =eb-stack stack admit= still refused after =admission.attempts= attempts.
   The lines of that unit are =skipped=, with the note =admission refused=, and those of every later unit with =an earlier unit was refused=.
 - =run=: =eb-staged-rebuild run= exited 2 for a line, such as when the lock of its state root was still held after =[rebuild] lock_timeout= seconds; the line is =refused=.
+- =run --site-approvals=: the SHA-256 of the site file is absent from =FILE=.
+  The run stops before the pre-start checks and writes no output file.
 - =run --locked=: the computed plan differs from the saved plan.
   A saved input record that differs is the same refusal.
   No phase command starts, and no result file, metrics file or summary is written.

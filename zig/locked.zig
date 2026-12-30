@@ -277,6 +277,7 @@ pub fn check(
                 .site = site,
                 .attest = conf,
                 .site_path = site_path,
+                .site_bytes = p.scope.site_bytes,
                 .list_path = p.list_path,
                 .lines = lines,
                 .target = p.scope.target.name,
