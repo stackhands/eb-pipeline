@@ -2351,7 +2351,11 @@ pub fn run(
                     st.failed = true;
                 }
                 if (staging) |*sg| {
-                    const sg_err: ?[]u8 = if (ex.code == 0) switch (try sg.promote(a)) {
+                    const invalid = if (ex.code == 0 and source_cache != null)
+                        try source_cache.?.checkFetch(a, selected, sg.dir)
+                    else
+                        null;
+                    const sg_err: ?[]u8 = if (invalid != null) invalid else if (ex.code == 0) switch (try sg.promote(a)) {
                         .ok => null,
                         .err => |e| e,
                     } else try sg.clear(a);

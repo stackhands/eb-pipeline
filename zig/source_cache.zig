@@ -24,6 +24,12 @@ fn cleanPath(path: []const u8) bool {
     return true;
 }
 
+fn hasPart(path: []const u8, wanted: []const u8) bool {
+    var parts = std.mem.splitScalar(u8, path, '/');
+    while (parts.next()) |p| if (eq(p, wanted)) return true;
+    return false;
+}
+
 fn below(path: []const u8, base: []const u8) bool {
     return std.mem.startsWith(u8, path, base) and (path.len == base.len or path[base.len] == '/');
 }
@@ -33,8 +39,8 @@ pub fn validate(a: Allocator, cache: Config, paths: []const []const u8) Allocato
     if (!cleanPath(cache.root)) return "root must be an absolute directory with no empty, dot or parent components";
     if (!component(cache.tree)) return "expected one release identifier";
     if (!eq(cache.mode, "off")) {
-        if (paths.len == 0 or !cleanPath(paths[0]) or std.mem.indexOf(u8, paths[0], "{run_id}") == null or std.mem.indexOf(u8, paths[0], "{target}") == null)
-            return "the first source path needs an absolute private directory containing both {run_id} and {target}";
+        if (paths.len == 0 or !cleanPath(paths[0]) or !hasPart(paths[0], "{run_id}") or !hasPart(paths[0], "{target}"))
+            return "the first source path needs an absolute private directory with separate {run_id} and {target} components";
         if (below(cache.root, paths[0])) return "the cache cannot be inside the private directory";
         for (paths) |path| {
             if (below(path, cache.root)) return "keep the cache and its views out of source_paths";
@@ -137,6 +143,12 @@ const Parent = struct {
         return st;
     }
 
+    fn verifyPrivate(self: Parent, file: File) !fs.Stat {
+        const st = try self.verify(file, null);
+        if (st.uid != sys.getuid() or st.nlink != 1) return error.UnsafePrivateSource;
+        return st;
+    }
+
     fn copy(self: Parent, file: File, dest: Fd, name: []const u8, mode: linux.mode_t) !fs.Stat {
         const target = try Parent.open(dest, name, true);
         defer sys.close(target.fd);
@@ -192,6 +204,19 @@ pub const Cache = struct {
         const first = try fs.fstat(private);
         const shared = try fs.fstat(root);
         if (first.dev == shared.dev and first.ino == shared.ino) return error.SharedDownloadDirectory;
+        var cache_buf: [sys.path_max]u8 = undefined;
+        var path_buf: [sys.path_max]u8 = undefined;
+        const managed = try fs.realpathFd(root, &cache_buf);
+        const run = try fs.realpathFd(private, &path_buf);
+        if (below(run, managed) or below(managed, run)) return error.SharedDownloadDirectory;
+        for (paths[1..]) |path| {
+            const fallback = stage.openDirAt(fs.cwd, path) catch |err| {
+                if (err == error.NotFound) continue;
+                return err;
+            };
+            defer sys.close(fallback);
+            if (below(try fs.realpathFd(fallback, &path_buf), managed)) return error.SharedDownloadDirectory;
+        }
         var cache: Cache = .{ .config = config, .root = root, .private = private, .fallbacks = paths[1..] };
         for (config.files) |file| {
             const group = try cache.index.getOrPut(a, file.recipe);
@@ -209,7 +234,7 @@ pub const Cache = struct {
     fn restore(self: *const Cache, a: Allocator, file: File) !void {
         if (try find(self.private, file.name)) |src| {
             defer sys.close(src.fd);
-            _ = try src.verify(file, null);
+            _ = try src.verifyPrivate(file);
             return;
         }
         if (try find(self.root, try objectName(a, file))) |src| {
@@ -231,10 +256,37 @@ pub const Cache = struct {
         }
     }
 
+    fn verifyFetch(self: *const Cache, incoming: Fd, file: File) !void {
+        if (try find(incoming, file.name)) |download| {
+            defer sys.close(download.fd);
+            _ = try download.verifyPrivate(file);
+            return;
+        }
+        const existing = try Parent.open(self.private, file.name, false);
+        defer sys.close(existing.fd);
+        _ = try existing.verifyPrivate(file);
+    }
+
+    // Check the entire selection before promoting even its first download.
+    // A failed check leaves only the disposable staging directory to clear.
+    pub fn checkFetch(self: *const Cache, a: Allocator, recipes: []const []const u8, dir: []const u8) Allocator.Error!?[]u8 {
+        const incoming = stage.openDirAt(fs.cwd, dir) catch |err|
+            return try std.fmt.allocPrint(a, "source cache staging: {s}", .{@errorName(err)});
+        defer sys.close(incoming);
+        for (recipes) |recipe| {
+            const files = self.index.get(std.fs.path.basename(recipe)) orelse continue;
+            for (files.items) |file| {
+                self.verifyFetch(incoming, file) catch |err|
+                    return try std.fmt.allocPrint(a, "source cache fetch for {s} ({s}): {s}", .{ file.name, file.recipe, @errorName(err) });
+            }
+        }
+        return null;
+    }
+
     fn publish(self: *const Cache, a: Allocator, file: File) !void {
         const src = try Parent.open(self.private, file.name, false);
         defer sys.close(src.fd);
-        const local = try src.verify(file, null);
+        const local = try src.verifyPrivate(file);
         if (!eq(self.config.mode, "read-write")) return;
         const path = try objectName(a, file);
         const stored = try src.copy(file, self.root, path, 0o440);
