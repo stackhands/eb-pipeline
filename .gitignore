@@ -1,5 +1,6 @@
 # Zig build and cache artifacts
 /.zig-cache/
+/zig-pkg/
 /zig-out/
 
 # Python test artifacts

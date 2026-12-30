@@ -165,6 +165,32 @@ def test_failed_or_wrong_download_cannot_enter_the_cache(tmp_path: Path) -> None
         assert not any("--fetch" not in call for call in env.calls("eb.calls"))
 
 
+def test_wrong_download_can_be_retried_in_the_same_run(tmp_path: Path) -> None:
+    cache = tmp_path / "shared"
+    env = worker(tmp_path / "first", cache)
+    args = ["--run-id", "retry"]
+    bad = env.go(RECIPE + "\n", {"PAYLOAD": "FIRST SOURCE"}, extra=args)
+    assert bad.code != 0 and "SourceDigestMismatch" in bad.stderr
+    assert env.calls("eb.calls") == ["Example-1.eb --fetch"]
+    private = env.root / "src/retry/cpu" / NAME
+    assert not private.exists()
+    assert not blob(cache).exists()
+    assert not view(cache).exists()
+    good = env.go(RECIPE + "\n", {}, extra=args)
+    assert good.code == 0, good.stderr
+    assert private.read_bytes() == view(cache).read_bytes() == PAYLOAD
+
+
+def test_private_path_separates_run_and_target(tmp_path: Path) -> None:
+    env = worker(tmp_path / "first", tmp_path / "shared")
+    text = env.site.read_text()
+    assert "{run_id}/{target}" in text
+    env.site.write_text(text.replace("{run_id}/{target}", "{run_id}{target}"))
+    out = env.go(RECIPE + "\n", {})
+    assert out.code != 0 and "sources.cache" in out.stderr
+    assert not env.calls("eb.calls")
+
+
 @pytest.mark.parametrize("kind", ["other", "installed", "read-only", "off"])
 def test_only_approved_downloads_create_entries(tmp_path: Path, kind: str) -> None:
     cache = tmp_path / "shared"
