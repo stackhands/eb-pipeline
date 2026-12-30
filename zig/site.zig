@@ -1392,6 +1392,32 @@ fn decodeSite(arena: Allocator, root: *const std.StringArrayHashMapUnmanaged(Nod
     // [sources]
     const sources: ?schema.Sources = if (try optTable(arena, root, "sources", "top level", err_out)) |t| blk: {
         try checkUnknownKeys(arena, t, &schema.Sources.fields, "sources", err_out);
+        const cache: ?schema.SourceCache = if (try optTable(arena, t, "cache", "sources", err_out)) |c| cache_blk: {
+            const key = "sources.cache";
+            const row = "sources.cache.files[]";
+            try checkUnknownKeys(arena, c, &schema.SourceCache.fields, key, err_out);
+            var files: std.ArrayList(schema.CacheFile) = .empty;
+            if (c.getPtr("files")) |node| {
+                if (node.* != .array) return fail(arena, err_out, "sources.cache.files: expected array of table", .{});
+                for (node.array.items) |*item| {
+                    if (item.* != .table) return fail(arena, err_out, "sources.cache.files[]: expected table", .{});
+                    const f = &item.table;
+                    try checkUnknownKeys(arena, f, &schema.CacheFile.fields, row, err_out);
+                    try files.append(arena, .{
+                        .recipe = try reqString(arena, f, "recipe", row, err_out),
+                        .name = try reqString(arena, f, "name", row, err_out),
+                        .bytes = try reqU64(arena, f, "bytes", row, err_out),
+                        .sha256 = try reqString(arena, f, "sha256", row, err_out),
+                    });
+                }
+            }
+            break :cache_blk .{
+                .root = try reqString(arena, c, "root", key, err_out),
+                .tree = try reqString(arena, c, "tree", key, err_out),
+                .mode = try optStringDefault(arena, c, "mode", "read-only", key, err_out),
+                .files = try files.toOwnedSlice(arena),
+            };
+        } else null;
         var assets: std.ArrayList(schema.OfflineAsset) = .empty;
         if (t.getPtr("assets")) |an| {
             const arr = switch (an.*) {
@@ -1435,6 +1461,7 @@ fn decodeSite(arena: Allocator, root: *const std.StringArrayHashMapUnmanaged(Nod
         break :blk .{
             .enabled = try optBoolDefault(arena, t, "enabled", true, "sources", err_out),
             .prefetch = try optBoolDefault(arena, t, "prefetch", true, "sources", err_out),
+            .cache = cache,
             .extra_args = try optStringArrayDefault(arena, t, "extra_args", &.{}, "sources", err_out),
             .alloc = try optString(arena, t, "alloc", "sources", err_out),
             .easyconfigs = try optStringArrayDefault(arena, t, "easyconfigs", &.{}, "sources", err_out),
@@ -2905,6 +2932,11 @@ pub fn validate(gpa: Allocator, s: *const schema.Site, lists_dir: ?[]const u8) A
     try validateAttest(gpa, s, &e);
 
     if (s.sources) |src| {
+        if (src.cache) |cache| {
+            if (try @import("source_cache.zig").validate(gpa, cache, fs.source_paths)) |problem| {
+                try e.append(gpa, try std.fmt.allocPrint(gpa, "sources.cache: {s}", .{problem}));
+            }
+        }
         for (src.assets, 0..) |asset, i| {
             if (std.mem.trim(u8, asset.path, " \t\r\n").len == 0) try e.append(gpa, try std.fmt.allocPrint(gpa, "sources.assets[{d}].path: must not be empty", .{i}));
             if (std.mem.trim(u8, asset.url, " \t\r\n").len == 0) try e.append(gpa, try std.fmt.allocPrint(gpa, "sources.assets[{d}].url: must not be empty", .{i}));

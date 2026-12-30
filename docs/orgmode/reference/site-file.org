@@ -515,6 +515,7 @@ The route receipt is the value of the target's =receipt_digest_env= when that va
 |-------------------+-----------------+---------+--------------------------------------------------------------------------------------------------------------------------------|
 | =enabled=         | boolean         | =true=  | =false= turns the phase off.                                                                                                   |
 | =prefetch=        | boolean         | =true=  | Run =eb EASYCONFIG --fetch --robot= for every line before the first build; =false= turns the phase off.                        |
+| =cache=           | table           | none    | Restore approved source files by digest before the fetch. |
 | =extra_args=      | array of string | =[]=    | Arguments of each prefetch command, after the line's own options.                                                              |
 | =alloc=           | string          | =phase_defaults.short= | Launch arguments of each prefetch command, such as a partition meant for downloads and a time limit a large bundle's sources fit in; unset, those of the =short= role. |
 | =easyconfigs=     | array of string | =[]=    | Robot trees for =stack order= and =stack files= with =--offline-bundle=; falls back to =shards.easyconfigs=.                  |
@@ -547,6 +548,24 @@ and every configured asset into =DIR/objects/sha256=, indexes the planner
 outputs there too, and writes =DIR/manifest.json=.
 The directory must not exist; a rerun therefore cannot overwrite or mix an
 earlier valid bundle.
+
+*** =[sources.cache]=
+
+| Key | Type | Default | Meaning |
+|-----+------+---------+---------|
+| =root= | string | required | Absolute directory for objects and release views. |
+| =tree= | string | required | Stable release identifier, independent of the job name. |
+| =mode= | string | =read-only= | Choose =off=, =read-only= or =read-write=. Only the last mode publishes files. |
+| =files= | array of table | =[]= | Give one approval per recipe and input file. |
+
+*** =[[sources.cache.files]]=
+
+| Key | Type | Default | Meaning |
+|-----+------+---------+---------|
+| =recipe= | string | required | Exact easyconfig basename, including =.eb=. |
+| =name= | string | required | Relative path below the EasyBuild source directory. |
+| =bytes= | integer | required | Exact file size in bytes. |
+| =sha256= | string | required | Independently checked SHA-256 in lowercase hexadecimal. |
 
 *** =[[sources.assets]]=
 

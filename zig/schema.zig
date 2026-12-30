@@ -594,9 +594,38 @@ pub const ForeignInput = struct {
     };
 };
 
+pub const CacheFile = struct {
+    recipe: []const u8,
+    name: []const u8,
+    bytes: u64,
+    sha256: []const u8,
+
+    pub const fields = [_]FieldDoc{
+        .{ .key = "recipe", .ty = "string", .default = "", .required = true, .doc = "Exact easyconfig basename, including .eb, for which the site approves this file." },
+        .{ .key = "name", .ty = "string", .default = "", .required = true, .doc = "Relative name below the EasyBuild source directory." },
+        .{ .key = "bytes", .ty = "integer", .default = "", .required = true, .doc = "Exact size in bytes." },
+        .{ .key = "sha256", .ty = "string", .default = "", .required = true, .doc = "Expected SHA-256 from a trusted source, in lowercase hexadecimal." },
+    };
+};
+
+pub const SourceCache = struct {
+    root: []const u8,
+    tree: []const u8,
+    mode: []const u8 = "read-only",
+    files: []const CacheFile = &.{},
+
+    pub const fields = [_]FieldDoc{
+        .{ .key = "root", .ty = "string", .default = "", .required = true, .doc = "Absolute directory for objects and release views. Keep it outside the EasyBuild search path." },
+        .{ .key = "tree", .ty = "string", .default = "", .required = true, .doc = "Stable release identifier for the view, independent of job names." },
+        .{ .key = "mode", .ty = "string", .default = "read-only", .required = false, .doc = "off, read-only or read-write. Only read-write publishes verified copies." },
+        .{ .key = "files", .ty = "array of table", .default = "[]", .required = false, .doc = "Approved recipe inputs. Other downloads stay private." },
+    };
+};
+
 pub const Sources = struct {
     enabled: bool = true,
     prefetch: bool = true,
+    cache: ?SourceCache = null,
     extra_args: []const []const u8 = &.{},
     alloc: ?[]const u8 = null,
     easyconfigs: []const []const u8 = &.{},
@@ -607,6 +636,7 @@ pub const Sources = struct {
     pub const fields = [_]FieldDoc{
         .{ .key = "enabled", .ty = "boolean", .default = "true", .required = false, .doc = "Set false to skip the phase." },
         .{ .key = "prefetch", .ty = "boolean", .default = "true", .required = false, .doc = "Run `eb --fetch --robot` for every list line before building." },
+        .{ .key = "cache", .ty = "table", .default = "none", .required = false, .doc = "Restore approved inputs by digest into a private directory before fetching." },
         .{ .key = "extra_args", .ty = "array of string", .default = "[]", .required = false, .doc = "Extra arguments for the prefetch command, after the line's own. `--disable-robot` drops `--robot`, so a line fetches its own sources only; a line's `--robot=PATH` moves to the front of `--robot-paths`." },
         .{ .key = "alloc", .ty = "string", .default = "phase_defaults.short", .required = false, .doc = "Launch arguments of each prefetch command, such as a partition meant for downloads and a time limit a large bundle's sources fit in; unset, those of the `short` role." },
         .{ .key = "easyconfigs", .ty = "array of string", .default = "[]", .required = false, .doc = "Robot trees passed to `eb-stack stack order` and `stack files` when `--offline-bundle` is set." },
@@ -1302,6 +1332,8 @@ pub const sections = [_]Section{
     .{ .path = "resume", .fields = &Resume.fields },
     .{ .path = "attest", .fields = &Attest.fields },
     .{ .path = "sources", .fields = &Sources.fields },
+    .{ .path = "sources.cache", .fields = &SourceCache.fields },
+    .{ .path = "sources.cache.files[]", .fields = &CacheFile.fields },
     .{ .path = "sources.assets[]", .fields = &OfflineAsset.fields },
     .{ .path = "sources.foreign[]", .fields = &ForeignInput.fields },
     .{ .path = "modules", .fields = &Modules.fields },
