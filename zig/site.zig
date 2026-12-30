@@ -1415,6 +1415,7 @@ fn decodeSite(arena: Allocator, root: *const std.StringArrayHashMapUnmanaged(Nod
                 .root = try reqString(arena, c, "root", key, err_out),
                 .tree = try reqString(arena, c, "tree", key, err_out),
                 .mode = try optStringDefault(arena, c, "mode", "read-only", key, err_out),
+                .publish_for = try optStringArrayDefault(arena, c, "publish_for", schema.SourceCache.default_publishers, key, err_out),
                 .files = try files.toOwnedSlice(arena),
             };
         } else null;
@@ -2933,6 +2934,16 @@ pub fn validate(gpa: Allocator, s: *const schema.Site, lists_dir: ?[]const u8) A
 
     if (s.sources) |src| {
         if (src.cache) |cache| {
+            if (cache.publish_for.len == 0) try e.append(gpa, try gpa.dupe(u8, "sources.cache.publish_for: use read-only mode to disable publication"));
+            for (cache.publish_for, 0..) |name, i| {
+                if (!nameOk(name)) try e.append(gpa, try gpa.dupe(u8, "sources.cache.publish_for: expected a build type name"));
+                for (cache.publish_for[0..i]) |prior| {
+                    if (std.mem.eql(u8, name, prior)) {
+                        try e.append(gpa, try gpa.dupe(u8, "sources.cache.publish_for: duplicate build type"));
+                        break;
+                    }
+                }
+            }
             if (try @import("source_cache.zig").validate(gpa, cache, fs.source_paths)) |problem| {
                 try e.append(gpa, try std.fmt.allocPrint(gpa, "sources.cache: {s}", .{problem}));
             }

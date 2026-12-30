@@ -566,7 +566,13 @@ account's published cache if it can read the files and traverse the directories.
 | =root= | string | required | Absolute directory for objects and release views. |
 | =tree= | string | required | Stable release identifier, independent of the job name. |
 | =mode= | string | =read-only= | Choose =off=, =read-only= or =read-write=. Only the last mode publishes files. |
+| =publish_for= | array of string | =["production"]= | In read-write mode only the named build types may add objects and views. |
 | =files= | array of table | =[]= | Give one approval per recipe and input file. |
+
+Set =publish_for= to a nonempty list of exact build types. It replaces the default.
+Other builds still verify the inputs and can restore a private copy. The list
+controls this command. Restrict write access separately to the trusted job account
+and keep its configuration outside untrusted workspaces.
 
 *** =[[sources.cache.files]]=
 
@@ -591,6 +597,7 @@ prefetch = true
 root = "/archive/verified"
 tree = "2026.06"
 mode = "read-write"
+publish_for = ["production"]
 
 [[sources.cache.files]]
 recipe = "Example-1.eb"

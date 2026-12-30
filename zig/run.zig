@@ -2137,7 +2137,7 @@ pub fn run(
         }
 
         const source_cache: ?SourceCache = if (sources_conf.cache) |conf|
-            SourceCache.open(a, conf, spaths) catch |err| {
+            SourceCache.open(a, conf, spaths, p.scope.buildName()) catch |err| {
                 const msg = try std.fmt.allocPrint(a, "cannot open source cache {s}: {s}", .{ conf.root, @errorName(err) });
                 logPhase("ERROR", "sources", target, msg);
                 try st.addPhase(a, "sources", "failed", eb.Exit.failed, msg);

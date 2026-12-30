@@ -187,17 +187,21 @@ fn objectName(a: Allocator, file: File) ![]const u8 {
 }
 
 pub const Cache = struct {
-    config: Config,
+    tree: []const u8,
+    can_publish: bool,
     root: Fd,
     private: Fd,
     fallbacks: []const []const u8,
     index: std.StringHashMapUnmanaged(std.ArrayList(File)) = .empty,
 
-    pub fn open(a: Allocator, config: Config, paths: []const []const u8) !?Cache {
+    pub fn open(a: Allocator, config: Config, paths: []const []const u8, build_type: []const u8) !?Cache {
         if (eq(config.mode, "off")) return null;
+        const can_publish = eq(config.mode, "read-write") and for (config.publish_for) |name| {
+            if (eq(build_type, name)) break true;
+        } else false;
         const root = try stage.openDirAt(fs.cwd, config.root);
         errdefer sys.close(root);
-        if (eq(config.mode, "read-write")) try owned(root);
+        if (can_publish) try owned(root);
         const private = try stage.openDirAt(fs.cwd, paths[0]);
         errdefer sys.close(private);
         try owned(private);
@@ -217,7 +221,7 @@ pub const Cache = struct {
             defer sys.close(fallback);
             if (below(try fs.realpathFd(fallback, &path_buf), managed)) return error.SharedDownloadDirectory;
         }
-        var cache: Cache = .{ .config = config, .root = root, .private = private, .fallbacks = paths[1..] };
+        var cache: Cache = .{ .tree = config.tree, .can_publish = can_publish, .root = root, .private = private, .fallbacks = paths[1..] };
         for (config.files) |file| {
             const group = try cache.index.getOrPut(a, file.recipe);
             if (!group.found_existing) group.value_ptr.* = .empty;
@@ -287,14 +291,14 @@ pub const Cache = struct {
         const src = try Parent.open(self.private, file.name, false);
         defer sys.close(src.fd);
         const local = try src.verifyPrivate(file);
-        if (!eq(self.config.mode, "read-write")) return;
+        if (!self.can_publish) return;
         const path = try objectName(a, file);
         const stored = try src.copy(file, self.root, path, 0o440);
         if (stored.mode & 0o777 != 0o440 or stored.uid != sys.getuid() or
             (stored.dev == local.dev and stored.ino == local.ino)) return error.UnsafeObject;
         const object = try Parent.open(self.root, path, false);
         defer sys.close(object.fd);
-        const view = try Parent.open(self.root, try std.fmt.allocPrint(a, "views/{s}/{s}", .{ self.config.tree, file.name }), true);
+        const view = try Parent.open(self.root, try std.fmt.allocPrint(a, "views/{s}/{s}", .{ self.tree, file.name }), true);
         defer sys.close(view.fd);
         try object.link(view);
         if (!stage.unchanged(stored, try fs.statAt(view.fd, view.leaf, false))) return error.SourceNameConflict;

@@ -54,7 +54,8 @@ Each fetch writes into its own staging directory. The pipeline checks all select
 downloads before it promotes any of them. A fetch that fails or returns the wrong
 bytes leaves no new file to block a retry with the same run id.
 
-In =read-write= mode the pipeline writes a fresh copy under a temporary name.
+In =read-write= mode a build listed in =publish_for= writes a fresh copy under
+a temporary name. By default only the =production= build type publishes.
 It links the finished file at =objects/sha256/ab/DIGEST=, where =ab= stands for
 the first two digits. If another publisher won the race, the pipeline checks
 the winning file. Both publishers can then link that object at
