@@ -19,6 +19,7 @@ const plan_mod = @import("plan.zig");
 const tools = @import("tools.zig");
 const native_exec = @import("native_exec.zig");
 const staging_mod = @import("staging.zig");
+const SourceCache = @import("source_cache.zig").Cache;
 const offline_mod = @import("offline.zig");
 const resume_mod = @import("resume.zig");
 const locked_mod = @import("locked.zig");
@@ -2135,6 +2136,18 @@ pub fn run(
             }
         }
 
+        const source_cache: ?SourceCache = if (sources_conf.cache) |conf|
+            SourceCache.open(a, conf, spaths) catch |err| {
+                const msg = try std.fmt.allocPrint(a, "cannot open source cache {s}: {s}", .{ conf.root, @errorName(err) });
+                logPhase("ERROR", "sources", target, msg);
+                try st.addPhase(a, "sources", "failed", eb.Exit.failed, msg);
+                st.res.message = msg;
+                return finishState(a, &st, eb.Exit.failed);
+            }
+        else
+            null;
+        defer if (source_cache) |*cache| cache.close();
+
         var any_failed = false;
         var bundle_lines: std.ArrayList(list_mod.ListLine) = .empty;
         for (units) |u| try bundle_lines.appendSlice(a, u.lines);
@@ -2208,6 +2221,8 @@ pub fn run(
             for (u.lines, ss) |l, s| {
                 makeRouteDirs(a, p, u.role, "sources");
                 var invalid_probe = false;
+                const direct = [_][]const u8{l.easyconfig};
+                var selected: []const []const u8 = &direct;
                 const ex: Exec = step: {
                     const made: plan_mod.Result(Cmd) = if (p.offline_bundle != null)
                         try p.prefetchCmd(a, l, s, u.role)
@@ -2265,6 +2280,7 @@ pub fn run(
                             }
                             continue;
                         }
+                        selected = recipes.items;
                         break :blk try p.fetchMissingCmd(a, l, s, u.role, recipes.items);
                     };
 
@@ -2279,6 +2295,14 @@ pub fn run(
                         const search = try sg.searchPath(a, spaths);
                         try cmd.env.put(a, "EASYBUILD_SOURCEPATH", search);
                         try cmd.env.put(a, "EASYBUILD_SOURCEPATH_DATA", search);
+                    }
+                    if (source_cache) |*cache| {
+                        if (try cache.apply(a, selected, .restore)) |msg| {
+                            logPhase("ERROR", "sources", target, msg);
+                            try st.addPhase(a, "sources", "failed", eb.Exit.failed, msg);
+                            st.res.message = msg;
+                            return finishState(a, &st, eb.Exit.failed);
+                        }
                     }
                     const fetch_log = try std.fs.path.join(a, &.{ log_dir, try std.fmt.allocPrint(a, "{s}.fetch.log", .{s}) });
                     break :step switch (try st.exec(a, "sources", &cmd, &env, unset_env, fetch_log, env_map)) {
@@ -2331,7 +2355,11 @@ pub fn run(
                         .ok => null,
                         .err => |e| e,
                     } else try sg.clear(a);
-                    if (sg_err) |msg| {
+                    const cache_err = if (sg_err == null and ex.code == 0 and source_cache != null)
+                        try source_cache.?.apply(a, selected, .publish)
+                    else
+                        null;
+                    if (sg_err orelse cache_err) |msg| {
                         logPhase("ERROR", "sources", target, msg);
                         try st.addPhase(a, "sources", "failed", eb.Exit.failed, msg);
                         st.res.message = msg;

@@ -35,7 +35,7 @@ fn relComponentsOk(rel: []const u8) bool {
     return any;
 }
 
-fn openDirAt(dir: zc.sys.fd_t, name: []const u8) zc.sys.Error!zc.sys.fd_t {
+pub fn openDirAt(dir: zc.sys.fd_t, name: []const u8) zc.sys.Error!zc.sys.fd_t {
     return zc.sys.openat(dir, name, .{
         .ACCMODE = .RDONLY,
         .DIRECTORY = true,
@@ -54,7 +54,7 @@ fn ensureDirAt(dir: zc.sys.fd_t, name: []const u8) zc.sys.Error!zc.sys.fd_t {
     return openDirAt(dir, name);
 }
 
-fn openSource(parent: zc.sys.fd_t, leaf: []const u8) zc.sys.Error!zc.sys.fd_t {
+pub fn openSource(parent: zc.sys.fd_t, leaf: []const u8) zc.sys.Error!zc.sys.fd_t {
     return zc.sys.openat(parent, leaf, .{
         .ACCMODE = .RDONLY,
         .NOFOLLOW = true,
@@ -63,7 +63,7 @@ fn openSource(parent: zc.sys.fd_t, leaf: []const u8) zc.sys.Error!zc.sys.fd_t {
     }, 0);
 }
 
-fn unchanged(before: zc.fsx.Stat, after: zc.fsx.Stat) bool {
+pub fn unchanged(before: zc.fsx.Stat, after: zc.fsx.Stat) bool {
     return after.isReg() and before.dev == after.dev and before.ino == after.ino and
         before.size == after.size and before.mtime.sec == after.mtime.sec and
         before.mtime.nsec == after.mtime.nsec;

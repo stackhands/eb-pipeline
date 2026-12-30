@@ -65,3 +65,200 @@ pub fn validate(a: Allocator, cache: Config, paths: []const []const u8) Allocato
     }
     return null;
 }
+
+const zc = @import("zig_common");
+const eb = @import("eb_common");
+const stage = @import("staging.zig");
+const linux = std.os.linux;
+const sys = zc.sys;
+const fs = zc.fsx;
+const Fd = sys.fd_t;
+
+fn owned(fd: Fd) !void {
+    const st = try fs.fstat(fd);
+    if (st.uid != sys.getuid() or st.mode & 0o022 != 0) return error.UnsafeWriterDirectory;
+}
+
+const Parent = struct {
+    fd: Fd,
+    leaf: []const u8,
+
+    fn open(root: Fd, name: []const u8, create: bool) !Parent {
+        var dir = try stage.openDirAt(root, ".");
+        errdefer sys.close(dir);
+        if (create) try owned(dir);
+        var parts = std.mem.splitScalar(u8, name, '/');
+        var part = parts.next().?;
+        while (parts.next()) |next| {
+            if (create) {
+                var z: [sys.path_max:0]u8 = undefined;
+                if (sys.call(linux.mkdirat, .{ dir, (try sys.z(&z, part)).ptr, @as(linux.mode_t, 0o750) })) |_| {
+                    try sys.fsync(dir);
+                } else |err| if (err != error.Exists) return err;
+            }
+            const child = try stage.openDirAt(dir, part);
+            sys.close(dir);
+            dir = child;
+            if (create) try owned(dir);
+            part = next;
+        }
+        return .{ .fd = dir, .leaf = part };
+    }
+
+    fn link(from: Parent, to: Parent) !void {
+        var left: [sys.path_max:0]u8 = undefined;
+        var right: [sys.path_max:0]u8 = undefined;
+        _ = sys.call(linux.linkat, .{ from.fd, (try sys.z(&left, from.leaf)).ptr, to.fd, (try sys.z(&right, to.leaf)).ptr, @as(u32, 0) }) catch |err| {
+            if (err == error.Exists) return;
+            return err;
+        };
+        try sys.fsync(to.fd);
+    }
+
+    fn verify(self: Parent, file: File, out: ?Fd) !fs.Stat {
+        const fd = try stage.openSource(self.fd, self.leaf);
+        defer sys.close(fd);
+        const st = try fs.fstat(fd);
+        if (!st.isReg() or st.size != file.bytes) return error.InvalidSourceSizeOrType;
+        var hasher = std.crypto.hash.sha2.Sha256.init(.{});
+        var buf: [64 * 1024]u8 = undefined;
+        var remaining = file.bytes;
+        while (remaining > 0) {
+            const n = try sys.read(fd, buf[0..@min(buf.len, remaining)]);
+            if (n == 0) return error.UnexpectedEndOfFile;
+            remaining -= n;
+            hasher.update(buf[0..n]);
+            if (out) |writer| try sys.writeAll(writer, buf[0..n]);
+        }
+        var digest: [32]u8 = undefined;
+        hasher.final(&digest);
+        if (!eq(&std.fmt.bytesToHex(digest, .lower), file.sha256)) return error.SourceDigestMismatch;
+        if (!stage.unchanged(st, try fs.statAt(self.fd, self.leaf, false))) return error.SourceChanged;
+        return st;
+    }
+
+    fn copy(self: Parent, file: File, dest: Fd, name: []const u8, mode: linux.mode_t) !fs.Stat {
+        const target = try Parent.open(dest, name, true);
+        defer sys.close(target.fd);
+        if (target.verify(file, null)) |old| return old else |err| if (err != error.NotFound) return err;
+        const ts = eb.nowTimespec();
+        var buf: [100]u8 = undefined;
+        const tmp = try std.fmt.bufPrint(&buf, ".partial-{d}-{d}-{d}", .{ linux.getpid(), ts.sec, ts.nsec });
+        const fd = try sys.openat(target.fd, tmp, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .CLOEXEC = true, .NOFOLLOW = true }, 0o600);
+        defer sys.unlinkat(target.fd, tmp, 0) catch {};
+        {
+            defer sys.close(fd);
+            _ = try self.verify(file, fd);
+            try sys.fchmod(fd, mode);
+            try sys.fsync(fd);
+        }
+        try Parent.link(.{ .fd = target.fd, .leaf = tmp }, target);
+        return target.verify(file, null);
+    }
+};
+
+fn find(root: Fd, name: []const u8) !?Parent {
+    const p = Parent.open(root, name, false) catch |err| {
+        if (err == error.NotFound) return null;
+        return err;
+    };
+    _ = fs.statAt(p.fd, p.leaf, false) catch |err| {
+        sys.close(p.fd);
+        if (err == error.NotFound) return null;
+        return err;
+    };
+    return p;
+}
+
+fn objectName(a: Allocator, file: File) ![]const u8 {
+    return std.fmt.allocPrint(a, "objects/sha256/{s}/{s}", .{ file.sha256[0..2], file.sha256 });
+}
+
+pub const Cache = struct {
+    config: Config,
+    root: Fd,
+    private: Fd,
+    fallbacks: []const []const u8,
+    index: std.StringHashMapUnmanaged(std.ArrayList(File)) = .empty,
+
+    pub fn open(a: Allocator, config: Config, paths: []const []const u8) !?Cache {
+        if (eq(config.mode, "off")) return null;
+        const root = try stage.openDirAt(fs.cwd, config.root);
+        errdefer sys.close(root);
+        if (eq(config.mode, "read-write")) try owned(root);
+        const private = try stage.openDirAt(fs.cwd, paths[0]);
+        errdefer sys.close(private);
+        try owned(private);
+        const first = try fs.fstat(private);
+        const shared = try fs.fstat(root);
+        if (first.dev == shared.dev and first.ino == shared.ino) return error.SharedDownloadDirectory;
+        var cache: Cache = .{ .config = config, .root = root, .private = private, .fallbacks = paths[1..] };
+        for (config.files) |file| {
+            const group = try cache.index.getOrPut(a, file.recipe);
+            if (!group.found_existing) group.value_ptr.* = .empty;
+            try group.value_ptr.append(a, file);
+        }
+        return cache;
+    }
+
+    pub fn close(self: *const Cache) void {
+        sys.close(self.private);
+        sys.close(self.root);
+    }
+
+    fn restore(self: *const Cache, a: Allocator, file: File) !void {
+        if (try find(self.private, file.name)) |src| {
+            defer sys.close(src.fd);
+            _ = try src.verify(file, null);
+            return;
+        }
+        if (try find(self.root, try objectName(a, file))) |src| {
+            defer sys.close(src.fd);
+            _ = try src.copy(file, self.private, file.name, 0o400);
+            return;
+        }
+        for (self.fallbacks) |path| {
+            const root = stage.openDirAt(fs.cwd, path) catch |err| {
+                if (err == error.NotFound) continue;
+                return err;
+            };
+            defer sys.close(root);
+            if (try find(root, file.name)) |src| {
+                defer sys.close(src.fd);
+                _ = try src.copy(file, self.private, file.name, 0o400);
+                return;
+            }
+        }
+    }
+
+    fn publish(self: *const Cache, a: Allocator, file: File) !void {
+        const src = try Parent.open(self.private, file.name, false);
+        defer sys.close(src.fd);
+        const local = try src.verify(file, null);
+        if (!eq(self.config.mode, "read-write")) return;
+        const path = try objectName(a, file);
+        const stored = try src.copy(file, self.root, path, 0o440);
+        if (stored.mode & 0o777 != 0o440 or stored.uid != sys.getuid() or
+            (stored.dev == local.dev and stored.ino == local.ino)) return error.UnsafeObject;
+        const object = try Parent.open(self.root, path, false);
+        defer sys.close(object.fd);
+        const view = try Parent.open(self.root, try std.fmt.allocPrint(a, "views/{s}/{s}", .{ self.config.tree, file.name }), true);
+        defer sys.close(view.fd);
+        try object.link(view);
+        if (!stage.unchanged(stored, try fs.statAt(view.fd, view.leaf, false))) return error.SourceNameConflict;
+    }
+
+    pub fn apply(self: *const Cache, a: Allocator, recipes: []const []const u8, action: enum { restore, publish }) Allocator.Error!?[]u8 {
+        for (recipes) |recipe| {
+            const files = self.index.get(std.fs.path.basename(recipe)) orelse continue;
+            for (files.items) |file| {
+                const result = switch (action) {
+                    .restore => self.restore(a, file),
+                    .publish => self.publish(a, file),
+                };
+                result catch |err| return try std.fmt.allocPrint(a, "source cache {s} for {s} ({s}): {s}", .{ @tagName(action), file.name, file.recipe, @errorName(err) });
+            }
+        }
+        return null;
+    }
+};
