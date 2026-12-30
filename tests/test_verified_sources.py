@@ -202,6 +202,62 @@ def test_only_approved_downloads_create_entries(tmp_path: Path, kind: str) -> No
     assert not list(cache.iterdir())
 
 
+def cache_publishers(env: RunEnv, value: str) -> None:
+    site = env.site.read_text(encoding="utf-8")
+    env.site.write_text(
+        site.replace("[sources.cache]\n", f"[sources.cache]\npublish_for = {value}\n"),
+        encoding="utf-8",
+    )
+
+
+def test_nonproduction_can_fetch_and_restore_without_publishing(tmp_path: Path) -> None:
+    cache = tmp_path / "shared"
+    preview = worker(tmp_path / "preview", cache)
+    run_type = ["--build-type", "test"]
+    out = preview.go(RECIPE + "\n", {}, extra=run_type)
+    assert out.code == 0, out.stderr
+    assert (preview.root / "src/r1/cpu" / NAME).read_bytes() == PAYLOAD
+    assert not list(cache.iterdir())
+
+    release = worker(tmp_path / "release", cache)
+    out = release.go(RECIPE + "\n", {})
+    assert out.code == 0, out.stderr
+    assert view(cache).samefile(blob(cache))
+
+    replay = worker(tmp_path / "replay", cache, tree="r2")
+    out = replay.go(RECIPE + "\n", {"NO_NETWORK": "1"}, extra=run_type)
+    assert out.code == 0, out.stderr
+    assert replay.file_text("cache-hit").encode() == PAYLOAD
+    assert not view(cache, "r2").exists()
+
+
+def test_explicit_build_types_replace_the_default_and_respect_mode(tmp_path: Path) -> None:
+    cache = tmp_path / "shared"
+    for mode, kind, allowed in [
+        ("read-write", "production", False),
+        ("read-only", "release", False),
+        ("read-write", "release", True),
+    ]:
+        env = worker(tmp_path / f"{mode}-{kind}", cache, mode=mode)
+        cache_publishers(env, '["verified", "release"]')
+        out = env.go(RECIPE + "\n", {}, extra=["--build-type", kind])
+        assert out.code == 0, out.stderr
+        assert view(cache).exists() == allowed
+        assert blob(cache).exists() == allowed
+
+
+@pytest.mark.parametrize("values", ['"production"', "[]", '[""]', '["a", "a"]', '["*"]'])
+def test_invalid_cache_publishers_fail_before_fetch(tmp_path: Path, values: str) -> None:
+    cache = tmp_path / "shared"
+    env = worker(tmp_path / "first", cache)
+    cache_publishers(env, values)
+    out = env.go(RECIPE + "\n", {})
+    assert out.code != 0
+    assert "publish_for" in out.stderr
+    assert not list(cache.iterdir())
+    assert not (env.root / "src/r1/cpu" / NAME).exists()
+
+
 def test_two_simultaneous_writers_agree_on_one_object(tmp_path: Path) -> None:
     cache = tmp_path / "shared"
     workers = []
