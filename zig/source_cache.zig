@@ -85,27 +85,74 @@ fn owned(fd: Fd) !void {
     if (st.uid != sys.getuid() or st.mode & 0o022 != 0) return error.UnsafeWriterDirectory;
 }
 
+fn projectGroup(root: Fd) !?linux.gid_t {
+    const st = try fs.fstat(root);
+    return if (st.mode & 0o7777 == 0o2750) st.gid else null;
+}
+
+fn checkGroup(fd: Fd, gid: linux.gid_t) !void {
+    const st = try fs.fstat(fd);
+    if (st.uid != sys.getuid() or st.gid != gid or st.mode & 0o7777 != 0o2750)
+        return error.UnsafeGroupDirectory;
+}
+
+// Publish a complete directory. A concurrent job must never see a parent
+// whose group permissions still reflect the creating process's umask.
+fn groupDirectory(dir: Fd, part: []const u8, gid: linux.gid_t) !void {
+    const ts = eb.nowTimespec();
+    var buf: [100]u8 = undefined;
+    const tmp = try std.fmt.bufPrintSentinel(&buf, ".new-dir-{d}-{d}-{d}", .{ linux.getpid(), ts.sec, ts.nsec }, 0);
+    if (eq(part, tmp)) return error.InvalidSourceDirectory;
+    _ = try sys.call(linux.mkdirat, .{ dir, tmp.ptr, @as(linux.mode_t, 0o700) });
+    var pending = true;
+    defer if (pending) {
+        sys.unlinkat(dir, tmp, sys.AT.REMOVEDIR) catch {};
+    };
+    const fd = try stage.openDirAt(dir, tmp);
+    defer sys.close(fd);
+    try owned(fd);
+    if ((try fs.fstat(fd)).gid != gid) return error.UnsafeGroupDirectory;
+    try sys.fchmod(fd, 0o2750);
+    try checkGroup(fd, gid);
+    try sys.fsync(fd);
+    var z: [sys.path_max:0]u8 = undefined;
+    _ = sys.call(linux.renameat2, .{ dir, tmp.ptr, dir, (try sys.z(&z, part)).ptr, linux.RENAME{ .NOREPLACE = true } }) catch |err| switch (err) {
+        error.Exists => return,
+        else => return err,
+    };
+    pending = false;
+    try sys.fsync(dir);
+}
+
 const Parent = struct {
     fd: Fd,
     leaf: []const u8,
 
-    fn open(root: Fd, name: []const u8, create: bool) !Parent {
+    fn open(root: Fd, name: []const u8, usage: enum { read, run, publish }) !Parent {
         var dir = try stage.openDirAt(root, ".");
         errdefer sys.close(dir);
+        const create = usage != .read;
         if (create) try owned(dir);
+        const group = if (usage == .publish) try projectGroup(dir) else null;
         var parts = std.mem.splitScalar(u8, name, '/');
         var part = parts.next().?;
         while (parts.next()) |next| {
-            if (create) {
+            if (create and group == null) {
                 var z: [sys.path_max:0]u8 = undefined;
                 if (sys.call(linux.mkdirat, .{ dir, (try sys.z(&z, part)).ptr, @as(linux.mode_t, 0o750) })) |_| {
                     try sys.fsync(dir);
                 } else |err| if (err != error.Exists) return err;
             }
-            const child = try stage.openDirAt(dir, part);
+            const child = stage.openDirAt(dir, part) catch |err| blk: {
+                if (err != error.NotFound) return err;
+                const gid = group orelse return err;
+                try groupDirectory(dir, part, gid);
+                break :blk try stage.openDirAt(dir, part);
+            };
             sys.close(dir);
             dir = child;
             if (create) try owned(dir);
+            if (group) |gid| try checkGroup(dir, gid);
             part = next;
         }
         return .{ .fd = dir, .leaf = part };
@@ -150,7 +197,7 @@ const Parent = struct {
     }
 
     fn copy(self: Parent, file: File, dest: Fd, name: []const u8, mode: linux.mode_t) !fs.Stat {
-        const target = try Parent.open(dest, name, true);
+        const target = try Parent.open(dest, name, if (mode == 0o440) .publish else .run);
         defer sys.close(target.fd);
         if (target.verify(file, null)) |old| return old else |err| if (err != error.NotFound) return err;
         const ts = eb.nowTimespec();
@@ -170,7 +217,7 @@ const Parent = struct {
 };
 
 fn find(root: Fd, name: []const u8) !?Parent {
-    const p = Parent.open(root, name, false) catch |err| {
+    const p = Parent.open(root, name, .read) catch |err| {
         if (err == error.NotFound) return null;
         return err;
     };
@@ -266,7 +313,7 @@ pub const Cache = struct {
             _ = try download.verifyPrivate(file);
             return;
         }
-        const existing = try Parent.open(self.private, file.name, false);
+        const existing = try Parent.open(self.private, file.name, .read);
         defer sys.close(existing.fd);
         _ = try existing.verifyPrivate(file);
     }
@@ -288,7 +335,7 @@ pub const Cache = struct {
     }
 
     fn publish(self: *const Cache, a: Allocator, file: File) !void {
-        const src = try Parent.open(self.private, file.name, false);
+        const src = try Parent.open(self.private, file.name, .read);
         defer sys.close(src.fd);
         const local = try src.verifyPrivate(file);
         if (!self.can_publish) return;
@@ -296,9 +343,12 @@ pub const Cache = struct {
         const stored = try src.copy(file, self.root, path, 0o440);
         if (stored.mode & 0o777 != 0o440 or stored.uid != sys.getuid() or
             (stored.dev == local.dev and stored.ino == local.ino)) return error.UnsafeObject;
-        const object = try Parent.open(self.root, path, false);
+        if (try projectGroup(self.root)) |gid| {
+            if (stored.gid != gid) return error.UnsafeObject;
+        }
+        const object = try Parent.open(self.root, path, .read);
         defer sys.close(object.fd);
-        const view = try Parent.open(self.root, try std.fmt.allocPrint(a, "views/{s}/{s}", .{ self.tree, file.name }), true);
+        const view = try Parent.open(self.root, try std.fmt.allocPrint(a, "views/{s}/{s}", .{ self.tree, file.name }), .publish);
         defer sys.close(view.fd);
         try object.link(view);
         if (!stage.unchanged(stored, try fs.statAt(view.fd, view.leaf, false))) return error.SourceNameConflict;
