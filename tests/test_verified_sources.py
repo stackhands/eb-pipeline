@@ -161,6 +161,7 @@ def test_failed_or_wrong_download_cannot_enter_the_cache(tmp_path: Path) -> None
         assert out.code != 0, out.stderr
         assert not blob(cache).exists()
         assert not view(cache).exists()
+        assert env.calls("eb.calls") == ["Example-1.eb --fetch"]
         assert not any("--fetch" not in call for call in env.calls("eb.calls"))
 
 
