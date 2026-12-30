@@ -565,10 +565,22 @@ pub const Planner = struct {
         return try out.toOwnedSlice(a);
     }
 
-    fn withHooksChain(self: *const Planner, a: Allocator, options: []const []const u8, env: *resolve.EnvMap) ![]const []const u8 {
+    const HookContext = struct {
+        step: []const u8,
+        requested: []const u8,
+        mode_file: []const u8 = "",
+        staged_run_id: []const u8 = "",
+    };
+
+    fn withHooksChain(self: *const Planner, a: Allocator, options: []const []const u8, env: *resolve.EnvMap, context: HookContext) ![]const []const u8 {
         const es = self.site().eessiOn() orelse return options;
         const chain = es.hooks_chain orelse return options;
         const ch = try chainHooks(a, options, chain);
+        try env.put(a, "EB_PIPELINE_STEP", context.step);
+        try env.put(a, "EB_PIPELINE_EASYCONFIG", context.requested);
+        // The dispatcher decides on the compute node whether staging applies.
+        try env.put(a, "EB_PIPELINE_REBUILD_MODE_FILE", context.mode_file);
+        try env.put(a, "EB_PIPELINE_STAGED_RUN_ID", context.staged_run_id);
         if (ch.site) |sf| try env.put(a, "EB_SITE_HOOKS", sf);
         return ch.options;
     }
@@ -584,7 +596,10 @@ pub const Planner = struct {
     ) !Result(Cmd) {
         const alloc_arg = if (self.site().sourcesOn()) |so| so.alloc else null;
         var env = try self.scope.lineEnv(a, line.easyconfig);
-        const options = try self.withHooksChain(a, raw_options, &env);
+        const options = try self.withHooksChain(a, raw_options, &env, .{
+            .step = if (std.mem.startsWith(u8, name, "probe:")) "probe" else "fetch",
+            .requested = line.easyconfig,
+        });
         var argv: std.ArrayList([]const u8) = .empty;
         try argv.append(a, "eb");
         var any_dash = false;
@@ -1063,11 +1078,13 @@ pub const Planner = struct {
     fn buildLineInner(self: *const Planner, a: Allocator, line: list_mod.ListLine, run: list_mod.ListLine, st: []const u8) !Result(LineInner) {
         if (try self.checkLine(a, line)) |f| return .{ .err = f };
         var staged: std.ArrayList([]const u8) = .empty;
+        var staged_run_id: []const u8 = "";
         var note: ?[]const u8 = try self.inPlaceReason(a, line);
 
         if (try self.isStaged(a, line)) {
             const r = self.site().rebuildOn().?;
             const run_id = try self.stagedRunId(a, st);
+            staged_run_id = run_id;
             try staged.appendSlice(a, &.{
                 tools.Tool.eb_staged_rebuild.bin(self.site()),
                 "run",
@@ -1115,7 +1132,13 @@ pub const Planner = struct {
         };
 
         var env = try self.scope.lineEnv(a, line.easyconfig);
-        const final_opts = try self.withHooksChain(a, options.items, &env);
+        const mode_file = if (staged.items.len > 0) try self.rebuildModeFile(a, st) else "";
+        const final_opts = try self.withHooksChain(a, options.items, &env, .{
+            .step = "build",
+            .requested = line.easyconfig,
+            .mode_file = mode_file,
+            .staged_run_id = staged_run_id,
+        });
         const wrapper = self.site().buildWrapper(line.easyconfig);
 
         var plain: std.ArrayList([]const u8) = .empty;
@@ -1145,7 +1168,7 @@ pub const Planner = struct {
                 "--module",
                 module,
                 "--mode-file",
-                try self.rebuildModeFile(a, st),
+                mode_file,
             });
             if (node) try inner.append(a, "--roots-from-env");
             try inner.appendSlice(a, &.{
@@ -1955,31 +1978,67 @@ pub fn withoutRobot(a: Allocator, args: []const []const u8) ![]const []const u8 
     return try out.toOwnedSlice(a);
 }
 
+fn probeNumber(text: []const u8) error{IncompleteProbe}!usize {
+    for (text) |c| if (!std.ascii.isDigit(c)) return error.IncompleteProbe;
+    return std.fmt.parseInt(usize, text, 10) catch error.IncompleteProbe;
+}
+
+/// EasyBuild prints one row per missing module. Terminal formatting can
+/// wrap a row before the parenthesis or in the middle of the basename.
+/// Check the report count before deduplicating the fetch operands.
 pub fn missingRecipes(a: Allocator, output: []const u8) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
+    var row: std.ArrayList(u8) = .empty;
+    defer row.deinit(a);
+    var expected: ?usize = null;
+    var rows: usize = 0;
+    var legacy_list = false;
     var it = std.mem.splitScalar(u8, output, '\n');
     while (it.next()) |raw_line| {
         const line = std.mem.trim(u8, raw_line, " \t\r");
-        if (!std.mem.startsWith(u8, line, "* ")) continue;
-        const rest = line[2..];
-        if (!std.mem.endsWith(u8, rest, ")")) continue;
-        const inner = rest[0 .. rest.len - 1];
-        const open = std.mem.lastIndexOfScalar(u8, inner, '(') orelse continue;
+        const suffix = " required modules missing:";
+        if (std.mem.endsWith(u8, line, suffix) or std.mem.eql(u8, line, "No missing modules!")) {
+            if (rows != 0 or row.items.len != 0 or expected != null) return error.IncompleteProbe;
+            if (std.mem.eql(u8, line, "No missing modules!")) {
+                expected = 0;
+            } else {
+                var counts = std.mem.splitSequence(u8, line[0 .. line.len - suffix.len], " out of ");
+                const n = try probeNumber(counts.first());
+                const total = try probeNumber(counts.next() orelse return error.IncompleteProbe);
+                if (counts.next() != null or n > total) return error.IncompleteProbe;
+                expected = n;
+            }
+            continue;
+        }
+        if (std.mem.startsWith(u8, line, "* ")) {
+            if (row.items.len != 0) return error.IncompleteProbe;
+            try row.appendSlice(a, line[2..]);
+        } else if (row.items.len != 0) {
+            if (line.len == 0 or std.mem.startsWith(u8, line, "==") or line[0] == '*') return error.IncompleteProbe;
+            if (std.mem.indexOfScalar(u8, row.items, '(') == null and line[0] != '(') return error.IncompleteProbe;
+            try row.appendSlice(a, line);
+        } else {
+            if (std.mem.eql(u8, line, "== found missing modules")) legacy_list = true;
+            continue;
+        }
+        if (row.items.len > 4096) return error.IncompleteProbe;
+        if (!std.mem.endsWith(u8, row.items, ")")) continue;
+        const inner = row.items[0 .. row.items.len - 1];
+        const open = std.mem.lastIndexOfScalar(u8, inner, '(') orelse return error.IncompleteProbe;
         const file = inner[open + 1 ..];
-        if (!std.mem.endsWith(u8, file, ".eb")) continue;
-        var has_ws = false;
-        for (file) |c| if (std.ascii.isWhitespace(c)) {
-            has_ws = true;
-            break;
-        };
-        if (has_ws) continue;
+        if (open == 0 or !isOneName(file) or file.len <= 3 or !std.mem.endsWith(u8, file, ".eb")) return error.IncompleteProbe;
+        for (file) |c| if (std.ascii.isWhitespace(c) or std.ascii.isControl(c)) return error.IncompleteProbe;
+        rows += 1;
         var dup = false;
         for (out.items) |prev| if (std.mem.eql(u8, prev, file)) {
             dup = true;
             break;
         };
         if (!dup) try out.append(a, try a.dupe(u8, file));
+        row.clearRetainingCapacity();
     }
+    if (row.items.len != 0 or rows != (expected orelse rows)) return error.IncompleteProbe;
+    if (expected == null and rows == 0 and !legacy_list) return error.IncompleteProbe;
     return try out.toOwnedSlice(a);
 }
 

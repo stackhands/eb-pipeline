@@ -225,9 +225,22 @@ pub const Scope = struct {
 
     pub fn sourcePaths(self: *const Scope, arena: Allocator) Allocator.Error![][]u8 {
         const paths = self.site.filesystems.source_paths;
-        var out = try arena.alloc([]u8, paths.len);
-        for (paths, 0..) |p, idx| out[idx] = try self.perTarget(arena, p);
-        return out;
+        var out: std.ArrayList([]u8) = .empty;
+        var directory: ?[]u8 = null;
+        for (paths) |p| {
+            if (std.mem.indexOf(u8, p, "{run_id}") == null) {
+                try out.append(arena, try self.perTarget(arena, p));
+                continue;
+            }
+            // A stack file check has no run. Only the static caches exist then.
+            if (self.run_id.len == 0) continue;
+            // A colon separates EasyBuild search paths. Tilde cannot occur in
+            // a run id, so this substitution preserves distinct directories.
+            if (directory == null) directory = try native_exec.replaceAll(arena, self.run_id, ":", "~");
+            const expanded = try self.perTarget(arena, p);
+            try out.append(arena, try native_exec.replaceAll(arena, expanded, "{run_id}", directory.?));
+        }
+        return out.toOwnedSlice(arena);
     }
 
     pub fn stateRoot(self: *const Scope, arena: Allocator) Allocator.Error!?[]u8 {

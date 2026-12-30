@@ -28,10 +28,42 @@ When two targets build at once with the same paths:
 
 - =build_path = "/scratch/alice/build/{target}"= gives each target an =EASYBUILD_BUILDPATH= of its own.
 - =source_paths = ["/scratch/alice/sources/{target}", "/opt/site/sources"]= gives each target a download directory of its own, and still finds the sources under =/opt/site/sources=.
+- With overlapping runs on one target, use =source_paths = ["/scratch/alice/sources/{target}/{run_id}", "/opt/site/sources"]= and give each run a distinct =--run-id=. EasyBuild can then download during a build without writing to another run's directory.
 - =state_root = "/opt/site/{target}/.eb-staged-rebuild"= gives each target a state root, and so a lock, of its own.
   A =state_root= left unset does the same: eb-staged-rebuild then keeps its state in =.eb-staged-rebuild= beside the =software= tree of each target.
 
 eb-staged-rebuild locks a live tree through its state root, so one tree takes one state root: =check= refuses a ={target}= state root when two targets that take staged rebuilds share a software root.
+
+The run id in a source path uses a tilde in place of each colon because a colon separates EasyBuild search paths.
+The original run id stays in the logs and results. The =files= stack check runs without an id and omits the entries that contain ={run_id}=.
+Keep reusable sources in a separate, read-only entry. Reusing a run id also reuses the first directory.
+
+*** How builds share a source archive
+
+Set =[sources.cache]= to keep an approved input available when a download site disappears.
+Name a release with its stable tree identifier. When the next release becomes
+production, keep the same identifier. Give a new release a new identifier,
+even when it builds the same module names.
+
+A reader checks the run copy first, then the object named by its SHA-256 and
+then the other source paths. It checks the size and hashes the bytes as it
+copies them into the private directory. A missing file allows a download.
+A corrupt file stops the run so that an operator can inspect it.
+
+Each fetch writes into its own staging directory. The pipeline checks all selected
+downloads before it promotes any of them. A fetch that fails or returns the wrong
+bytes leaves no new file to block a retry with the same run id.
+
+In =read-write= mode a build listed in =publish_for= writes a fresh copy under
+a temporary name. By default only the =production= build type publishes.
+It links the finished file at =objects/sha256/ab/DIGEST=, where =ab= stands for
+the first two digits. If another publisher won the race, the pipeline checks
+the winning file. Both publishers can then link that object at
+=views/TREE/e/Example/input.dat=. A different object already at that name
+stops the run. The private file and the shared object have different inodes.
+
+Use =read-only= to consume objects without publishing. Use =off= to bypass the
+cache and retain the normal fetch and staging steps. Neither setting removes files.
 
 *** What is safe to share
 

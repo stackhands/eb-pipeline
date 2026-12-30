@@ -832,6 +832,8 @@ pub fn build(b: *std.Build) void {
     lean_count_all.expectStdOutMatch("omega could not prove the goal");
     formal.dependOn(&lean_count_all.step);
     const tla_jar = b.option([]const u8, "tla2tools", "Path to tla2tools.jar") orelse "tla2tools.jar";
+    addListingTlc(b, formal, tla_jar, "formal/VerifiedSourceCache.tla", "formal/VerifiedSourceCache.cfg", ".zig-cache/tlc-source-cache", 0, "");
+    addListingTlc(b, formal, tla_jar, "formal/VerifiedSourceCache.tla", "formal/VerifiedSourceCache-broken-verify.cfg", ".zig-cache/tlc-source-cache-broken", 12, "Invariant SafeConsume is violated");
     const tla_run = b.addSystemCommand(&.{
         "java",                   "-cp",     tla_jar,                  "tlc2.TLC",
         "-workers",               "1",       "-noGenerateSpecTE",      "-metadir",

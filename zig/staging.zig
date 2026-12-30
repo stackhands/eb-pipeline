@@ -35,7 +35,7 @@ fn relComponentsOk(rel: []const u8) bool {
     return any;
 }
 
-fn openDirAt(dir: zc.sys.fd_t, name: []const u8) zc.sys.Error!zc.sys.fd_t {
+pub fn openDirAt(dir: zc.sys.fd_t, name: []const u8) zc.sys.Error!zc.sys.fd_t {
     return zc.sys.openat(dir, name, .{
         .ACCMODE = .RDONLY,
         .DIRECTORY = true,
@@ -52,6 +52,54 @@ fn ensureDirAt(dir: zc.sys.fd_t, name: []const u8) zc.sys.Error!zc.sys.fd_t {
         else => return err,
     };
     return openDirAt(dir, name);
+}
+
+pub fn openSource(parent: zc.sys.fd_t, leaf: []const u8) zc.sys.Error!zc.sys.fd_t {
+    return zc.sys.openat(parent, leaf, .{
+        .ACCMODE = .RDONLY,
+        .NOFOLLOW = true,
+        .NONBLOCK = true,
+        .CLOEXEC = true,
+    }, 0);
+}
+
+pub fn unchanged(before: zc.fsx.Stat, after: zc.fsx.Stat) bool {
+    return after.isReg() and before.dev == after.dev and before.ino == after.ino and
+        before.size == after.size and before.mtime.sec == after.mtime.sec and
+        before.mtime.nsec == after.mtime.nsec;
+}
+
+fn readChunk(fd: zc.sys.fd_t, buf: []u8) zc.sys.Error!void {
+    var offset: usize = 0;
+    while (offset < buf.len) {
+        const n = try zc.sys.read(fd, buf[offset..]);
+        if (n == 0) return error.Exists;
+        offset += n;
+    }
+}
+
+/// Two fetches may finish together. Only reuse the first regular file
+/// when both names still identify the files we compared byte for byte.
+fn compareExisting(src: zc.sys.fd_t, dst: zc.sys.fd_t, base: []const u8) zc.sys.Error!void {
+    const left = try openSource(src, base);
+    defer zc.sys.close(left);
+    const right = try openSource(dst, base);
+    defer zc.sys.close(right);
+    const a = try zc.fsx.fstat(left);
+    const b = try zc.fsx.fstat(right);
+    if (!a.isReg() or !b.isReg() or a.size != b.size) return error.Exists;
+    var first: [32 * 1024]u8 = undefined;
+    var second: [32 * 1024]u8 = undefined;
+    var remaining = a.size;
+    while (remaining > 0) {
+        const count: usize = @intCast(@min(remaining, first.len));
+        try readChunk(left, first[0..count]);
+        try readChunk(right, second[0..count]);
+        if (!std.mem.eql(u8, first[0..count], second[0..count])) return error.Exists;
+        remaining -= count;
+    }
+    if (!unchanged(a, try zc.fsx.statAt(src, base, false)) or
+        !unchanged(b, try zc.fsx.statAt(dst, base, false))) return error.Exists;
 }
 
 /// Move `rel` from `src_root` onto `dst_root` without following a directory
@@ -87,7 +135,10 @@ fn moveRel(src_root: zc.sys.fd_t, dst_root: zc.sys.fd_t, rel: []const u8) zc.sys
     var zb: [zc.sys.path_max:0]u8 = undefined;
     const zfrom = try zc.sys.z(&za, base);
     const zto = try zc.sys.z(&zb, base);
-    _ = try zc.sys.call(linux.renameat2, .{ src, zfrom.ptr, dst, zto.ptr, linux.RENAME{ .NOREPLACE = true } });
+    _ = zc.sys.call(linux.renameat2, .{ src, zfrom.ptr, dst, zto.ptr, linux.RENAME{ .NOREPLACE = true } }) catch |err| switch (err) {
+        error.Exists => return compareExisting(src, dst, base),
+        else => return err,
+    };
 }
 
 fn tryLock(fd: zc.sys.fd_t) zc.sys.Error!void {
@@ -249,6 +300,7 @@ pub const Staging = struct {
                     return .{ .err = try std.fmt.allocPrint(a, "refusing to promote {s}", .{rel}) };
                 }
                 moveRel(src_fd, dst_fd, rel) catch |err| {
+                    if (err == error.Exists) return .{ .err = try std.fmt.allocPrint(a, "source {s} in {s} has different content or changed during promotion", .{ rel, self.root }) };
                     return .{ .err = try std.fmt.allocPrint(a, "cannot move {s} into {s}: {s}", .{ full, self.root, try eb.formatOsError(a, err) }) };
                 };
                 moved += 1;

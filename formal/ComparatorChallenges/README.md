@@ -1,7 +1,7 @@
 # Comparator challenges
 
 `formal/ComparatorChallenges/Model.lean` is the shared vocabulary.
-Each challenge module imports it and states its theorems with `sorry`.
+Each challenge module imports this vocabulary and proves each statement independently.
 `formal/FuzzInputs.lean` and `formal/RunLocked.lean` import the same vocabulary and prove those statements.
 [Comparator](https://github.com/leanprover/comparator) checks that both modules state the same theorems and that the solution uses only `propext`, `Quot.sound` and `Classical.choice`.
 

@@ -297,6 +297,10 @@ RUN_EB = r"""#!/bin/sh
 D="${STUB_DIR:?}"
 case " $* " in *" --missing-modules "*)
   echo "$*" >> "$D/eb.probes"
+  if [ -f "$D/probe.txt" ]; then
+    cat "$D/probe.txt"
+    exit 0
+  fi
   if [ -n "${STUB_EB_MISSING:-}" ]; then
     list=$(echo "$STUB_EB_MISSING" | tr , ' '); [ "$list" = none ] && list=
   else
@@ -843,6 +847,59 @@ def test_a_fetch_downloads_only_the_modules_the_probe_finds_missing(tmp_path: Pa
     assert fetches == ["Dep-3.0.eb --fetch --accept-eula-for=X"]
 
 
+def test_a_wrapped_probe_fetches_every_missing_recipe_in_order(tmp_path: Path) -> None:
+    env = _setup_sources(tmp_path)
+    (tmp_path / "probe.txt").write_text(
+        "== Running a parse hook\n\n3 out of 4 required modules missing:\n\n"
+        "* Base/1.0 (Base-1.0.eb)\n"
+        "* Render/2.0-accelerator-13.0\n(Render-2.0-accelerator-13.0.eb)\n"
+        "* View/3.0 (View-3.0-\n  compiler-1.0.eb)\n\n== Temporary log file\n",
+        encoding="utf-8",
+    )
+    out = env.go("View-3.0-compiler-1.0.eb\n", {"STUB_EB_DOWNLOAD": "1"})
+    assert out.code == 0, out.stderr
+    assert [c for c in env.calls("eb.calls") if " --fetch" in c] == [
+        "Base-1.0.eb Render-2.0-accelerator-13.0.eb View-3.0-compiler-1.0.eb --fetch"
+    ]
+    assert ".eb-pipeline-staging/" in env.file_text("fetch.first.Base-1.0")
+    assert env.staging_entries() == []
+
+
+@pytest.mark.parametrize(
+    "probe",
+    [
+        "",
+        "2 out of 3 required modules missing:\n* Base/1.0 (Base-1.0.eb)\n",
+        "1 out of 2 required modules missing:\n* Render/1.0\n== noisy log\n(Other.eb)\n",
+        "1 out of 1 required modules missing:\n* Render/1.0 (truncated\n",
+        "1 out of 1 required modules missing:\n* A/1 (A.eb)\n* B/1 (B.eb)\n",
+        "2 out of 1 required modules missing:\n* A/1 (A.eb)\n* B/1 (B.eb)\n",
+        "No missing modules!\n* A/1 (A.eb)\n",
+    ],
+)
+def test_an_incomplete_probe_prevents_fetch_and_build(tmp_path: Path, probe: str) -> None:
+    env = _setup_sources(tmp_path)
+    (tmp_path / "probe.txt").write_text(probe, encoding="utf-8")
+    out = env.go("Render-1.0.eb\n")
+    assert out.code == 1, out.stderr
+    assert "incomplete --missing-modules" in out.stderr
+    assert "every module of its closure is installed" not in out.stderr
+    assert env.calls("eb.calls") == []
+    assert out.result is not None
+    assert _phase_status(out.result, "sources") == "failed"
+    assert out.result["lines"][0]["log"].endswith(".probe.log")
+    assert env.staging_entries() == []
+
+
+def test_an_explicit_no_missing_modules_report_skips_the_fetch(tmp_path: Path) -> None:
+    env = _setup_sources(tmp_path)
+    (tmp_path / "probe.txt").write_text("No missing modules!\n", encoding="utf-8")
+    out = env.go("Render-1.0.eb\n")
+    assert out.code == 0, out.stderr
+    assert len(env.calls("eb.calls")) == 1
+    assert " --fetch" not in env.calls("eb.calls")[0]
+
+
 def test_a_line_whose_closure_is_installed_fetches_nothing_unless_it_rebuilds(tmp_path: Path) -> None:
     env = _setup_sources(tmp_path)
     out = env.go(
@@ -874,6 +931,42 @@ def test_a_fetch_downloads_into_staging_and_only_a_fetch_that_succeeds_moves_its
     assert first.startswith(f"{env.root}/src/cpu/.eb-pipeline-staging/"), first
     env_file = env.file_text("env.fetch.Bar-2.0-foss-2025a")
     assert f":{env.root}/src/cpu:{env.root}/shared\n" in env_file, env_file
+    assert env.staging_entries() == []
+
+
+@pytest.mark.parametrize("contents", [b"downloaded\n", b"DOWNLOADED\n", b"part"])
+def test_concurrent_prefetch_keeps_the_first_file_and_compares_bytes(
+    tmp_path: Path, contents: bytes
+) -> None:
+    env = _setup_sources(tmp_path)
+    dest = env.root / "src" / "cpu" / "s" / "Foo-1.0.tar.gz"
+    dest.parent.mkdir(parents=True)
+    dest.write_bytes(contents)
+    inode = dest.stat().st_ino
+    out = env.go("Foo-1.0.eb\n", {"STUB_EB_DOWNLOAD": "1"})
+    assert dest.read_bytes() == contents
+    assert dest.stat().st_ino == inode
+    assert env.staging_entries() == []
+    if contents == b"downloaded\n":
+        assert out.code == 0, out.stderr
+        assert len(env.calls("eb.calls")) == 2
+    else:
+        assert out.code == 1, out.stderr
+        assert "different content" in out.stderr
+        assert env.calls("eb.calls") == ["Foo-1.0.eb --fetch"]
+
+
+def test_existing_symlink_is_never_a_source_match(tmp_path: Path) -> None:
+    env = _setup_sources(tmp_path)
+    dest = env.root / "src" / "cpu" / "s" / "Foo-1.0.tar.gz"
+    dest.parent.mkdir(parents=True)
+    other = tmp_path / "other"
+    other.write_bytes(b"downloaded\n")
+    dest.symlink_to(other)
+    out = env.go("Foo-1.0.eb\n", {"STUB_EB_DOWNLOAD": "1"})
+    assert out.code == 1, out.stderr
+    assert dest.is_symlink() and other.read_bytes() == b"downloaded\n"
+    assert env.calls("eb.calls") == ["Foo-1.0.eb --fetch"]
     assert env.staging_entries() == []
 
 
@@ -6168,6 +6261,8 @@ OFFLINE_EB = r"""#!/bin/sh
 D="${STUB_DIR:?}"
 echo "$*" >> "$D/eb.calls"
 case " $* " in
+  *" --missing-modules "*)
+    printf '%s\n' '1 out of 1 required modules missing:' '' '* Foo/1.0 (Foo-1.0.eb)';;
   *" --fetch "*)
     first="${EASYBUILD_SOURCEPATH%%:*}"
     mkdir -p "$first/extensions"
