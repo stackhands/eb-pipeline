@@ -1,6 +1,6 @@
 name = "eb_pipeline_formal"
 version = "0.1.0"
-defaultTargets = ["FuzzInputs", "RunLocked", "ElfCheck", "ElfMap", "StatusDurations", "ComparatorChallenges"]
+defaultTargets = ["FuzzInputs", "RunLocked", "ElfCheck", "ElfMap", "StatusDurations", "CheckOrder", "ResultDuration", "RunDefaultPull", "StampType", "EnvDiff", "ComparatorChallenges"]
 
 [[lean_lib]]
 name = "FuzzInputs"
@@ -16,6 +16,21 @@ name = "ElfMap"
 
 [[lean_lib]]
 name = "StatusDurations"
+
+[[lean_lib]]
+name = "CheckOrder"
+
+[[lean_lib]]
+name = "ResultDuration"
+
+[[lean_lib]]
+name = "RunDefaultPull"
+
+[[lean_lib]]
+name = "StampType"
+
+[[lean_lib]]
+name = "EnvDiff"
 
 [[lean_lib]]
 name = "ComparatorChallenges"

@@ -33,6 +33,7 @@ The title names the task.
    check-oom-before-building
    resume-a-run
    run-a-saved-plan
+   record-environment-changes
    attest-build-inputs
    check-from-commit-pins
    follow-runs

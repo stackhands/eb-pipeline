@@ -41,6 +41,7 @@ const closure_mod = @import("closure.zig");
 const completions_mod = @import("completions.zig");
 const run_mod = @import("run.zig");
 const locked_mod = @import("locked.zig");
+const env_diff_mod = @import("env_diff.zig");
 const elf_check = @import("elf_check.zig");
 const watch_mod = @import("watch.zig");
 const eessi_mod = @import("eessi.zig");
@@ -1761,6 +1762,7 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
     var offline_bundle: ?[]const u8 = null;
     var require_offline = false;
     var result_path: ?[]const u8 = null;
+    var env_diff = false;
     var plan_out: ?[]const u8 = null;
     var metrics_file: ?[]const u8 = null;
     var shard_plan: ?[]const u8 = null;
@@ -1781,7 +1783,7 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
     while (i < args.len) : (i += 1) {
         const arg = args[i];
         if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
-            _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline run [OPTIONS] --site <SITE> --target <TARGET> --build-type <BUILD_TYPE>\n\nOptions:\n      --site <SITE>              Site file [env: EB_PIPELINE_SITE=]\n      --list <LIST>              Build list or easystack [env: EB_PIPELINE_LIST=]\n      --package-plan <DIR>       Package plan directory\n      --verify-package-plan      Verify package plan checksums\n      --target <TARGET>          Target name [env: EB_PIPELINE_TARGET=]\n      --build-type <BUILD_TYPE>  Build type [env: EB_PIPELINE_BUILD_TYPE=]\n      --run-id <RUN_ID>          Run identifier [env: EB_PIPELINE_RUN_ID=]\n      --log-stamp <LOG_STAMP>    Log directory stamp [env: EB_PIPELINE_LOG_STAMP=]\n      --result <FILE>            Write run result JSON to FILE\n      --plan-out <FILE>          Write plan JSON to FILE before running\n      --locked <PLAN>            Run only the plan saved in PLAN; exit 78 and write nothing when the plan or input record differs\n      --metrics-file <FILE>      Write Prometheus metrics textfile to FILE\n      --shard-plan <DIR>         Precomputed shard plan directory\n      --pull                     Build the --shard-plan through a node agent that pulls tasks; a plan that cannot be pulled is refused\n      --static                   Build a shard plan as its units; without it a plan with schedule.json is pulled\n      --dry-run                  Print planned commands without executing; with --resume-result, print a resume preview\n      --oom-preflight            Check for known OOM recipes before building\n      --node <SPEC>              Node memory spec for --oom-preflight\n      --summary <FILE>           Append one row per line of the result to FILE\n      --resume-result <FILE>     Resume from a previous run result JSON; with --dry-run, print a resume preview\n      --verify-install           Verify installed binaries before starting\n      --check-licences           Run check --licences before starting\n      --check-built-sources      Run check --built-sources before starting\n      --offline-bundle <DIR>     Offline bundle directory\n      --require-offline          Refuse to run without an offline bundle\n      --force <EASYCONFIG>       Add -f to lines starting with this easyconfig name\n  -h, --help                     Print help\n");
+            _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline run [OPTIONS] --site <SITE> --target <TARGET> --build-type <BUILD_TYPE>\n\nOptions:\n      --site <SITE>              Site file [env: EB_PIPELINE_SITE=]\n      --list <LIST>              Build list or easystack [env: EB_PIPELINE_LIST=]\n      --package-plan <DIR>       Package plan directory\n      --verify-package-plan      Verify package plan checksums\n      --target <TARGET>          Target name [env: EB_PIPELINE_TARGET=]\n      --build-type <BUILD_TYPE>  Build type [env: EB_PIPELINE_BUILD_TYPE=]\n      --run-id <RUN_ID>          Run identifier [env: EB_PIPELINE_RUN_ID=]\n      --log-stamp <LOG_STAMP>    Log directory stamp [env: EB_PIPELINE_LOG_STAMP=]\n      --result <FILE>            Write run result JSON to FILE\n      --env-diff                 Record the environment changes of the site and each phase in --result, with secret values withheld\n      --plan-out <FILE>          Write plan JSON to FILE before running\n      --locked <PLAN>            Run only the plan saved in PLAN; exit 78 and write nothing when the plan or input record differs\n      --metrics-file <FILE>      Write Prometheus metrics textfile to FILE\n      --shard-plan <DIR>         Precomputed shard plan directory\n      --pull                     Build the --shard-plan through a node agent that pulls tasks; a plan that cannot be pulled is refused\n      --static                   Build a shard plan as its units; without it a plan with schedule.json is pulled\n      --dry-run                  Print planned commands without executing; with --resume-result, print a resume preview\n      --oom-preflight            Check for known OOM recipes before building\n      --node <SPEC>              Node memory spec for --oom-preflight\n      --summary <FILE>           Append one row per line of the result to FILE\n      --resume-result <FILE>     Resume from a previous run result JSON; with --dry-run, print a resume preview\n      --verify-install           Verify installed binaries before starting\n      --check-licences           Run check --licences before starting\n      --check-built-sources      Run check --built-sources before starting\n      --offline-bundle <DIR>     Offline bundle directory\n      --require-offline          Refuse to run without an offline bundle\n      --force <EASYCONFIG>       Add -f to lines starting with this easyconfig name\n  -h, --help                     Print help\n");
             return eb.Exit.ok;
         } else if (matchFlagName(arg, "--site")) {
             site_path = takeFlagVal(args, &i, "--site") orelse return failUsage("--site requires a value");
@@ -1809,6 +1811,8 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
             require_offline = true;
         } else if (matchFlagName(arg, "--result")) {
             result_path = takeFlagVal(args, &i, "--result") orelse return failUsage("--result requires a value");
+        } else if (std.mem.eql(u8, arg, "--env-diff")) {
+            env_diff = true;
         } else if (matchFlagName(arg, "--plan-out")) {
             plan_out = takeFlagVal(args, &i, "--plan-out") orelse return failUsage("--plan-out requires a value");
         } else if (matchFlagName(arg, "--locked")) {
@@ -1848,6 +1852,8 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
     if (oom_preflight and oom_node == null) return failUsage("--oom-preflight requires --node");
     if (oom_node != null and !oom_preflight) return failUsage("--node requires --oom-preflight");
     if (summary_path != null and result_path == null) return failUsage("--summary requires --result");
+    if (env_diff and result_path == null) return failUsage("--env-diff requires --result");
+    if (env_diff and dry_run) return failUsage("--env-diff cannot be used with --dry-run");
     if (summary_path) |sum| {
         const sum_inputs = [_]eb.NamedInput{
             .{ .option = "--site", .path = site_path },
@@ -1903,6 +1909,7 @@ fn cmdRun(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc.
         offline_bundle,
         require_offline,
         result_path,
+        env_diff,
         plan_out,
         metrics_file,
         shard_plan,
@@ -1948,6 +1955,7 @@ fn cmdRunInner(
     offline_bundle: ?[]const u8,
     require_offline: bool,
     result_path: ?[]const u8,
+    env_diff: bool,
     plan_out: ?[]const u8,
     metrics_file: ?[]const u8,
     shard_plan: ?[]const u8,
@@ -2032,6 +2040,8 @@ fn cmdRunInner(
         return failWith(code, try std.fmt.allocPrint(a, "{d} problem(s) in the site file", .{errs.len}));
     }
 
+    const env_before: ?resolve.EnvMap = if (env_diff) try env_diff_mod.snapshot(a, env_map) else null;
+
     // Before anything starts: apply [environment] refuse/drop/keep/set.
     if (s.environment) |*env_pol| {
         for (env_pol.refuse) |n| {
@@ -2064,6 +2074,7 @@ fn cmdRunInner(
             env_map = zc.env.Env.fromEnvp(envp);
         }
     }
+    const site_env: ?env_diff_mod.SiteEnv = if (env_before) |b| .{ .before = b, .after = try env_diff_mod.snapshot(a, env_map) } else null;
 
     try physicalLogRoot(a, &s);
 
@@ -2307,6 +2318,7 @@ fn cmdRunInner(
         .locked = saved_plan,
         .site_path = sp,
         .list_path = list_path,
+        .env_diff = if (site_env) |*se| se else null,
     }, env_map, envp);
 
     if (res.message) |m| {
@@ -4063,6 +4075,7 @@ test "import all Phase 4A/4B modules for unit test discovery" {
     _ = staging_mod;
     _ = resume_mod;
     _ = locked_mod;
+    _ = env_diff_mod;
     _ = elf_check;
     _ = offline_mod;
     _ = batch_mod;

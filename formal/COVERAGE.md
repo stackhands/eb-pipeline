@@ -1334,3 +1334,57 @@ The depth of that search is 2.
 `formal/StatusDurations-broken-lines.cfg` violates `LinesCarryDurations`.
 `formal/StatusDurations-broken-compare.cfg` violates `CompareRefusesDurations`.
 Each of those seven property configs checks `TypeOK` before its property.
+
+`formal/EnvDiff.lean` covers `secretName`, `hasUserinfo`, `diff`, `setDiff`, `record` and `writeJson` in `zig/env_diff.zig`.
+It also covers `runResultToJson` in `zig/run.zig` and `cmdRun` in `zig/eb_pipeline.zig`.
+`diff_lists_exactly_the_changed_names` says the diff lists exactly the names whose values changed.
+`unchanged_names_are_absent` says a name whose value stays the same is left out, whether or not it is secret.
+`plain_changes_keep_both_values` says a plain change keeps its before and after values.
+`secret_values_are_withheld` says a secret change keeps its name and neither value.
+`plain_result_has_no_env_diff` says `run` without `--env-diff` writes no `env_diff`.
+`env_diff_needs_a_live_result` says `--env-diff` needs `--result` and refuses `--dry-run`.
+`secretName` in that model marks a name that holds a marker such as `token` or `apikey`.
+It also marks a name whose whole segment is `pass`, `key` or `auth`.
+`secret_segments_withhold_names` says a name with one of those segments or markers is withheld.
+`longer_segments_keep_names` says `author`, `askpass` and `keyboard` keep their values.
+It says the same of `SSH_AUTH_SOCK` and `GIT_CONFIG_KEY_0`.
+`url_user_part_has_no_end_byte` says quotes, whitespace, `/`, `?` and `#` all stay inside a URL user part.
+It also says an `@` counts only after the first `://`.
+`formal/ComparatorChallenges/EnvDiff.lean` states and proves the same nine theorems.
+Each of the nine `formal/EnvDiff-broken-*.lean` files changes one definition and keeps one theorem.
+Lean 4 rejects each of those files because `decide` finds that theorem false.
+
+`formal/EnvDiff.tla` models the same changes through the site policy, a phase and the result file.
+`ChangedNamesAreListed` says every changed name of the site policy and of the phase is listed.
+`UnchangedNamesAreAbsent` says no unchanged name is listed.
+`PlainValuesKept` says a plain change keeps its before and after values.
+`SecretsWithheld` says a secret change carries neither value.
+`PlainResultHasNoDiff` says `run` without `--env-diff` records no changes.
+`NeedsLiveResult` says `--env-diff` without `--result`, or with `--dry-run`, is refused.
+`SecretName` applies the same rule to the segments of a name.
+A recorded change is withheld when `SecretName` marks its name.
+`SecretSegmentsWithhold` says a name with a segment `pass`, `key` or `auth` is marked secret.
+It says the same of a name with a marker such as `token`.
+`LongerSegmentsKeep` says `author`, `askpass`, `keyboard`, `SSH_AUTH_SOCK` and `GIT_CONFIG_KEY_0` are not marked secret.
+`UserinfoWithheld` says quotes, whitespace, `/`, `?` and `#` all stay inside a URL user part.
+It also says an `@` counts only after the first `://`.
+`formal/EnvDiff.cfg` satisfies `TypeOK` and these nine properties.
+The model checker finds 5832 initial states, 25515 generated states and 18954 distinct states.
+The depth of that search is 4.
+`formal/EnvDiff-broken-type.cfg` violates `TypeOK`.
+`formal/EnvDiff-broken-changed.cfg` violates `ChangedNamesAreListed`.
+`formal/EnvDiff-broken-unchanged.cfg` violates `UnchangedNamesAreAbsent`.
+`formal/EnvDiff-broken-values.cfg` violates `PlainValuesKept`.
+`formal/EnvDiff-broken-secret.cfg` violates `SecretsWithheld`.
+`formal/EnvDiff-broken-plain.cfg` violates `PlainResultHasNoDiff`.
+`formal/EnvDiff-broken-accepts.cfg` violates `NeedsLiveResult`.
+`formal/EnvDiff-broken-segments.cfg` violates `SecretSegmentsWithhold`.
+`formal/EnvDiff-broken-longer.cfg` violates `LongerSegmentsKeep`.
+`formal/EnvDiff-broken-userinfo.cfg` violates `UserinfoWithheld`.
+Each of those nine property configs checks `TypeOK` before its property.
+
+`formal/ComparatorChallenges/CheckOrder.lean` states and proves the six theorems of `formal/CheckOrder.lean`.
+`formal/ComparatorChallenges/ResultDuration.lean` states and proves the six theorems of `formal/ResultDuration.lean`.
+`formal/ComparatorChallenges/RunDefaultPull.lean` states and proves the five theorems of `formal/RunDefaultPull.lean`.
+`formal/ComparatorChallenges/StampType.lean` states and proves the five theorems of `formal/StampType.lean`.
+The definitions of those four files are in `formal/ComparatorChallenges/CheckOrderModel.lean`, `formal/ComparatorChallenges/ResultDurationModel.lean`, `formal/ComparatorChallenges/RunDefaultPullModel.lean` and `formal/ComparatorChallenges/StampTypeModel.lean`.

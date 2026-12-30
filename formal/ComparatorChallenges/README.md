@@ -18,6 +18,11 @@ Each challenge module imports this vocabulary and proves each statement independ
 | `ElfCheck.lean` | `plain_file_is_ignored`, `malformed_elf_is_refused`, `foreign_interpreter_is_refused`, `eessi_interpreter_is_accepted`, `foreign_library_is_refused`, `origin_library_is_accepted`, `sibling_prefix_is_refused`, `hyphen_becomes_min`, `plus_becomes_plus`, `dot_is_dropped`, `software_flag_is_kept` |
 | `ElfMap.lean` | `inspected_files_leave_no_mapping`, `second_interpreter_is_refused`, `second_dynamic_is_refused`, `one_of_each_header_is_accepted` |
 | `StatusDurations.lean` | `missing_duration_is_a_dash`, `invalid_duration_is_named`, `known_duration_keeps_its_value`, `plain_status_has_no_step_lines`, `durations_list_every_step`, `lines_carry_package_durations`, `compare_refuses_durations` |
+| `CheckOrder.lean` | `sigint_wins`, `term_when_no_interrupt`, `usage_before_failure`, `failure_before_refusal`, `refusal_before_other`, `examples` |
+| `ResultDuration.lean` | `duration_refuses_nonfinite`, `duration_refuses_negative`, `duration_refuses_at_limit`, `duration_refuses_counted_limit`, `durationFits_exact`, `duration_accepts_zero_and_below_limit` |
+| `RunDefaultPull.lean` | `static_units_stay`, `unsharded_units_stay`, `a_schedule_is_pulled_by_default`, `the_default_never_refuses`, `the_default_pulls_only_a_plan_it_can` |
+| `StampType.lean` | `listed_directory_stays`, `listed_file_leaves`, `listed_link_leaves`, `unknown_uses_stat`, `unknown_stat_failure` |
+| `EnvDiff.lean` | `diff_lists_exactly_the_changed_names`, `unchanged_names_are_absent`, `plain_changes_keep_both_values`, `secret_values_are_withheld`, `plain_result_has_no_env_diff`, `env_diff_needs_a_live_result`, `secret_segments_withhold_names`, `longer_segments_keep_names`, `url_user_part_has_no_end_byte` |
 
 Each `.json` file names the challenge module, the solution module, the theorem names and the permitted axioms.
 

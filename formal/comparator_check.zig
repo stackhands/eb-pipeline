@@ -19,6 +19,11 @@ const configs = [_][]const u8{
     "ComparatorChallenges/ElfCheck.json",
     "ComparatorChallenges/ElfMap.json",
     "ComparatorChallenges/StatusDurations.json",
+    "ComparatorChallenges/CheckOrder.json",
+    "ComparatorChallenges/ResultDuration.json",
+    "ComparatorChallenges/RunDefaultPull.json",
+    "ComparatorChallenges/StampType.json",
+    "ComparatorChallenges/EnvDiff.json",
 };
 
 const permitted = [_][]const u8{ "propext", "Quot.sound", "Classical.choice" };
@@ -174,7 +179,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     if (comparator == null) {
-        _ = try runChecked(ctx, &.{ "lake", "build", "FuzzInputs", "RunLocked", "ElfCheck", "ElfMap", "StatusDurations", "ComparatorChallenges" });
+        _ = try runChecked(ctx, &.{ "lake", "build", "FuzzInputs", "RunLocked", "ElfCheck", "ElfMap", "StatusDurations", "CheckOrder", "ResultDuration", "RunDefaultPull", "StampType", "EnvDiff", "ComparatorChallenges" });
     }
     for (configs, 0..) |path, i| {
         const cfg = try readConfig(ctx, path);

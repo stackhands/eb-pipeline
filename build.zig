@@ -192,6 +192,48 @@ fn durationsFuzzModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize
     });
 }
 
+fn envDiffFuzzModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, build_options_mod: *std.Build.Module) *std.Build.Module {
+    const common = b.dependency("zig_common", .{ .target = target, .optimize = optimize });
+    const zig_common_mod = common.module("zig_common");
+    const shared_mod = b.createModule(.{
+        .root_source_file = b.path("zig/common.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "zig_common", .module = zig_common_mod },
+            .{ .name = "build_options", .module = build_options_mod },
+        },
+    });
+    const list_mod = b.createModule(.{
+        .root_source_file = b.path("zig/list.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const easystack_mod = b.createModule(.{
+        .root_source_file = b.path("zig/easystack.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "zig_common", .module = zig_common_mod },
+            .{ .name = "eb_common", .module = shared_mod },
+            .{ .name = "list", .module = list_mod },
+        },
+    });
+    return b.createModule(.{
+        .root_source_file = b.path("zig/fuzz_env_diff.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "zig_common", .module = zig_common_mod },
+            .{ .name = "build_options", .module = build_options_mod },
+            .{ .name = "eb_common", .module = shared_mod },
+            .{ .name = "list", .module = list_mod },
+            .{ .name = "easystack", .module = easystack_mod },
+        },
+    });
+}
+
 fn elfFuzzModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, build_options_mod: *std.Build.Module) *std.Build.Module {
     const common = b.dependency("zig_common", .{ .target = target, .optimize = optimize });
     const zig_common_mod = common.module("zig_common");
@@ -531,10 +573,16 @@ pub fn build(b: *std.Build) void {
     lean_run.has_side_effects = true;
     lean_run.step.dependOn(&lean_install.step);
     formal.dependOn(&lean_run.step);
-    addListingLean(b, formal, &lean_install.step, "StampType.lean", false);
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/StampTypeModel.lean");
+    addLakeLean(b, formal, &lean_install.step, "StampType.lean");
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/StampType.lean");
     addListingLean(b, formal, &lean_install.step, "LeanInstall.lean", false);
-    addListingLean(b, formal, &lean_install.step, "CheckOrder.lean", false);
-    addListingLean(b, formal, &lean_install.step, "ResultDuration.lean", false);
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/CheckOrderModel.lean");
+    addLakeLean(b, formal, &lean_install.step, "CheckOrder.lean");
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/CheckOrder.lean");
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/ResultDurationModel.lean");
+    addLakeLean(b, formal, &lean_install.step, "ResultDuration.lean");
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/ResultDuration.lean");
     addListingLean(b, formal, &lean_install.step, "LockOpen.lean", false);
     addListingLean(b, formal, &lean_install.step, "RunPull.lean", false);
     for ([_][]const u8{
@@ -564,7 +612,9 @@ pub fn build(b: *std.Build) void {
         lean_pull.expectStdOutMatch("Tactic `decide` proved");
         formal.dependOn(&lean_pull.step);
     }
-    addListingLean(b, formal, &lean_install.step, "RunDefaultPull.lean", false);
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/RunDefaultPullModel.lean");
+    addLakeLean(b, formal, &lean_install.step, "RunDefaultPull.lean");
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/RunDefaultPull.lean");
     addDecideLean(b, formal, &lean_install.step, "RunDefaultPull-broken-static.lean");
     addListingLean(b, formal, &lean_install.step, "ResumePreview.lean", false);
     addListingLean(b, formal, &lean_install.step, "WorkerStatus.lean", false);
@@ -1231,6 +1281,32 @@ pub fn build(b: *std.Build) void {
     addListingTlc(b, formal, tla_jar, "formal/StatusDurations.tla", "formal/StatusDurations-broken-lines.cfg", ".zig-cache/tlc-status-durations-lines", 12, "Invariant LinesCarryDurations is violated");
     addListingTlc(b, formal, tla_jar, "formal/StatusDurations.tla", "formal/StatusDurations-broken-compare.cfg", ".zig-cache/tlc-status-durations-compare", 12, "Invariant CompareRefusesDurations is violated");
 
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/EnvDiffModel.lean");
+    addLakeLean(b, formal, &lean_install.step, "EnvDiff.lean");
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/EnvDiff.lean");
+    for ([_][]const u8{
+        "EnvDiff-broken-changed.lean",
+        "EnvDiff-broken-unchanged.lean",
+        "EnvDiff-broken-values.lean",
+        "EnvDiff-broken-secret.lean",
+        "EnvDiff-broken-plain.lean",
+        "EnvDiff-broken-accepts.lean",
+        "EnvDiff-broken-segments.lean",
+        "EnvDiff-broken-longer.lean",
+        "EnvDiff-broken-userinfo.lean",
+    }) |file| addDecideLean(b, formal, &lean_install.step, file);
+    addListingTlc(b, formal, tla_jar, "formal/EnvDiff.tla", "formal/EnvDiff.cfg", ".zig-cache/tlc-env-diff", 0, "Model checking completed. No error has been found.");
+    addListingTlc(b, formal, tla_jar, "formal/EnvDiff.tla", "formal/EnvDiff-broken-type.cfg", ".zig-cache/tlc-env-diff-type", 12, "Invariant TypeOK is violated");
+    addListingTlc(b, formal, tla_jar, "formal/EnvDiff.tla", "formal/EnvDiff-broken-changed.cfg", ".zig-cache/tlc-env-diff-changed", 12, "Invariant ChangedNamesAreListed is violated");
+    addListingTlc(b, formal, tla_jar, "formal/EnvDiff.tla", "formal/EnvDiff-broken-unchanged.cfg", ".zig-cache/tlc-env-diff-unchanged", 12, "Invariant UnchangedNamesAreAbsent is violated");
+    addListingTlc(b, formal, tla_jar, "formal/EnvDiff.tla", "formal/EnvDiff-broken-values.cfg", ".zig-cache/tlc-env-diff-values", 12, "Invariant PlainValuesKept is violated");
+    addListingTlc(b, formal, tla_jar, "formal/EnvDiff.tla", "formal/EnvDiff-broken-secret.cfg", ".zig-cache/tlc-env-diff-secret", 12, "Invariant SecretsWithheld is violated");
+    addListingTlc(b, formal, tla_jar, "formal/EnvDiff.tla", "formal/EnvDiff-broken-plain.cfg", ".zig-cache/tlc-env-diff-plain", 12, "Invariant PlainResultHasNoDiff is violated");
+    addListingTlc(b, formal, tla_jar, "formal/EnvDiff.tla", "formal/EnvDiff-broken-accepts.cfg", ".zig-cache/tlc-env-diff-accepts", 12, "Invariant NeedsLiveResult is violated");
+    addListingTlc(b, formal, tla_jar, "formal/EnvDiff.tla", "formal/EnvDiff-broken-segments.cfg", ".zig-cache/tlc-env-diff-segments", 12, "Invariant SecretSegmentsWithhold is violated");
+    addListingTlc(b, formal, tla_jar, "formal/EnvDiff.tla", "formal/EnvDiff-broken-longer.cfg", ".zig-cache/tlc-env-diff-longer", 12, "Invariant LongerSegmentsKeep is violated");
+    addListingTlc(b, formal, tla_jar, "formal/EnvDiff.tla", "formal/EnvDiff-broken-userinfo.cfg", ".zig-cache/tlc-env-diff-userinfo", 12, "Invariant UserinfoWithheld is violated");
+
     const comparator_mode = b.option([]const u8, "comparator-mode", "auto, comparator or fallback") orelse "auto";
     if (!std.mem.eql(u8, comparator_mode, "auto") and !std.mem.eql(u8, comparator_mode, "comparator") and !std.mem.eql(u8, comparator_mode, "fallback")) {
         std.debug.print("-Dcomparator-mode must be auto, comparator or fallback, found {s}\n", .{comparator_mode});
@@ -1287,6 +1363,8 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(elf_replay).step);
     const durations_replay = b.addTest(.{ .root_module = durationsFuzzModule(b, target, optimize, build_options_mod), .use_llvm = true });
     test_step.dependOn(&b.addRunArtifact(durations_replay).step);
+    const env_diff_replay = b.addTest(.{ .root_module = envDiffFuzzModule(b, target, optimize, build_options_mod), .use_llvm = true });
+    test_step.dependOn(&b.addRunArtifact(env_diff_replay).step);
     const locked_cli_options = b.addOptions();
     locked_cli_options.addOptionPath("eb_pipeline", pipeline_exe.getEmittedBin());
     const locked_cli_mod = b.createModule(.{
@@ -1313,6 +1391,19 @@ pub fn build(b: *std.Build) void {
     });
     const run_durations_cli = b.addRunArtifact(b.addTest(.{ .root_module = durations_cli_mod }));
     test_step.dependOn(&run_durations_cli.step);
+    const env_diff_cli_options = b.addOptions();
+    env_diff_cli_options.addOptionPath("eb_pipeline", pipeline_exe.getEmittedBin());
+    const env_diff_cli_mod = b.createModule(.{
+        .root_source_file = b.path("zig/env_diff_cli.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "env_diff_cli_options", .module = env_diff_cli_options.createModule() },
+        },
+    });
+    const run_env_diff_cli = b.addRunArtifact(b.addTest(.{ .root_module = env_diff_cli_mod }));
+    test_step.dependOn(&run_env_diff_cli.step);
 
     // Debug mode in Zig 0.17.1 can stop the fuzzer with "pcs_len was zero",
     // so the fuzz tests are compiled in safe optimization.
@@ -1326,6 +1417,8 @@ pub fn build(b: *std.Build) void {
     fuzz_step.dependOn(&b.addRunArtifact(elf_fuzz).step);
     const durations_fuzz = b.addTest(.{ .root_module = durationsFuzzModule(b, target, .safe, build_options_mod), .use_llvm = true });
     fuzz_step.dependOn(&b.addRunArtifact(durations_fuzz).step);
+    const env_diff_fuzz = b.addTest(.{ .root_module = envDiffFuzzModule(b, target, .safe, build_options_mod), .use_llvm = true });
+    fuzz_step.dependOn(&b.addRunArtifact(env_diff_fuzz).step);
 
     const fuzz_limit = b.option(u32, "fuzz-limit", "Iterations of zig build fuzz, from 1 to 1000000") orelse 1000;
     if (fuzz_limit == 0 or fuzz_limit > 1_000_000) {

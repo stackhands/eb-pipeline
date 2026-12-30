@@ -69,6 +69,7 @@ So does a summary that cannot be sent to the webhook of =[notify]=, as [[file:ru
 - The target is not one of the site file's.
 - The list cannot be read, holds no line, or has a quote that is not closed.
 - The list is an easystack that is not YAML, has no =easyconfigs= list, or has an entry that is not an easyconfig name with its =options=, or an option value that a line cannot carry as EasyBuild would write it.
+- =run --env-diff=: the option is given without =--result=, or together with =--dry-run=.
 - =run --locked=: reading =PLAN= fails, or its =kind= or =schema_version= differs from a plan of =schema_version= 1.
   A repeated key, and the stand-ins =<run-id>= and =<log-stamp>=, are the same usage error.
 - =run=, and =check --probe-tools=: a tool that needs a =min_version= cannot be started, prints no version, or prints one below the minimum.
