@@ -551,6 +551,16 @@ earlier valid bundle.
 
 *** =[sources.cache]=
 
+The first entry of =filesystems.source_paths= holds a private copy for a single run.
+Give ={run_id}= and ={target}= a whole path component each. Use a different run id
+for every concurrent build on a target. Keep the cache and its release views
+outside the search path. A separate entry may point at an existing source archive.
+
+Create the cache root once. Its writer must own it, and neither group nor other
+users may write there. The same holds for the private directory. The filesystem
+must support hard links within the cache. A read-only consumer can use another
+account's published cache if it can read the files and traverse the directories.
+
 | Key | Type | Default | Meaning |
 |-----+------+---------+---------|
 | =root= | string | required | Absolute directory for objects and release views. |
@@ -566,6 +576,33 @@ earlier valid bundle.
 | =name= | string | required | Relative path below the EasyBuild source directory. |
 | =bytes= | integer | required | Exact file size in bytes. |
 | =sha256= | string | required | Independently checked SHA-256 in lowercase hexadecimal. |
+
+For example, this entry approves the three bytes =abc= without a trailing newline.
+Replace the example with the length and checksum that you verified independently.
+
+#+begin_src toml
+[filesystems]
+source_paths = ["/work/sources/{run_id}/{target}", "/archive/vendor"]
+
+[sources]
+prefetch = true
+
+[sources.cache]
+root = "/archive/verified"
+tree = "2026.06"
+mode = "read-write"
+
+[[sources.cache.files]]
+recipe = "Example-1.eb"
+name = "e/Example/input.dat"
+bytes = 3
+sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+#+end_src
+
+The recipe selects the input when the fetch plan includes that easyconfig.
+An approval permits retention of those exact bytes. It does not grant a licence
+to distribute the input. Other files stay in the run directory.
+See [[file:../explanation/shared-paths.org][How builds share a source archive]] for retries and release rotation.
 
 *** =[[sources.assets]]=
 

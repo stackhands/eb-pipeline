@@ -38,6 +38,32 @@ The run id in a source path uses a tilde in place of each colon because a colon 
 The original run id stays in the logs and results. The =files= stack check runs without an id and omits the entries that contain ={run_id}=.
 Keep reusable sources in a separate, read-only entry. Reusing a run id also reuses the first directory.
 
+*** How builds share a source archive
+
+Set =[sources.cache]= to keep an approved input available when a download site disappears.
+Name a release with its stable tree identifier. When the next release becomes
+production, keep the same identifier. Give a new release a new identifier,
+even when it builds the same module names.
+
+A reader checks the run copy first, then the object named by its SHA-256 and
+then the other source paths. It checks the size and hashes the bytes as it
+copies them into the private directory. A missing file allows a download.
+A corrupt file stops the run so that an operator can inspect it.
+
+Each fetch writes into its own staging directory. The pipeline checks all selected
+downloads before it promotes any of them. A fetch that fails or returns the wrong
+bytes leaves no new file to block a retry with the same run id.
+
+In =read-write= mode the pipeline writes a fresh copy under a temporary name.
+It links the finished file at =objects/sha256/ab/DIGEST=, where =ab= stands for
+the first two digits. If another publisher won the race, the pipeline checks
+the winning file. Both publishers can then link that object at
+=views/TREE/e/Example/input.dat=. A different object already at that name
+stops the run. The private file and the shared object have different inodes.
+
+Use =read-only= to consume objects without publishing. Use =off= to bypass the
+cache and retain the normal fetch and staging steps. Neither setting removes files.
+
 *** What is safe to share
 
 =EASYBUILD_TMPDIR= is safe to share: each =eb= makes a directory of its own, =eb-*=, under it.
