@@ -618,10 +618,10 @@ pub const SourceCache = struct {
     pub const default_publishers: []const []const u8 = &.{"production"};
 
     pub const fields = [_]FieldDoc{
-        .{ .key = "publish_for", .ty = "array of string", .default = "[\"production\"]", .required = false, .doc = "Only these build types may publish in read-write mode. Other types verify and restore private copies." },
         .{ .key = "root", .ty = "string", .default = "", .required = true, .doc = "Absolute directory for objects and release views. Keep it outside the EasyBuild search path." },
         .{ .key = "tree", .ty = "string", .default = "", .required = true, .doc = "Stable release identifier for the view, independent of job names." },
         .{ .key = "mode", .ty = "string", .default = "read-only", .required = false, .doc = "off, read-only or read-write. Only read-write publishes verified copies." },
+        .{ .key = "publish_for", .ty = "array of string", .default = "[\"production\"]", .required = false, .doc = "Only these build types may publish in read-write mode. Other types verify and restore private copies." },
         .{ .key = "files", .ty = "array of table", .default = "[]", .required = false, .doc = "Approved recipe inputs. Other downloads stay private." },
     };
 };
