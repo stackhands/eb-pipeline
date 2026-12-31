@@ -1542,3 +1542,8 @@ All definitions of that file are in `formal/ComparatorChallenges/ResumePreviewMo
 Those 16 theorems are about the Lean 4 functions `outcome`, `previewEvery`, `freshEvery`, `liveEvery`, `plainEvery`, `codeNat` and `countWord`.
 `ResumePreviewOutcome.lean` imports the same definitions, and `ResumePreviewOutcome.json` names the same solution module `ResumePreview`.
 Together the two challenges cover all 32 theorems of `formal/ResumePreview.lean`.
+
+`formal/ComparatorChallenges/IntegrationSmokeSetup.lean` states the first 16 of the 30 theorems of `formal/IntegrationSmoke.lean` with their proofs.
+Those 16 theorems are about the Lean 4 functions `mayFollow`, `installAllowed`, `reexecFollows` and `reuseAllowed`.
+The other 14 theorems of `formal/IntegrationSmoke.lean` have no Comparator challenge.
+All definitions of that file are in `formal/ComparatorChallenges/IntegrationSmokeModel.lean`.

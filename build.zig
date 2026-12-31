@@ -1073,7 +1073,9 @@ pub fn build(b: *std.Build) void {
     addListingTlc(b, formal, tla_jar, "formal/StatusCompareMissing.tla", "formal/StatusCompareMissing.cfg", ".zig-cache/tlc-status-compare-missing", 0, "");
     addListingTlc(b, formal, tla_jar, "formal/StatusCompareMissing.tla", "formal/StatusCompareMissing-broken-stamp.cfg", ".zig-cache/tlc-status-compare-missing-stamp", 12, "Invariant MissingSummaryNamesRun is violated");
 
-    addListingLean(b, formal, &lean_install.step, "IntegrationSmoke.lean", false);
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/IntegrationSmokeModel.lean");
+    addLakeLean(b, formal, &lean_install.step, "IntegrationSmoke.lean");
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/IntegrationSmokeSetup.lean");
     for ([_][]const u8{
         "IntegrationSmoke-broken-order.lean",
         "IntegrationSmoke-broken-checksum.lean",
