@@ -1,0 +1,29 @@
+{
+  "challenge_module": "ComparatorChallenges.ResumePreviewOutcome",
+  "solution_module": "ResumePreview",
+  "theorem_names": [
+    "preview_never_fetches",
+    "preview_never_builds",
+    "preview_writes_no_run_summary",
+    "preview_writes_no_result_metrics_or_summary",
+    "preview_disabled_exits_2",
+    "preview_mismatch_exits_78",
+    "preview_match_prints_skip",
+    "preview_match_prints_rebuild",
+    "preview_checks_versions",
+    "preview_skips_attest_and_rotate",
+    "fresh_dry_starts_nothing",
+    "live_mismatch_exits_78",
+    "live_match_fetches_and_builds",
+    "live_records_run_summary",
+    "plain_live_records_run_summary",
+    "two_units_partition"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": false
+}

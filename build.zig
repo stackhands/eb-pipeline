@@ -643,6 +643,7 @@ pub fn build(b: *std.Build) void {
     addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/ResumePreviewModel.lean");
     addLakeLean(b, formal, &lean_install.step, "ResumePreview.lean");
     addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/ResumePreviewSetup.lean");
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/ResumePreviewOutcome.lean");
     addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/WorkerStatusModel.lean");
     addLakeLean(b, formal, &lean_install.step, "WorkerStatus.lean");
     addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/WorkerStatus.lean");

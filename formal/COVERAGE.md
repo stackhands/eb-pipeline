@@ -1536,5 +1536,9 @@ Together the two challenges cover all 42 theorems of `formal/ModuleExec.lean`.
 
 `formal/ComparatorChallenges/ResumePreviewSetup.lean` states the first 16 of the 32 theorems of `formal/ResumePreview.lean` with their proofs.
 Those 16 theorems are about `mode`, `evaluatesPrior`, `startsBuild`, `previewWord`, `logStampDir`, `scopeLogDir`, `plannerShardDir`, `requestedOomRuns`, `quotaRequiresJobId` and `codeNat`.
-The other 16 theorems of `formal/ResumePreview.lean` have no Comparator challenge.
 All definitions of that file are in `formal/ComparatorChallenges/ResumePreviewModel.lean`.
+
+`formal/ComparatorChallenges/ResumePreviewOutcome.lean` states the other 16 theorems of `formal/ResumePreview.lean` with their proofs.
+Those 16 theorems are about the Lean 4 functions `outcome`, `previewEvery`, `freshEvery`, `liveEvery`, `plainEvery`, `codeNat` and `countWord`.
+`ResumePreviewOutcome.lean` imports the same definitions, and `ResumePreviewOutcome.json` names the same solution module `ResumePreview`.
+Together the two challenges cover all 32 theorems of `formal/ResumePreview.lean`.

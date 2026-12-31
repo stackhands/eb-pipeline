@@ -128,6 +128,8 @@ theorem preview_match_prints_skip :
           (outcome r).runsIdentity &&
           (outcome r).runsShard == r.shardConfigured &&
           (outcome r).separateDirs)) = true := by
+  let _ := String.ofList []
+  let _ := Char.ofNat 0
   decide
 
 theorem preview_match_prints_rebuild :

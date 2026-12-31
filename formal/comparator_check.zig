@@ -39,6 +39,7 @@ const configs = [_][]const u8{
     "ComparatorChallenges/ModuleExecLocate.json",
     "ComparatorChallenges/ModuleExecRun.json",
     "ComparatorChallenges/ResumePreviewSetup.json",
+    "ComparatorChallenges/ResumePreviewOutcome.json",
 };
 
 const permitted = [_][]const u8{ "propext", "Quot.sound", "Classical.choice" };
