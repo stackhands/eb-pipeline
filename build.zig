@@ -1417,6 +1417,27 @@ pub fn build(b: *std.Build) void {
     addListingTlc(b, formal, tla_jar, "formal/SiteApproval.tla", "formal/SiteApproval-broken-early-gate.cfg", ".zig-cache/tlc-site-approval-early-gate", 12, "Invariant CheckBeforeUse is violated");
     addListingTlc(b, formal, tla_jar, "formal/SiteApproval.tla", "formal/SiteApproval-broken-always-on.cfg", ".zig-cache/tlc-site-approval-always-on", 12, "Invariant DefaultUnchecked is violated");
 
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/ChallengeDiscoveryModel.lean");
+    addLakeLean(b, formal, &lean_install.step, "ChallengeDiscovery.lean");
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/ChallengeDiscovery.lean");
+    for ([_][]const u8{
+        "ChallengeDiscovery-broken-every-json.lean",
+        "ChallengeDiscovery-broken-others.lean",
+        "ChallengeDiscovery-broken-order.lean",
+        "ChallengeDiscovery-broken-empty.lean",
+        "ChallengeDiscovery-broken-unnamed.lean",
+        "ChallengeDiscovery-broken-checked.lean",
+        "ChallengeDiscovery-broken-build.lean",
+    }) |file| addDecideLean(b, formal, &lean_install.step, file);
+    addListingTlc(b, formal, tla_jar, "formal/ChallengeDiscovery.tla", "formal/ChallengeDiscovery.cfg", ".zig-cache/tlc-challenge-discovery", 0, "Model checking completed. No error has been found.");
+    addListingTlc(b, formal, tla_jar, "formal/ChallengeDiscovery.tla", "formal/ChallengeDiscovery-broken-type.cfg", ".zig-cache/tlc-challenge-discovery-type", 12, "Invariant TypeOK is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ChallengeDiscovery.tla", "formal/ChallengeDiscovery-broken-found.cfg", ".zig-cache/tlc-challenge-discovery-found", 12, "Invariant EveryChallengeFound is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ChallengeDiscovery.tla", "formal/ChallengeDiscovery-broken-others.cfg", ".zig-cache/tlc-challenge-discovery-others", 12, "Invariant OnlyChallengesFound is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ChallengeDiscovery.tla", "formal/ChallengeDiscovery-broken-empty.cfg", ".zig-cache/tlc-challenge-discovery-empty", 12, "Invariant EmptyRefused is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ChallengeDiscovery.tla", "formal/ChallengeDiscovery-broken-orphan.cfg", ".zig-cache/tlc-challenge-discovery-orphan", 12, "Invariant OrphanRefused is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ChallengeDiscovery.tla", "formal/ChallengeDiscovery-broken-checked.cfg", ".zig-cache/tlc-challenge-discovery-checked", 12, "Invariant CheckedEqualsDisk is violated");
+    addListingTlc(b, formal, tla_jar, "formal/ChallengeDiscovery.tla", "formal/ChallengeDiscovery-broken-build.cfg", ".zig-cache/tlc-challenge-discovery-build", 12, "Invariant BuiltBeforeCheck is violated");
+
     const comparator_mode = b.option([]const u8, "comparator-mode", "auto, comparator or fallback") orelse "auto";
     if (!std.mem.eql(u8, comparator_mode, "auto") and !std.mem.eql(u8, comparator_mode, "comparator") and !std.mem.eql(u8, comparator_mode, "fallback")) {
         std.debug.print("-Dcomparator-mode must be auto, comparator or fallback, found {s}\n", .{comparator_mode});

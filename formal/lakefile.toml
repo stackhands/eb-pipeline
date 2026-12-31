@@ -1,6 +1,6 @@
 name = "eb_pipeline_formal"
 version = "0.1.0"
-defaultTargets = ["FuzzInputs", "RunLocked", "ElfCheck", "ElfMap", "StatusDurations", "CheckOrder", "ResultDuration", "RunDefaultPull", "StampType", "EnvDiff", "StatusLines", "StatusLineCount", "FuzzSeeds", "StatusCompare", "WorkerLines", "DroppedEnv", "LockOpen", "SiteApproval", "WorkerStatus", "RunPull", "SummaryRange", "LeanInstall", "ModuleExec", "ResumePreview", "IntegrationSmoke", "ComparatorChallenges"]
+defaultTargets = ["FuzzInputs", "RunLocked", "ElfCheck", "ElfMap", "StatusDurations", "CheckOrder", "ResultDuration", "RunDefaultPull", "StampType", "EnvDiff", "StatusLines", "StatusLineCount", "FuzzSeeds", "StatusCompare", "WorkerLines", "DroppedEnv", "LockOpen", "SiteApproval", "WorkerStatus", "RunPull", "SummaryRange", "LeanInstall", "ModuleExec", "ResumePreview", "IntegrationSmoke", "ChallengeDiscovery", "ComparatorChallenges"]
 
 [[lean_lib]]
 name = "FuzzInputs"
@@ -76,6 +76,9 @@ name = "ResumePreview"
 
 [[lean_lib]]
 name = "IntegrationSmoke"
+
+[[lean_lib]]
+name = "ChallengeDiscovery"
 
 [[lean_lib]]
 name = "ComparatorChallenges"

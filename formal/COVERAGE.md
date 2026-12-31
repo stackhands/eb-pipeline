@@ -1551,3 +1551,50 @@ All definitions of that file are in `formal/ComparatorChallenges/IntegrationSmok
 Those 14 theorems are about the Lean 4 functions `checksumFor`, `shardAccepted`, `stubRecorded`, `stubTrace`, `machineName`, `workDir` and `absolutePath`.
 `IntegrationSmokeChecks.lean` imports the same definitions, and `IntegrationSmokeChecks.json` names the same solution module `IntegrationSmoke`.
 Together the two challenges cover all 30 theorems of `formal/IntegrationSmoke.lean`.
+
+`formal/ChallengeDiscovery.lean` has seven theorems over Lean 4 definitions written after `challengeJson`, `challengeLean`, `challengePaths`, `requireConfigs` and `main` in `formal/comparator_check.zig`.
+Each theorem checks fixed sample values with `decide`.
+The functions `discover` and `runAll` in the following lines are Lean 4 definitions in `formal/ComparatorChallenges/ChallengeDiscoveryModel.lean`.
+Each directory entry has a number and a kind, the number orders entries as file names do, and a JSON entry names the challenge module with the same number.
+The model leaves out the contents of the JSON files, the choice between Comparator and the fallback, and failed builds.
+`every_json_found` states that `discover` returns all three JSON entries of a sample directory.
+`other_entries_skipped` states that `discover` skips a hidden JSON entry, a subdirectory, an unrelated entry and a vocabulary entry, and returns the one JSON entry beside them.
+`found_in_name_order` states that `discover` returns the same result for two orderings of three entries, and returns those entries in ascending order for a third ordering.
+`empty_set_refused` states that `discover` refuses an empty directory and a sample directory without a JSON entry.
+`unnamed_challenge_refused` states that `discover` refuses a sample directory with a challenge module that no JSON entry names, and accepts it when that entry is a vocabulary module.
+`checked_equals_found` states that `runAll` checks each of the three JSON entries of the sample directory once, in ascending order.
+`build_before_check` states that `runAll` builds and then checks each of two entries in turn, and every check in the run over the sample directory follows a build of the same entry.
+All definitions of `formal/ChallengeDiscovery.lean` are in `formal/ComparatorChallenges/ChallengeDiscoveryModel.lean`.
+`formal/ComparatorChallenges/ChallengeDiscovery.lean` states the same seven theorems with their proofs.
+
+`formal/ChallengeDiscovery-broken-every-json.lean` keeps `every_json_found` with a model that keeps only the first entry it finds.
+`formal/ChallengeDiscovery-broken-others.lean` keeps `other_entries_skipped` with a model that accepts a hidden JSON entry.
+`formal/ChallengeDiscovery-broken-order.lean` keeps `found_in_name_order` with a model that puts each entry in front without sorting.
+`formal/ChallengeDiscovery-broken-empty.lean` keeps `empty_set_refused` with a model that accepts an empty result.
+`formal/ChallengeDiscovery-broken-unnamed.lean` keeps `unnamed_challenge_refused` with a model that ignores challenge modules.
+`formal/ChallengeDiscovery-broken-checked.lean` keeps `checked_equals_found` with a model that stops after the first entry.
+`formal/ChallengeDiscovery-broken-build.lean` keeps `build_before_check` with a model that checks each entry before building it.
+Lean 4 rejects each of those seven files because `decide` finds its theorem false.
+
+`formal/ChallengeDiscovery.tla` is the Temporal Logic of Actions model of one run of the checker over a directory of three entries.
+Each entry is a JSON file, a JSON file with its challenge module, a challenge module without a JSON file, or an unrelated file, which gives 64 directories.
+The run scans the entries and validates what it found.
+When validation accepts the directory, the run then builds and checks each entry found.
+A directory is valid when it has at least one JSON entry and no challenge module without one.
+`EveryChallengeFound` states that once the scan is over, every JSON entry on disk is among the entries found.
+`OnlyChallengesFound` states that every entry found is a JSON entry on disk.
+`EmptyRefused` states that once the scan is over, a directory without a JSON entry is refused.
+`OrphanRefused` states that once the scan is over, a directory with a challenge module that no JSON entry names is refused.
+`CheckedEqualsDisk` states that every checked entry is a JSON entry on disk, a valid directory is not refused once the scan is over, and a finished run has checked exactly the JSON entries on disk.
+`BuiltBeforeCheck` states that the entry about to be checked is already built, and so is every checked entry.
+`formal/ChallengeDiscovery.cfg` satisfies `TypeOK`, `EveryChallengeFound`, `OnlyChallengesFound`, `EmptyRefused`, `OrphanRefused`, `CheckedEqualsDisk` and `BuiltBeforeCheck`.
+The model checker finds 64 initial states, 578 generated states and 478 distinct states.
+The depth of that search is 12.
+`formal/ChallengeDiscovery-broken-found.cfg` sets `FindAll` false and violates `EveryChallengeFound`.
+`formal/ChallengeDiscovery-broken-others.cfg` sets `SkipOthers` false and violates `OnlyChallengesFound`.
+`formal/ChallengeDiscovery-broken-empty.cfg` sets `RefuseEmpty` false and violates `EmptyRefused`.
+`formal/ChallengeDiscovery-broken-orphan.cfg` sets `NeedConfig` false and violates `OrphanRefused`.
+`formal/ChallengeDiscovery-broken-checked.cfg` sets `CheckAll` false and violates `CheckedEqualsDisk`.
+`formal/ChallengeDiscovery-broken-build.cfg` sets `BuildFirst` false and violates `BuiltBeforeCheck`.
+`formal/ChallengeDiscovery-broken-type.cfg` sets `LoseType` true and violates `TypeOK`.
+Each of those six property configs checks `TypeOK` before its property.

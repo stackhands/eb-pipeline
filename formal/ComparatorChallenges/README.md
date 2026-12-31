@@ -43,8 +43,15 @@ Each challenge module states its theorems with their proofs.
 | `ResumePreviewOutcome.lean` | `preview_never_fetches`, `preview_never_builds`, `preview_writes_no_run_summary`, `preview_writes_no_result_metrics_or_summary`, `preview_disabled_exits_2`, `preview_mismatch_exits_78`, `preview_match_prints_skip`, `preview_match_prints_rebuild`, `preview_checks_versions`, `preview_skips_attest_and_rotate`, `fresh_dry_starts_nothing`, `live_mismatch_exits_78`, `live_match_fetches_and_builds`, `live_records_run_summary`, `plain_live_records_run_summary`, `two_units_partition` |
 | `IntegrationSmokeSetup.lean` | `load_follows_download`, `done_follows_cvmfs`, `download_does_not_follow_done`, `steps_increase`, `install_needs_a_matching_checksum`, `unchecked_release_is_not_installed`, `mismatched_release_is_not_installed`, `download_follows_the_apptainer_check`, `exec_follows_the_host_download`, `reuse_follows_exec`, `load_follows_reuse`, `exec_does_not_follow_load`, `ready_tools_are_reused`, `reuse_outside_the_image_is_refused`, `reuse_without_the_ready_flag_is_refused`, `reuse_without_the_tools_is_refused` |
 | `IntegrationSmokeChecks.lean` | `plain_name_matches`, `starred_name_matches`, `other_name_misses`, `shard_zero_is_accepted`, `shard_three_is_accepted`, `shard_one_is_refused`, `shard_two_is_refused`, `stub_list_is_recorded`, `stub_unknown_is_refused`, `stub_trace_publishes`, `machine_returns_accepted_architecture`, `failed_uname_is_refused`, `relative_work_is_resolved`, `absolute_work_stays` |
+| `ChallengeDiscovery.lean` | `every_json_found`, `other_entries_skipped`, `found_in_name_order`, `empty_set_refused`, `unnamed_challenge_refused`, `checked_equals_found`, `build_before_check` |
 
 Each `.json` file names the challenge module, the solution module, the theorem names and the permitted axioms.
+`formal/comparator_check.zig` discovers its challenges from the JSON files in `formal/ComparatorChallenges/`.
+It takes every `*.json` file directly in `formal/ComparatorChallenges/`, in the byte order of the file names, and skips names that start with a dot.
+It fails when that directory is missing or has no such file.
+The check also fails when no JSON file names one of the challenge modules as its `challenge_module`.
+Every `*.lean` file directly in that directory is a challenge module, except vocabulary files, whose names end in `Model.lean`.
+A new challenge therefore needs no edit to `formal/comparator_check.zig`.
 
 ## Run the check
 
@@ -53,6 +60,7 @@ zig build comparator
 ```
 
 `zig build formal` runs the same check in the same step as the existing Lean 4 and Temporal Logic of Actions checks.
+In both modes, the check builds the challenge module and the solution module of each challenge with `lake build` before it checks that challenge.
 
 Install `comparator`, `landrun` and `lean4export` on `PATH` to use Comparator.
 Lean 4.34.1 is the pinned toolchain, so use the standalone Comparator.
@@ -68,8 +76,7 @@ lake env comparator ComparatorChallenges/Scratch.json
 ## Fallback
 
 `formal/comparator_check.zig` uses its fallback when `comparator` is absent from `PATH`.
-The fallback builds both modules with `lake build`.
-It then exports each challenged theorem from the challenge module and from the solution module with `formal/ExportStatement.lean`.
+The fallback exports each challenged theorem from the challenge module and from the solution module with `formal/ExportStatement.lean`.
 The export holds the theorem's type, the declarations that type uses, and the axioms its proof uses.
 The fallback compares the two statements line by line and refuses any axiom outside the permitted list.
 The exports are written to `.zig-cache/comparator-fallback/`.
@@ -79,3 +86,9 @@ The exports are written to `.zig-cache/comparator-fallback/`.
 
 The fallback trusts the Lean kernel that built the solution.
 Comparator is the stronger check and is used whenever it is installed.
+
+## Shared checker
+
+`formal/comparator_check.zig` is an unchanged copy of the canonical `formal/comparator_check.zig` in [zig-common](https://github.com/stackhands/zig-common/blob/develop/formal/comparator_check.zig).
+`formal/comparator_check.sha256` records the SHA-256 of that file and the zig-common commit it was copied from.
+Change the checker in zig-common first, then copy it here and update `formal/comparator_check.sha256`.
