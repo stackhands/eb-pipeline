@@ -1527,5 +1527,9 @@ The definitions of that file are in `formal/ComparatorChallenges/LeanInstallMode
 
 `formal/ComparatorChallenges/ModuleExecLocate.lean` states the first 21 of the 42 theorems of `formal/ModuleExec.lean` with their proofs.
 Those 21 theorems are about `choose`, `locate`, `setupCommand` and `startsShell`.
-The other 21 theorems of `formal/ModuleExec.lean` have no Comparator challenge.
 All definitions of that file are in `formal/ComparatorChallenges/ModuleExecModel.lean`.
+
+`formal/ComparatorChallenges/ModuleExecRun.lean` states the other 21 theorems of `formal/ModuleExec.lean` with their proofs.
+Those 21 theorems are about `phaseNext`, `afterLocate`, `mayExec`, `runner`, `applier`, `shellRequested`, `eessiLmodRepo`, `eessiModulePathRepo`, `modulecmdOf`, `assignedCommandReady` and `setupCommand`.
+`ModuleExecRun.lean` imports the same definitions, and `ModuleExecRun.json` names the same solution module `ModuleExec`.
+Together the two challenges cover all 42 theorems of `formal/ModuleExec.lean`.

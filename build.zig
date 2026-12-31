@@ -1099,6 +1099,7 @@ pub fn build(b: *std.Build) void {
     addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/ModuleExecModel.lean");
     addLakeLean(b, formal, &lean_install.step, "ModuleExec.lean");
     addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/ModuleExecLocate.lean");
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/ModuleExecRun.lean");
     for ([_][]const u8{
         "ModuleExec-broken-shell.lean",
         "ModuleExec-broken-setup.lean",
