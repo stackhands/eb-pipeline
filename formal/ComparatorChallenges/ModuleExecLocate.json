@@ -1,0 +1,34 @@
+{
+  "challenge_module": "ComparatorChallenges.ModuleExecLocate",
+  "solution_module": "ModuleExec",
+  "theorem_names": [
+    "setup_file_wins",
+    "site_lmod_before_discovery",
+    "discovery_before_known_setup",
+    "known_setup_when_discovery_fails",
+    "nothing_found_is_refused",
+    "named_setup_with_a_command",
+    "named_setup_without_a_command_refuses",
+    "site_lmod_before_later_sources",
+    "discovered_lmod_before_environment_modules",
+    "environment_modules_before_known_setup",
+    "known_setup_when_nothing_earlier_is_found",
+    "no_module_command_is_refused",
+    "comment_only_setup_ignores_ambient_commands",
+    "sourced_command_before_ambient_commands",
+    "sourced_command_before_assigned_commands",
+    "assigned_lmod_is_the_setup_command",
+    "assigned_modules_is_the_setup_command",
+    "beside_lmod_is_the_setup_command",
+    "modulecmd_in_file_is_the_setup_command",
+    "no_phase_starts_a_shell",
+    "shell_flag_starts_no_phase"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": false
+}

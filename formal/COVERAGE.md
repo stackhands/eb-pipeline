@@ -1524,3 +1524,8 @@ Its six theorems on `durationFits` repeat those of `formal/ResultDuration.lean`,
 
 `formal/ComparatorChallenges/LeanInstall.lean` states the four theorems of `formal/LeanInstall.lean` with their proofs.
 The definitions of that file are in `formal/ComparatorChallenges/LeanInstallModel.lean`.
+
+`formal/ComparatorChallenges/ModuleExecLocate.lean` states the first 21 of the 42 theorems of `formal/ModuleExec.lean` with their proofs.
+Those 21 theorems are about `choose`, `locate`, `setupCommand` and `startsShell`.
+The other 21 theorems of `formal/ModuleExec.lean` have no Comparator challenge.
+All definitions of that file are in `formal/ComparatorChallenges/ModuleExecModel.lean`.

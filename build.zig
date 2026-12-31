@@ -1096,7 +1096,9 @@ pub fn build(b: *std.Build) void {
     addListingTlc(b, formal, tla_jar, "formal/IntegrationSmokeInputs.tla", "formal/IntegrationSmokeInputs-broken-uname.cfg", ".zig-cache/tlc-integration-smoke-inputs-uname", 12, "Invariant FailedUnameFails is violated");
     addListingTlc(b, formal, tla_jar, "formal/IntegrationSmokeInputs.tla", "formal/IntegrationSmokeInputs-broken-work.cfg", ".zig-cache/tlc-integration-smoke-inputs-work", 12, "Invariant WorkIsAbsolute is violated");
 
-    addListingLean(b, formal, &lean_install.step, "ModuleExec.lean", false);
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/ModuleExecModel.lean");
+    addLakeLean(b, formal, &lean_install.step, "ModuleExec.lean");
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/ModuleExecLocate.lean");
     for ([_][]const u8{
         "ModuleExec-broken-shell.lean",
         "ModuleExec-broken-setup.lean",
