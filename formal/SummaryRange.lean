@@ -1,12 +1,4 @@
-/-
-  Data invariants for fitI32 and durationFits in zig/summary.zig.
--/
-
-def i32Min : Int := -2147483648
-def i32Max : Int := 2147483647
-
-def fitI32 (n : Int) : Bool :=
-  decide (i32Min ≤ n ∧ n ≤ i32Max)
+import ComparatorChallenges.SummaryRangeModel
 
 theorem fitI32_accepts_bounds :
     fitI32 i32Min = true ∧ fitI32 i32Max = true := by
@@ -23,11 +15,6 @@ theorem fitI32_refuses_wider_than_i64 :
 theorem fitI32_exact (n : Int) :
     fitI32 n = true ↔ i32Min ≤ n ∧ n ≤ i32Max := by
   simp [fitI32]
-
-def countedLimit : Int := 18446744073709551616
-
-def durationFits (finite : Bool) (secs : Int) (limit : Int) : Bool :=
-  finite && decide (0 ≤ secs ∧ secs < limit)
 
 theorem duration_refuses_nonfinite (secs limit : Int) :
     durationFits false secs limit = false := by

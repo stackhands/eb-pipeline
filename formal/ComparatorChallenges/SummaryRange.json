@@ -1,0 +1,23 @@
+{
+  "challenge_module": "ComparatorChallenges.SummaryRange",
+  "solution_module": "SummaryRange",
+  "theorem_names": [
+    "fitI32_accepts_bounds",
+    "fitI32_refuses_outside",
+    "fitI32_refuses_wider_than_i64",
+    "fitI32_exact",
+    "duration_refuses_nonfinite",
+    "duration_refuses_negative",
+    "duration_refuses_at_limit",
+    "duration_refuses_counted_limit",
+    "durationFits_exact",
+    "duration_accepts_zero_and_below_limit"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": false
+}

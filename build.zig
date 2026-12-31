@@ -588,16 +588,15 @@ pub fn build(b: *std.Build) void {
     lean_install.setCwd(b.path("formal"));
     lean_install.has_side_effects = true;
     formal.dependOn(&lean_install.step);
-    // Run inside formal/ so elan reads formal/lean-toolchain.
-    const lean_run = b.addSystemCommand(&.{ "lean", "SummaryRange.lean" });
-    lean_run.setCwd(b.path("formal"));
-    lean_run.has_side_effects = true;
-    lean_run.step.dependOn(&lean_install.step);
-    formal.dependOn(&lean_run.step);
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/SummaryRangeModel.lean");
+    addLakeLean(b, formal, &lean_install.step, "SummaryRange.lean");
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/SummaryRange.lean");
     addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/StampTypeModel.lean");
     addLakeLean(b, formal, &lean_install.step, "StampType.lean");
     addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/StampType.lean");
-    addListingLean(b, formal, &lean_install.step, "LeanInstall.lean", false);
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/LeanInstallModel.lean");
+    addLakeLean(b, formal, &lean_install.step, "LeanInstall.lean");
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/LeanInstall.lean");
     addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/CheckOrderModel.lean");
     addLakeLean(b, formal, &lean_install.step, "CheckOrder.lean");
     addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/CheckOrder.lean");

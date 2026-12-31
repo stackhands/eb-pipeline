@@ -1517,3 +1517,10 @@ The definitions of that file are in `formal/ComparatorChallenges/WorkerStatusMod
 
 `formal/ComparatorChallenges/RunPull.lean` states the seventeen theorems of `formal/RunPull.lean` with their proofs.
 The definitions of that file are in `formal/ComparatorChallenges/RunPullModel.lean`.
+
+`formal/ComparatorChallenges/SummaryRange.lean` states the ten theorems of `formal/SummaryRange.lean` with their proofs.
+The definitions of that file are in `formal/ComparatorChallenges/SummaryRangeModel.lean`.
+Its six theorems on `durationFits` repeat those of `formal/ResultDuration.lean`, because `fromResult` in `zig/metrics.zig` calls the same `durationFits` in `zig/summary.zig`.
+
+`formal/ComparatorChallenges/LeanInstall.lean` states the four theorems of `formal/LeanInstall.lean` with their proofs.
+The definitions of that file are in `formal/ComparatorChallenges/LeanInstallModel.lean`.
