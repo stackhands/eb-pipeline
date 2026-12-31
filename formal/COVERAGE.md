@@ -1533,3 +1533,8 @@ All definitions of that file are in `formal/ComparatorChallenges/ModuleExecModel
 Those 21 theorems are about `phaseNext`, `afterLocate`, `mayExec`, `runner`, `applier`, `shellRequested`, `eessiLmodRepo`, `eessiModulePathRepo`, `modulecmdOf`, `assignedCommandReady` and `setupCommand`.
 `ModuleExecRun.lean` imports the same definitions, and `ModuleExecRun.json` names the same solution module `ModuleExec`.
 Together the two challenges cover all 42 theorems of `formal/ModuleExec.lean`.
+
+`formal/ComparatorChallenges/ResumePreviewSetup.lean` states the first 16 of the 32 theorems of `formal/ResumePreview.lean` with their proofs.
+Those 16 theorems are about `mode`, `evaluatesPrior`, `startsBuild`, `previewWord`, `logStampDir`, `scopeLogDir`, `plannerShardDir`, `requestedOomRuns`, `quotaRequiresJobId` and `codeNat`.
+The other 16 theorems of `formal/ResumePreview.lean` have no Comparator challenge.
+All definitions of that file are in `formal/ComparatorChallenges/ResumePreviewModel.lean`.
