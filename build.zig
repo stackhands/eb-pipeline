@@ -607,7 +607,9 @@ pub fn build(b: *std.Build) void {
     addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/LockOpenModel.lean");
     addLakeLean(b, formal, &lean_install.step, "LockOpen.lean");
     addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/LockOpen.lean");
-    addListingLean(b, formal, &lean_install.step, "RunPull.lean", false);
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/RunPullModel.lean");
+    addLakeLean(b, formal, &lean_install.step, "RunPull.lean");
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/RunPull.lean");
     for ([_][]const u8{
         "RunPull-broken-needs-plan.lean",
         "RunPull-broken-cpu.lean",

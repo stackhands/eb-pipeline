@@ -1514,3 +1514,6 @@ The definitions of that file are in `formal/ComparatorChallenges/LockOpenModel.l
 
 `formal/ComparatorChallenges/WorkerStatus.lean` states the fourteen theorems of `formal/WorkerStatus.lean` with their proofs.
 The definitions of that file are in `formal/ComparatorChallenges/WorkerStatusModel.lean`.
+
+`formal/ComparatorChallenges/RunPull.lean` states the seventeen theorems of `formal/RunPull.lean` with their proofs.
+The definitions of that file are in `formal/ComparatorChallenges/RunPullModel.lean`.
