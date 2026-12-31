@@ -913,7 +913,7 @@ Reuse requires `SMOKE_INSIDE_APPTAINER`, `SMOKE_TOOLS_READY=1`, and the six tool
 Lean rejects that order because `decide` proves `exec_follows_the_host_download` false.
 `formal/IntegrationSmoke-broken-reuse.lean` reuses the tools outside the image.
 Lean rejects that reuse because `decide` proves `reuse_outside_the_image_is_refused` false.
-`installAllowed` in `formal/IntegrationSmoke.lean` models the check in `verifyChecksum`, which `installTool` runs before it installs a release.
+`installAllowed` in `formal/ComparatorChallenges/IntegrationSmokeModel.lean` models the check in `verifyChecksum`, which `installTool` runs before it installs a release.
 A release is installed only when a checksum entry was found and the digest matched.
 `checksumFor` is the checksum-file scan of the same name in `examples/integration-smoke.zig`.
 A plain entry and a starred entry for `SmokeStamp` both yield `abc`.
@@ -959,11 +959,11 @@ The model checker reports that `StubPublishes` is violated after 22 generated st
 `formal/IntegrationSmoke-broken-shard.cfg` sets `AcceptBadShard`.
 The model checker reports that `ShardAccepted` is violated after 15 generated states and 14 distinct states at depth 11.
 
-`machineName` in `formal/IntegrationSmoke.lean` models `machine` in `examples/integration-smoke.zig`.
+`machineName` in `formal/ComparatorChallenges/IntegrationSmokeModel.lean` models `machine` in `examples/integration-smoke.zig`.
 `machine` copies the architecture that `machineOf` accepts into the arena, so the name the caller reads after `machine` returns is that architecture.
 `machine_returns_accepted_architecture` says the returned machine name is the accepted architecture for `x86_64`, `aarch64` and `arm64`.
 `failed_uname_is_refused` says a failed `uname` stops `machine`.
-`workDir` in `formal/IntegrationSmoke.lean` models `workDir` in `examples/integration-smoke.zig`, which `makeWork` uses for both of its return paths.
+`workDir` in `formal/ComparatorChallenges/IntegrationSmokeModel.lean` models `workDir` in `examples/integration-smoke.zig`, which `makeWork` uses for both of its return paths.
 `relative_work_is_resolved` says a relative work directory is resolved against the current working directory and becomes absolute.
 `absolute_work_stays` says an absolute work directory stays as it is.
 `formal/IntegrationSmoke-broken-machine.lean` returns the reused stack memory as the machine name.
@@ -1545,5 +1545,9 @@ Together the two challenges cover all 32 theorems of `formal/ResumePreview.lean`
 
 `formal/ComparatorChallenges/IntegrationSmokeSetup.lean` states the first 16 of the 30 theorems of `formal/IntegrationSmoke.lean` with their proofs.
 Those 16 theorems are about the Lean 4 functions `mayFollow`, `installAllowed`, `reexecFollows` and `reuseAllowed`.
-The other 14 theorems of `formal/IntegrationSmoke.lean` have no Comparator challenge.
 All definitions of that file are in `formal/ComparatorChallenges/IntegrationSmokeModel.lean`.
+
+`formal/ComparatorChallenges/IntegrationSmokeChecks.lean` states the other 14 theorems of `formal/IntegrationSmoke.lean` with their proofs.
+Those 14 theorems are about the Lean 4 functions `checksumFor`, `shardAccepted`, `stubRecorded`, `stubTrace`, `machineName`, `workDir` and `absolutePath`.
+`IntegrationSmokeChecks.lean` imports the same definitions, and `IntegrationSmokeChecks.json` names the same solution module `IntegrationSmoke`.
+Together the two challenges cover all 30 theorems of `formal/IntegrationSmoke.lean`.

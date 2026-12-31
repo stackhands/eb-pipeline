@@ -1076,6 +1076,7 @@ pub fn build(b: *std.Build) void {
     addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/IntegrationSmokeModel.lean");
     addLakeLean(b, formal, &lean_install.step, "IntegrationSmoke.lean");
     addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/IntegrationSmokeSetup.lean");
+    addLakeLean(b, formal, &lean_install.step, "ComparatorChallenges/IntegrationSmokeChecks.lean");
     for ([_][]const u8{
         "IntegrationSmoke-broken-order.lean",
         "IntegrationSmoke-broken-checksum.lean",
