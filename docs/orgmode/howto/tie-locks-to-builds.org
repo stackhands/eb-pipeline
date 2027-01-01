@@ -1,0 +1,70 @@
+#+TITLE: Tie each installation lock to its build
+#+OPTIONS: toc:nil todo:nil num:nil author:nil title:nil
+#+STARTUP: content
+
+* Tie each installation lock to its build
+
+Let =exec clear-locks= tell the lock of a running build from one that a killed build left.
+
+EasyBuild's lock is an empty directory that records no owner.
+Without a hook, =clear-locks= goes by the names of your Slurm jobs, so a build of another user or one started by hand is not seen.
+The hook links each lock to a file that its =eb= process keeps under =flock= until it ends.
+The kernel drops the =flock= when the process dies, even by =SIGKILL=.
+
+** Before you start
+
+- EasyBuild 4.2.1 or later.
+- A software tree whose file system supports =flock=. GPFS, CephFS, NFS mounted with =local_lock=none= and Lustre mounted with =flock= show it on every node. On another file system Slurm settles the locks of other nodes.
+
+** Steps
+
+1. Write the hook to a place every build node reads:
+
+   #+begin_src bash
+   eb-pipeline exec lock-hook > /opt/site/hooks/eb_lock_owner.py
+   #+end_src
+
+2. Without hooks of your own, name the file:
+
+   #+begin_src bash
+   export EASYBUILD_HOOKS=/opt/site/hooks/eb_lock_owner.py
+   #+end_src
+
+   With a hooks file, such as the one of =modules.eessi.hooks_chain=, call =link_locks= first in its =pre_fetch_hook=:
+
+   #+begin_src python
+   import sys
+   sys.path.insert(0, '/opt/site/hooks')
+   from eb_lock_owner import link_locks
+
+   def pre_fetch_hook(self, *args, **kwargs):
+       link_locks(self)
+       # the rest of your hook
+   #+end_src
+
+3. Look at the lock of a running build:
+
+   #+begin_example
+   $ readlink /opt/site/software/.locks/_opt_site_software_zlib_1.3.1.lock/owner
+   ../.eb-node7-4242-0a1b2c3d
+   #+end_example
+
+4. Run =clear-locks= as before. It names the process of each lock:
+
+   #+begin_example
+   kept /opt/site/software/.locks/_opt_site_software_zlib_1.3.1.lock: eb process 4242 on node7 (job 1234) holds it
+   removed /opt/site/software/.locks/_opt_site_software_GCC_14.2.0.lock: eb process 977 on node3 (job 1199) has ended
+   #+end_example
+
+** If it fails
+
+| Message | Cause | What to do |
+|---------+-------+------------|
+| =lock PATH has no link to its eb process= in the EasyBuild log | The file cannot be written or locked in =.locks=. The build goes on. | Check the permissions of =.locks= and that the file system supports =flock=. |
+| =cannot tell whether eb process PID holds it: Permission denied= | Another user made the file with a private =umask=. | Build into a shared tree with =umask 002=. |
+| =this file system does not show the locks of other nodes= | The process ran on another node outside Slurm, or under another user. | Run =clear-locks= on that node. |
+
+** Related
+
+- [[file:../reference/cli.org][exec clear-locks]], for the options and the rule for a lock without a link
+- [[https://docs.easybuild.io/hooks/][EasyBuild hooks]], for =EASYBUILD_HOOKS= and the hook names

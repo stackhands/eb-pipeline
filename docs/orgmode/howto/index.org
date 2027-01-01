@@ -18,6 +18,7 @@ The title names the task.
    publish-prometheus-metrics
    node-local-builds
    site-installs
+   tie-locks-to-builds
    publish-caches-with-cvmfs
    publish-cvmfs-metrics
    rotate-logs

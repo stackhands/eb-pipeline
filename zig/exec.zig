@@ -5,6 +5,7 @@ const linux = std.os.linux;
 const zc = @import("zig_common");
 const eb = @import("eb_common");
 const list_mod = @import("list");
+const lock_owner = @import("lock_owner.zig");
 
 const Allocator = std.mem.Allocator;
 const sys = eb.sys;
@@ -643,81 +644,189 @@ fn clearLocksInner(gpa: Allocator, site_prefix: ?[]const u8, jobs: BuildJobs) Al
     for (dirs.items) |d| {
         if (!try lockEntries(gpa, d, &locks) and status == 0) status = FAILED;
     }
-    if (locks.items.len == 0) return status;
 
-    const live = switch (try liveBuildJobs(gpa, jobs)) {
-        .err => |m| {
-            defer gpa.free(m);
-            sayf(gpa, "cannot tell whether a build job holds the locks ({s}); left in place:", .{m});
-            for (locks.items) |l| sayf(gpa, "kept {s}", .{l.path});
-            return jobs.retained(status);
-        },
-        .ok => |rows| rows,
-    };
-    defer {
-        for (live) |row| {
-            gpa.free(row.id);
-            gpa.free(row.name);
-        }
-        gpa.free(live);
-    }
-    if (live.len > 0) {
-        for (live[1..]) |other| {
-            sayf(gpa, "build job {s} ({s}) is alive too", .{ other.id, other.name });
-        }
-        for (locks.items) |l| {
-            sayf(gpa, "kept {s}: build job {s} ({s}) is alive and may hold it", .{ l.path, live[0].id, live[0].name });
-        }
-        return jobs.retained(status);
-    }
-    var changed = false;
-    for (locks.items) |l| {
-        const removed = removeLock(l) catch |err| switch (err) {
-            error.NotFound => continue,
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var linked: std.ArrayList([]const u8) = .empty;
+    status = try clearEach(gpa, a, locks.items, jobs, status, &linked);
+    for (dirs.items) |d| {
+        lock_owner.sweep(a, d, linked.items) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
             else => |e| {
                 const inner = try eb.formatOsError(gpa, e);
                 defer gpa.free(inner);
-                sayf(gpa, "cannot remove {s}: {s}", .{ l.path, inner });
-                if (status == 0) status = FAILED;
-                continue;
+                sayf(gpa, "cannot clean {s}: {s}", .{ d, inner });
             },
         };
-        if (removed) {
-            sayf(gpa, "removed {s}", .{l.path});
-        } else {
-            changed = true;
-            sayf(gpa, "kept {s}: changed during the queue check", .{l.path});
+    }
+    return status;
+}
+
+/// A lock that its own link does not settle, so that squeue has to.
+const OpenLock = struct { lock: LockEnt, free: ?lock_owner.Free };
+
+/// Judge each lock by the process it links to, and the rest by the queue.
+/// `linked` gets the files that the remaining locks name.
+fn clearEach(
+    gpa: Allocator,
+    a: Allocator,
+    locks: []const LockEnt,
+    jobs: BuildJobs,
+    before: u8,
+    linked: *std.ArrayList([]const u8),
+) Allocator.Error!u8 {
+    var status = before;
+    var kept = false;
+    var open: std.ArrayList(OpenLock) = .empty;
+    defer for (open.items) |o| if (o.free) |f| sys.close(f.fd);
+    for (locks) |l| {
+        const pfd = (openLockDir(l) catch null) orelse {
+            try open.append(a, .{ .lock = l, .free = null });
+            continue;
+        };
+        defer sys.close(pfd);
+        switch (try lock_owner.judge(a, pfd, std.fs.path.basename(l.path))) {
+            .unknown => try open.append(a, .{ .lock = l, .free = null }),
+            .held => |h| {
+                const who = try lock_owner.describe(a, h.record);
+                if (h.trouble) |t| {
+                    sayf(gpa, "kept {s}: cannot tell whether {s} holds it: {s}", .{ l.path, who, t });
+                } else {
+                    sayf(gpa, "kept {s}: {s} holds it", .{ l.path, who });
+                }
+                try linked.append(a, h.file);
+                kept = true;
+            },
+            .free => |f| {
+                if (!f.everywhere) {
+                    try open.append(a, .{ .lock = l, .free = f });
+                    continue;
+                }
+                defer sys.close(f.fd);
+                if (!try clearOne(gpa, a, l, f, &status, &kept)) try linked.append(a, f.file);
+            },
         }
     }
-    return if (changed) jobs.retained(status) else status;
+    if (open.items.len == 0) return if (kept) jobs.retained(status) else status;
+
+    const queue = switch (try liveBuildJobs(a, jobs)) {
+        .err => |m| {
+            sayf(gpa, "cannot tell whether a build job holds the locks ({s}); left in place:", .{m});
+            for (open.items) |o| {
+                sayf(gpa, "kept {s}", .{o.lock.path});
+                if (o.free) |f| try linked.append(a, f.file);
+            }
+            return jobs.retained(status);
+        },
+        .ok => |q| q,
+    };
+    var others_named = false;
+    for (open.items) |o| {
+        if (o.free) |f| {
+            if (try mayStillRun(a, o.lock, f.record, queue.ids)) |why| {
+                sayf(gpa, "kept {s}: {s}", .{ o.lock.path, why });
+                try linked.append(a, f.file);
+                kept = true;
+                continue;
+            }
+        } else if (queue.builds.len > 0) {
+            if (!others_named) for (queue.builds[1..]) |other| {
+                sayf(gpa, "build job {s} ({s}) is alive too", .{ other.id, other.name });
+            };
+            others_named = true;
+            const build = queue.builds[0];
+            sayf(gpa, "kept {s}: build job {s} ({s}) is alive and may hold it", .{ o.lock.path, build.id, build.name });
+            kept = true;
+            continue;
+        }
+        const gone = try clearOne(gpa, a, o.lock, o.free, &status, &kept);
+        if (!gone) if (o.free) |f| try linked.append(a, f.file);
+    }
+    return if (kept) jobs.retained(status) else status;
 }
-const JobRow = struct { id: []u8, name: []u8 };
-const LiveResult = union(enum) { ok: []JobRow, err: []u8 };
+
+/// Remove one lock and report it. False when it is still there.
+fn clearOne(
+    gpa: Allocator,
+    a: Allocator,
+    lock: LockEnt,
+    free: ?lock_owner.Free,
+    status: *u8,
+    kept: *bool,
+) Allocator.Error!bool {
+    const removed = removeLock(a, lock, free) catch |err| switch (err) {
+        error.NotFound => return true,
+        error.OutOfMemory => return error.OutOfMemory,
+        else => |e| {
+            const inner = try eb.formatOsError(gpa, e);
+            defer gpa.free(inner);
+            sayf(gpa, "cannot remove {s}: {s}", .{ lock.path, inner });
+            if (status.* == 0) status.* = FAILED;
+            return false;
+        },
+    };
+    if (!removed) {
+        kept.* = true;
+        sayf(gpa, "kept {s}: changed during the queue check", .{lock.path});
+    } else if (free) |f| {
+        sayf(gpa, "removed {s}: {s} has ended", .{ lock.path, try lock_owner.describe(a, f.record) });
+    } else {
+        sayf(gpa, "removed {s}", .{lock.path});
+    }
+    return removed;
+}
+
+/// Why a lock stays whose file is free on this node only. Null when Slurm no
+/// longer lists the job of its process. squeue answers for this user alone.
+fn mayStillRun(a: Allocator, lock: LockEnt, record: lock_owner.Record, ids: []const []const u8) Allocator.Error!?[]const u8 {
+    const who = try lock_owner.describe(a, record);
+    if (!queueId(record.job) or lock.observed.uid != sys.getuid()) {
+        return try std.fmt.allocPrint(a, "{s} may hold it, and this file system does not show the locks of other nodes", .{who});
+    }
+    if (listHas(ids, record.job)) return try std.fmt.allocPrint(a, "{s} may hold it, because its job is alive", .{who});
+    return null;
+}
+
+const JobRow = struct { id: []const u8, name: []const u8 };
+/// The live jobs of this user: the builds of this target, and every ID.
+const Queue = struct { builds: []const JobRow, ids: []const []const u8 };
+const LiveResult = union(enum) { ok: Queue, err: []u8 };
 const BytesResult = union(enum) { ok: []u8, err: []u8 };
 const StepFail = struct { code: u8, msg: []u8 };
 const StepResult = union(enum) { ok: u8, err: StepFail };
 
-/// A build can exchange a lock while squeue runs. Recheck through the
-/// directory we will unlink from and leave a changed entry for the next scan.
-fn removeLock(lock: LockEnt) !bool {
-    const parent = std.fs.path.dirname(lock.path) orelse ".";
-    const base = std.fs.path.basename(lock.path);
-    const pfd = try sys.openat(fsx.cwd, parent, .{
+/// The directory of a lock, or null when another one is in its place.
+fn openLockDir(lock: LockEnt) sys.Error!?sys.fd_t {
+    const pfd = try sys.openat(fsx.cwd, std.fs.path.dirname(lock.path) orelse ".", .{
         .ACCMODE = .RDONLY,
         .DIRECTORY = true,
         .NOFOLLOW = true,
         .CLOEXEC = true,
     }, 0);
-    defer sys.close(pfd);
+    errdefer sys.close(pfd);
     const dir = try fsx.fstat(pfd);
-    if (dir.dev != lock.parent_dev or dir.ino != lock.parent_ino) return false;
+    if (dir.dev == lock.parent_dev and dir.ino == lock.parent_ino) return pfd;
+    sys.close(pfd);
+    return null;
+}
+
+/// A build can exchange a lock while squeue runs. Recheck through the
+/// directory we will unlink from and leave a changed entry for the next scan.
+fn removeLock(a: Allocator, lock: LockEnt, free: ?lock_owner.Free) (sys.Error || Allocator.Error)!bool {
+    const pfd = (try openLockDir(lock)) orelse return false;
+    defer sys.close(pfd);
+    const base = std.fs.path.basename(lock.path);
     const now = try fsx.statAt(pfd, base, false);
     const old = lock.observed;
     if (now.dev != old.dev or now.ino != old.ino or now.mode != old.mode or
         now.ctime.sec != old.ctime.sec or now.ctime.nsec != old.ctime.nsec) return false;
 
-    // EasyBuild takes an empty directory. Its contents are never ours to delete.
-    try sys.unlinkat(pfd, base, if (now.isDir()) sys.AT.REMOVEDIR else 0);
+    if (now.isDir()) {
+        try lock_owner.unlink(a, pfd, base, if (free) |f| f.file else null);
+    } else {
+        try sys.unlinkat(pfd, base, 0);
+    }
     return true;
 }
 
@@ -822,6 +931,7 @@ fn lockEntries(gpa: Allocator, dir: []const u8, locks: *std.ArrayList(LockEnt)) 
     return true;
 }
 
+/// `gpa` is an arena: the parts of the answer are never freed one by one.
 fn liveBuildJobs(gpa: Allocator, jobs: BuildJobs) Allocator.Error!LiveResult {
     const uid_s = try std.fmt.allocPrint(gpa, "{d}", .{sys.getuid()});
     defer gpa.free(uid_s);
@@ -847,16 +957,9 @@ fn liveBuildJobs(gpa: Allocator, jobs: BuildJobs) Allocator.Error!LiveResult {
         const err_txt = trimAscii(ran.stderr);
         return .{ .err = try std.fmt.allocPrint(gpa, "{s} exited with {s}: {s}", .{ jobs.squeue, status, err_txt }) };
     }
-    const own = envCopy(gpa, "SLURM_JOB_ID") catch return error.OutOfMemory;
-    defer if (own) |o| gpa.free(o);
-    var rows: std.ArrayList(JobRow) = .empty;
-    defer {
-        for (rows.items) |r| {
-            gpa.free(r.id);
-            gpa.free(r.name);
-        }
-        rows.deinit(gpa);
-    }
+    const own = envSpan("SLURM_JOB_ID");
+    var builds: std.ArrayList(JobRow) = .empty;
+    var ids: std.ArrayList([]const u8) = .empty;
     var start: usize = 0;
     const text = ran.stdout;
     while (start < text.len) {
@@ -868,15 +971,13 @@ fn liveBuildJobs(gpa: Allocator, jobs: BuildJobs) Allocator.Error!LiveResult {
         const id = line[0..colon];
         const name = line[colon + 1 ..];
         if (!queueId(id) or name.len == 0 or trimAscii(name).len != name.len) return unknownQueue(gpa);
+        const kept_id = try gpa.dupe(u8, id);
+        try ids.append(gpa, kept_id);
         if (own) |o| if (std.mem.eql(u8, o, id)) continue;
         if (!listHas(jobs.names, name)) continue;
-        const id_copy = try gpa.dupe(u8, id);
-        errdefer gpa.free(id_copy);
-        const name_copy = try gpa.dupe(u8, name);
-        errdefer gpa.free(name_copy);
-        try rows.append(gpa, .{ .id = id_copy, .name = name_copy });
+        try builds.append(gpa, .{ .id = kept_id, .name = try gpa.dupe(u8, name) });
     }
-    return .{ .ok = try rows.toOwnedSlice(gpa) };
+    return .{ .ok = .{ .builds = builds.items, .ids = ids.items } };
 }
 
 fn unknownQueue(gpa: Allocator) Allocator.Error!LiveResult {

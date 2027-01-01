@@ -521,6 +521,9 @@ pub fn build(b: *std.Build) void {
             .{ .name = "classify", .module = classify_mod },
         },
     });
+    pipeline_mod.addAnonymousImport("lock_owner_hook", .{
+        .root_source_file = b.path("share/hooks/eb_lock_owner.py"),
+    });
     pipeline_mod.addAnonymousImport("template_workstation", .{
         .root_source_file = b.path("templates/workstation.toml"),
     });

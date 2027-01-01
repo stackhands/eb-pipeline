@@ -3484,14 +3484,26 @@ fn cmdExec(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc
     const rest = args[1..];
 
     if (std.mem.eql(u8, sub, "-h") or std.mem.eql(u8, sub, "--help")) {
-        _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline exec <COMMAND>\n\nCommands:\n  rebuild          A staged rebuild when this node has the line's module file, else plain eb\n  job-dir          Resolve and check the job's directory, then run the command\n  commit-pins      Give a bare easybuild-easyconfigs repository the commits a list's --from-commit lines pin\n  shard-paths      Add the installed module trees and robot paths of this environment to a stack shard command\n  licence-apply    Apply the site's licence permissions to what one line installed\n  cache            Run a target's [caches] command\n  modules          Load the site's modules through Lmod, then run the command\n  log-dir          Create DIR and print its physical path as this node resolves it\n  clear-locks      Remove *.lock entries of $EASYBUILD_INSTALLPATH_SOFTWARE/.locks\n  clean-trees      Empty $EASYBUILD_INSTALLPATH_MODULES and $EASYBUILD_INSTALLPATH_SOFTWARE\n  kvm              Run one job script in a disposable KVM guest as this user\n  guest-job        Run a guest job spec (JSON)\n  staged-prepare   eb-staged-rebuild's preparation program\n  update-checkout  Move a checkout to its remote branch and set top-level permissions\n  force-flags      Name the lines of LIST that force a reinstall (-f, --force)\n  guest-home       Check the private home the host selected for a guest job\n  receipt          The admission receipt of a guest phase\n  cache-finalize   Run a site's cache finaliser as [caches] finalize describes it\n  env-dump         Write the environment to FILE, NUL-separated\n  capture          Run the command with its standard output in FILE\n");
+        _ = try eb.writeStdoutChecked(a, "Usage: eb-pipeline exec <COMMAND>\n\nCommands:\n  rebuild          A staged rebuild when this node has the line's module file, else plain eb\n  job-dir          Resolve and check the job's directory, then run the command\n  commit-pins      Give a bare easybuild-easyconfigs repository the commits a list's --from-commit lines pin\n  shard-paths      Add the installed module trees and robot paths of this environment to a stack shard command\n  licence-apply    Apply the site's licence permissions to what one line installed\n  cache            Run a target's [caches] command\n  modules          Load the site's modules through Lmod, then run the command\n  log-dir          Create DIR and print its physical path as this node resolves it\n  clear-locks      Remove *.lock entries of $EASYBUILD_INSTALLPATH_SOFTWARE/.locks\n  lock-hook        Print the EasyBuild hook that ties each lock to its eb process\n  clean-trees      Empty $EASYBUILD_INSTALLPATH_MODULES and $EASYBUILD_INSTALLPATH_SOFTWARE\n  kvm              Run one job script in a disposable KVM guest as this user\n  guest-job        Run a guest job spec (JSON)\n  staged-prepare   eb-staged-rebuild's preparation program\n  update-checkout  Move a checkout to its remote branch and set top-level permissions\n  force-flags      Name the lines of LIST that force a reinstall (-f, --force)\n  guest-home       Check the private home the host selected for a guest job\n  receipt          The admission receipt of a guest phase\n  cache-finalize   Run a site's cache finaliser as [caches] finalize describes it\n  env-dump         Write the environment to FILE, NUL-separated\n  capture          Run the command with its standard output in FILE\n");
+        return eb.Exit.ok;
+    }
+
+    if (std.mem.eql(u8, sub, "lock-hook")) {
+        if (rest.len > 0) {
+            if (rest.len > 1 or !(std.mem.eql(u8, rest[0], "-h") or std.mem.eql(u8, rest[0], "--help"))) {
+                return failUsage("exec lock-hook takes no arguments");
+            }
+            _ = try eb.writeStdoutChecked(a, "Print the EasyBuild hook that ties each installation lock to its eb process. Save it as a .py file for --hooks, or import it in your own hooks file.\n\nUsage: eb-pipeline exec lock-hook > eb_lock_owner.py\n");
+            return eb.Exit.ok;
+        }
+        _ = try eb.writeStdoutChecked(a, @embedFile("lock_owner_hook"));
         return eb.Exit.ok;
     }
 
     if (std.mem.eql(u8, sub, "clear-locks")) {
         for (rest) |arg| {
             if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
-                _ = try eb.writeStdoutChecked(a, "Remove the `*.lock` entries of $EASYBUILD_INSTALLPATH_SOFTWARE/.locks, the EasyBuild installation locks an earlier run left, unless a build job that may hold them is alive.\n\nUsage: eb-pipeline exec clear-locks [OPTIONS] --squeue <SQUEUE> --job-name <JOB_NAMES>\n\nOptions:\n      --site-prefix <SITE_PREFIX>  Also remove *.lock entries under PREFIX/versions/*/software/linux\n      --squeue <SQUEUE>            Absolute path of Slurm's squeue, asked for this user's live jobs\n      --job-name <JOB_NAMES>       Name of a build job of this target. Repeat for more\n      --require-clear              Exit 75 if a lock might still be held\n  -h, --help                       Print help\n");
+                _ = try eb.writeStdoutChecked(a, "Remove the `*.lock` entries of $EASYBUILD_INSTALLPATH_SOFTWARE/.locks, the EasyBuild installation locks an earlier run left, unless a build job that may hold them is alive. A lock with the link of `exec lock-hook` stays while its own eb process runs, and no other job keeps it.\n\nUsage: eb-pipeline exec clear-locks [OPTIONS] --squeue <SQUEUE> --job-name <JOB_NAMES>\n\nOptions:\n      --site-prefix <SITE_PREFIX>  Also remove *.lock entries under PREFIX/versions/*/software/linux\n      --squeue <SQUEUE>            Absolute path of Slurm's squeue, asked for this user's live jobs\n      --job-name <JOB_NAMES>       Name of a build job of this target. Repeat for more\n      --require-clear              Exit 75 if a lock might still be held\n  -h, --help                       Print help\n");
                 return eb.Exit.ok;
             }
         }
@@ -4300,6 +4312,7 @@ test "import all Phase 4A/4B modules for unit test discovery" {
     _ = @import("worker_status.zig");
     _ = watch_mod;
     _ = @import("lint.zig");
+    _ = @import("lock_owner.zig");
     _ = @import("select.zig");
     _ = @import("eessi.zig");
     _ = anchor_mod;
