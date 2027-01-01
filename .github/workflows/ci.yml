@@ -204,7 +204,7 @@ jobs:
         run: |
           set -euo pipefail
           pytest -q -rs tests/test_real_stack_fill.py | tee fill.out
-          grep -q "1 passed" fill.out
+          if grep -q skipped fill.out; then exit 1; fi
 
   docs:
     # The scripts behind the documented output; docs.yml builds the site.
