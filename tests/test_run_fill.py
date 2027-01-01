@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-from helpers import run_bin, write_exec
+from helpers import memory_limit_mib, run_bin, write_exec
 
 # A stand-in for `eb-stack stack fill --json`. It hands out the tasks of
 # PLAN (a JSON list of {"id", "cores"}) on its first call, records every
@@ -402,7 +402,7 @@ def test_run_fill_takes_cores_and_memory_from_the_allocation(tmp_path: Path) -> 
     assert res.returncode == 0, res.stderr
     first = json.loads(state.read_text(encoding="utf-8"))["calls"][0]
     assert first[first.index("--cores") + 1] == "7", first
-    assert first[first.index("--mem-mb") + 1] == "4096", first
+    assert first[first.index("--mem-mb") + 1] == str(min(4096, memory_limit_mib())), first
     items = json.loads(report.read_text(encoding="utf-8"))["items"]
     assert items[0]["stem"] == "Alpha-1.0"
 
@@ -472,7 +472,7 @@ def test_run_fill_keeps_explicit_counts_and_replaces_a_zero_allocation(tmp_path:
         {"SLURM_CPUS_ON_NODE": "0", "SLURM_MEM_PER_NODE": "0"},
     )
     assert absent[absent.index("--cores") + 1] == str(seen), absent
-    assert "--mem-mb" not in absent, absent
+    assert absent[absent.index("--mem-mb") + 1] == str(memory_limit_mib()), absent
 
     unread = once(
         "unread",
@@ -480,7 +480,7 @@ def test_run_fill_keeps_explicit_counts_and_replaces_a_zero_allocation(tmp_path:
         {"SLURM_CPUS_ON_NODE": "nope", "SLURM_MEM_PER_NODE": "nope"},
     )
     assert unread[unread.index("--cores") + 1] == str(seen), unread
-    assert "--mem-mb" not in unread, unread
+    assert unread[unread.index("--mem-mb") + 1] == str(memory_limit_mib()), unread
 
 
 def test_run_fill_counts_memory_that_slurm_gave_per_cpu(tmp_path: Path) -> None:
@@ -491,7 +491,7 @@ def test_run_fill_counts_memory_that_slurm_gave_per_cpu(tmp_path: Path) -> None:
         dict(env, SLURM_CPUS_ON_NODE="7", SLURM_MEM_PER_CPU="512", SLURM_MEM_PER_NODE=None),
     )
     assert call[call.index("--cores") + 1] == "3", call
-    assert call[call.index("--mem-mb") + 1] == str(7 * 512), call
+    assert call[call.index("--mem-mb") + 1] == str(min(7 * 512, memory_limit_mib())), call
 
 
 def _stuck_eb_stack(path: Path, failed: int, blocked: list[str]) -> Path:

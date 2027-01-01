@@ -18,6 +18,7 @@ const zc = @import("zig_common");
 const eb = @import("eb_common");
 const batch = @import("batch.zig");
 const list_mod = @import("list");
+const memory_limit = @import("memory_limit.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -35,8 +36,8 @@ pub const Options = struct {
     /// Cores of the allocation. Null takes `SLURM_CPUS_ON_NODE`, and
     /// without it the cores this process may run on.
     cores: ?u32 = null,
-    /// Memory of the allocation in MiB. Null takes what Slurm gave this node,
-    /// when its variables say.
+    /// Memory of the allocation in MiB. Null takes the smallest limit that
+    /// Slurm, the kernel or the machine sets.
     mem_mb: ?u64 = null,
     /// Seconds the allocation runs in all, counted from the start of the agent.
     walltime_s: ?u64 = null,
@@ -307,12 +308,23 @@ pub fn slurmMem(per_node: ?u64, per_cpu: ?u64, cpus: u32) ?u64 {
     return each *| cpus;
 }
 
+/// The memory in MiB that the builds of this node may use: the smallest limit
+/// that Slurm, the kernel or the machine sets. `seen` is the number of cores
+/// when Slurm gives none.
+pub fn nodeMem(a: Allocator, env_map: zc.env.Env, seen: usize) ?u64 {
+    return memory_limit.smallest(a, slurmMem(
+        envNumber(u64, env_map, "SLURM_MEM_PER_NODE"),
+        envNumber(u64, env_map, "SLURM_MEM_PER_CPU"),
+        allocationCores(null, envNumber(u32, env_map, "SLURM_CPUS_ON_NODE"), seen),
+    ));
+}
+
 /// The memory the agent states.
 /// `--mem-mb` is kept, including 0.
-/// Otherwise a positive amount from `slurmMem` is stated, and 0 is omitted.
-pub fn allocationMem(given: ?u64, slurm: ?u64) ?u64 {
+/// Otherwise a positive limit is stated, and 0 is omitted.
+pub fn allocationMem(given: ?u64, limit: ?u64) ?u64 {
     if (given) |m| return m;
-    if (slurm) |m| {
+    if (limit) |m| {
         if (m > 0) return m;
     }
     return null;
@@ -507,13 +519,8 @@ pub fn execute(a: Allocator, opts: Options, env_map: zc.env.Env) !batch.ExecResu
     for (slots) |*slot| slot.env_map = env_map;
 
     const seen = affinityCores();
-    const slurm_cpus = envNumber(u32, env_map, "SLURM_CPUS_ON_NODE");
-    const cores: u32 = allocationCores(opts.cores, slurm_cpus, seen);
-    const mem_mb: ?u64 = allocationMem(opts.mem_mb, slurmMem(
-        envNumber(u64, env_map, "SLURM_MEM_PER_NODE"),
-        envNumber(u64, env_map, "SLURM_MEM_PER_CPU"),
-        allocationCores(null, slurm_cpus, seen),
-    ));
+    const cores: u32 = allocationCores(opts.cores, envNumber(u32, env_map, "SLURM_CPUS_ON_NODE"), seen);
+    const mem_mb: ?u64 = allocationMem(opts.mem_mb, nodeMem(a, env_map, seen));
 
     batch.installSignalHandlers();
 

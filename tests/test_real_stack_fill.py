@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from helpers import run_bin, write_exec
+from helpers import memory_limit_mib, run_bin, write_exec
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("EB_STACK_FILL_REAL"),
@@ -147,8 +147,10 @@ def _independent_recipes(root: Path, eb_stack: Path) -> Path:
 def test_run_fill_keeps_to_memory_that_slurm_gave_per_cpu(tmp_path: Path) -> None:
     eb_stack = Path(os.environ["EB_STACK_FILL_REAL"]).resolve()
     eb = write_exec(tmp_path / "eb", COUNTING_EB)
-    for per_cpu, code, at_once in (("1536", 0, 1), ("3072", 0, 2), ("512", 1, 0)):
-        case = tmp_path / per_cpu
+    for per_cpu in (1536, 3072, 512):
+        # eb-stack sets aside 3072 MB for one of these recipes on one core.
+        at_once = min(2 * per_cpu, memory_limit_mib()) // 3072
+        case = tmp_path / str(per_cpu)
         case.mkdir()
         plan_dir = _independent_recipes(case, eb_stack)
         calls = case / "calls"
@@ -161,12 +163,12 @@ def test_run_fill_keeps_to_memory_that_slurm_gave_per_cpu(tmp_path: Path) -> Non
             env={
                 "CALLS": str(calls),
                 "SLURM_CPUS_ON_NODE": "2",
-                "SLURM_MEM_PER_CPU": per_cpu,
+                "SLURM_MEM_PER_CPU": str(per_cpu),
                 "SLURM_MEM_PER_NODE": None,
             },
             timeout=120.0,
         )
-        assert res.returncode == code, res.stderr
+        assert res.returncode == (0 if at_once else 1), res.stderr
         running = most = 0
         for step in calls.read_text(encoding="utf-8").split():
             running += int(step)
