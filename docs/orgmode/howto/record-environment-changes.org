@@ -53,4 +53,4 @@ That warning follows the same rules with or without =--env-diff=.
 ** Options that exit 2
 
 =--env-diff= needs =--result=.
-=--env-diff= with =--dry-run= is refused, because a dry run writes no result file.
+=--env-diff= with =--dry-run= is refused: a dry run writes no result file.

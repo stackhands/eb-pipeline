@@ -29,8 +29,8 @@ Without =--run-id=, the locked run takes =run_id= from =plan.json=.
 Without =--log-stamp=, it takes the time directory of =log_dir= from =plan.json=.
 A =--run-id= or =--log-stamp= that differs from the saved plan makes the plans differ.
 
-The run compares the plan it computes with =plan.json= before the pre-start gates.
-Those gates are =--verify-install=, =--check-licences= and =--check-built-sources=.
+The run compares the plan it computes with =plan.json= before the pre-start checks.
+Those checks are =--verify-install=, =--check-licences= and =--check-built-sources=.
 The comparison also comes before the admission anchor, the input attestation and any phase command.
 When the plans differ, the run exits 78 and names the first key that differs.
 When a saved input record differs, the run exits 78 and names that difference.
@@ -42,7 +42,7 @@ A different plan leaves the resume unrecorded and writes no result file.
 
 The comparison reads both documents as JSON and compares their keys and values.
 Whitespace and key order are free.
-=input_attestation= stays out of that comparison, because its =proof= changes as the attestation log grows.
+=input_attestation= stays out of that comparison: its =proof= changes as the attestation log grows.
 A dry-run plan and a live Slurm plan differ only in the worker-status wrapper on the launch lines.
 The comparison accepts either rendering.
 When =plan.json= records =input_attestation=, its =record_sha256= must equal the SHA-256 of this run's input record.

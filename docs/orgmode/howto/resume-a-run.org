@@ -52,7 +52,7 @@ A stand-in for =eb-stack= writes the hash file, and a stand-in for =eb= writes t
    The file covers the easyconfig bytes and their dependency hashes, so a change to those bytes changes the digest.
    Options on the build list, such as =--rebuild=, are not in that file.
    A dry run without =--resume-result= prints the commands of a fresh plan.
-   A dry run with =--resume-result= prints a resume preview, as the section below shows.
+   A dry run with =--resume-result= prints a resume preview.
 
 2. Run the list and keep the result:
 
@@ -119,7 +119,7 @@ A stand-in for =eb-stack= writes the hash file, and a stand-in for =eb= writes t
    exit 78
    #+end_example
 
-   Here the stand-in wrote a different hash file, which is what =stack order= reports when an easyconfig changed.
+   Here the stand-in wrote a different hash file, matching =stack order= when an easyconfig changed.
    =incomplete= other than 0, or an empty hash file, is also exit 78.
    The result file is written and no line is built.
 

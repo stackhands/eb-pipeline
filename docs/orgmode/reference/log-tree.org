@@ -13,8 +13,8 @@ The rebuild of =eb-pipeline watch= is a run like any other, with two files more.
 =LOG_DIR= is =LOG_ROOT/LOG_STAMP/TARGET=, and every command of a run gets it as =EB_PIPELINE_LOG_DIR=.
 A resume preview uses =LOG_ROOT/LOG_STAMP-resume-preview/TARGET= and writes no summary there.
 =LOG_STAMP= is =--log-stamp= or =EB_PIPELINE_LOG_STAMP=, else the time =run= starts in Coordinated Universal Time (UTC), as =YYYYMMDD_HHMMSS=.
-=plan= without a stamp, and =explain=, show =<log-stamp>= in its place.
-Two runs with the same stamp and target write into the same directory; the runs of one pipeline can share a stamp when each takes a different target.
+=plan= without a timestamp, and =explain=, show =<log-stamp>= in its place.
+Two runs with the same timestamp and target write into the same directory; the runs of one pipeline can share a timestamp when each takes a different target.
 
 After the run in =docs/examples/files.sh=, which builds one line and fails another with =[logs] keep_failed= and =[logs.rotate]= set, the log root holds:
 
@@ -54,7 +54,7 @@ logs/20261117_090000/summary.json
 
 The complete selected or easystack list atomically replaces an earlier materialization before =stack shard= reads it.
 
-=STEM= is the easyconfig file name without =.eb=, with =.2=, =.3= and so on added when the list repeats a line, and =UNIT= is =all=, =cpu-prerequisites=, =prelude= or the name of a shard.
+=STEM= is the easyconfig file name without =.eb=, with =.2=, =.3=, and higher numbers added when the list repeats a line, and =UNIT= is =all=, =cpu-prerequisites=, =prelude= or the name of a shard.
 Each log holds the standard output and the standard error of its command, which starts with no standard input, and =run= creates it anew when the command starts.
 A command that cannot start leaves one line in its log, =cannot start PROGRAM: ERROR=, and counts as exit 127.
 
@@ -62,14 +62,14 @@ A command that cannot start leaves one line in its log, =cannot start PROGRAM: E
 
 | File                                 | What it is                                                                                                                              |
 |--------------------------------------+-----------------------------------------------------------------------------------------------------------------------------------------|
-| =LOG_ROOT/LOG_STAMP/=                | The directories of the runs with that stamp, one per target.                                                                            |
-| =LOG_ROOT/LOG_STAMP/summary.json=    | The summary of the runs with that stamp, which each of them updates as it ends; [[file:run-summary.org][The run summary]] describes it. |
+| =LOG_ROOT/LOG_STAMP/=                | The directories of the runs with that timestamp, one per target.                                                                        |
+| =LOG_ROOT/LOG_STAMP/summary.json=    | The summary of the runs with that timestamp, which each of them updates as it ends; [[file:run-summary.org][The run summary]] describes it. |
 | =LOG_ROOT/LOG_STAMP/summary.html=    | The same summary, as a page to open in a browser.                                                                                       |
 | =LOG_ROOT/LOG_STAMP/.summary.lock=   | The lock a run holds while it updates the summary.                                                                                      |
 | =LOG_ROOT/.eb-pipeline-rotate.lock=  | The rotation lock of eb-pipeline; the first run with =[logs.rotate]= creates it.                                                        |
 | =LOG_ROOT/.eb-keep-logs-rotate.lock= | The rotation lock of eb-keep-logs, which an =eb-keep-logs rotate= that takes a lock of its own creates.                                 |
 
-=eb-keep-logs rotate= compresses and deletes the run directories by the age of their stamp, and keeps files of its own in the tree; the [[https://stackhands.github.io/eb-keep-logs/][eb-keep-logs documentation]] describes them.
+=eb-keep-logs rotate= compresses and deletes the run directories by the age of their timestamp, and keeps files of its own in the tree; the [[https://stackhands.github.io/eb-keep-logs/][eb-keep-logs documentation]] describes them.
 
 ** Locks
 

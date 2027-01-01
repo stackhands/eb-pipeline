@@ -13,7 +13,7 @@ The examples on this page come from =docs/examples/files.sh=, which plans and ru
 =plan --out FILE= writes a proposed plan to =FILE=, and =plan= without =--out= prints it.
 =run --plan-out FILE= writes the plan after the run computes it, before it starts any phase command.
 A dry run writes the plan too.
-The file uses the run's actual default run id and log stamp.
+The file uses the run's actual default run id and log timestamp.
 A real run includes its input attestation when =[attest]= is enabled; a dry run does not append an attestation.
 An existing file is atomically replaced after the complete plan is written and synced to a temporary sibling.
 If the plan cannot be written, no phase command starts and the run exits 1.
@@ -106,7 +106,7 @@ cat plan.json
 |------------------+---------+--------------------------------------------------------------------------------------------------------------------------|
 | =build_type=     | string  | The build type.                                                                                                          |
 | =deselected=     | array   | The lines that the target's =[targets.select]= leaves out; only when there are some.                                     |
-| =input_attestation= | object | The record hash and the RFC 9162 inclusion proof, when =[attest]= is enabled. Absent otherwise. =record_sha256= is the SHA-256 of the canonical input record. =proof= is the JSON object =rfc9162-sidecar prove= wrote. |
+| =input_attestation= | object | The record hash and the RFC 9162 inclusion packet, when =[attest]= is enabled. Absent otherwise. =record_sha256= is the SHA-256 of the canonical input record. =proof= is the JSON object =rfc9162-sidecar prove= wrote. |
 | =kind=           | string  | =plan=.                                                                                                                  |
 | =lines=          | integer | The number of lines of the list, without blank lines and comments.                                                       |
 | =list=           | string  | The build list as =--list= names it, or the absolute package-plan bundle directory.                                     |
@@ -148,7 +148,7 @@ For an easyconfig name that starts with =-=, all EasyBuild options precede
 =--= and the original name follows it. The plan's =list= and the result's
 =easyconfig= retain the original name.
 
-=STEM= is the easyconfig file name without =.eb=, with =.2=, =.3= and so on added when the list repeats a line.
+=STEM= is the easyconfig file name without =.eb=, with =.2=, =.3=, and higher numbers added when the list repeats a line.
 =UNIT= is =all= for the whole list, or =cpu-prerequisites=, =prelude= or the name of a shard with a shard plan.
 A =probe:TOOL= command runs the =--version= of a tool that has a =min_version=.
 
@@ -163,7 +163,7 @@ A =probe:TOOL= command runs the =--version= of a tool that has a =min_version=.
 
 =run --result FILE= writes it when the run ends, and =run= without =--result= writes none.
 The complete result is written and synced to a temporary sibling before it atomically replaces an existing =FILE=.
-=run --dry-run= writes none either, and neither does a run that an error in its input stops before it starts, such as an invalid site file, an unknown target, a list that cannot be read or a tool below its =min_version=: those exit 2, or 78 when only the licence gate fails, and leave an existing =FILE= as it was.
+=run --dry-run= writes none either, and neither does a run that an error in its input stops before it starts, such as an invalid site file, an unknown target, a list that cannot be read or a tool below its =min_version=: those exit 2, or 78 when only the licence check fails, and leave an existing =FILE= as it was.
 Read the exit status before the file.
 
 #+begin_src bash
@@ -270,7 +270,7 @@ cat result.json
 | =ended_at=         | string  | When the run ended, in Coordinated Universal Time (UTC): the date, the time to the nanosecond and the offset =+00:00=. |
 | =env_diff=         | object  | The environment changes of the run, only with =--env-diff=.                                                            |
 | =exit_code=        | integer | The exit status of the run.                                                                                            |
-| =input_attestation= | object | The record hash and the RFC 9162 inclusion proof, when =[attest]= is enabled. Absent otherwise. Same object as on the plan. |
+| =input_attestation= | object | The record hash and the RFC 9162 inclusion packet, when =[attest]= is enabled. Absent otherwise. Same object as on the plan. |
 | =input_digest=     | string  | The SHA-256 of the file =eb-stack stack order --hashes-out= wrote, when =[resume]= is enabled. Absent otherwise.        |
 | =interrupted_by=   | string  | =SIGINT= or =SIGTERM=, when a signal stopped the run.                                                                  |
 | =kind=             | string  | =result=.                                                                                                              |
@@ -396,7 +396,7 @@ A longer segment, such as =author=, =askpass= or =keyboard=, leaves the change p
 
 Either value also withholds the change when it is not valid UTF-8 or is a URL with a user part before =@=.
 A value is such a URL when an =@= follows the first =://= in it.
-No byte ends the user part, because libpq keeps =?= and =#= in a password and SQLAlchemy also keeps =/=.
+No byte ends the user part: libpq keeps =?= and =#= in a password and SQLAlchemy also keeps =/=.
 The same happens when either value contains, in any case, one of these parts:
 
 #+begin_example

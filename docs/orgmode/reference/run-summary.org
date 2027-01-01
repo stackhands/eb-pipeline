@@ -13,9 +13,9 @@ A build that did not exit 0 stores none.
 [[file:../howto/follow-runs.org][Follow runs through their summaries]] puts the summary to use, with =status --lines= and a webhook.
 The examples on this page come from =docs/examples/summary.sh=, which runs both targets of the site file of [[file:../howto/build-from-ci.org][Build a list on every target from continuous integration]] with the =local= scheduler, no modules, its paths under a work directory, and the stand-in for =eb= of the tutorial, which fails the lines whose easyconfig starts with =Broken-=.
 
-** Targets that share a log stamp
+** Targets that share a log timestamp
 
-The runs that share a log stamp, given as =--log-stamp= or =EB_PIPELINE_LOG_STAMP=, share a run directory and its summary.
+The runs that share a log timestamp, given as =--log-stamp= or =EB_PIPELINE_LOG_STAMP=, share a run directory and its summary.
 Here =zen2= builds a list of two lines, the second of which fails, and =zen4= a list of one:
 
 #+begin_src bash
@@ -59,7 +59,7 @@ Each run takes the lock =.summary.lock= of the run directory, reads =summary.jso
 A run opens =.summary.lock= without waiting on a FIFO.
 When =.summary.lock= is a FIFO or another entry that is not a regular file, the run refuses that lock.
 That open does not join a FIFO at the lock name.
-A later run of the same target with the same stamp replaces that target's entry.
+A later run of the same target with the same timestamp replaces that target's entry.
 A =summary.json= with another =schema_version= is replaced, whatever else it holds.
 One that does not parse is kept, and the run fails without replacing it, so one target cannot erase the other target entries that may still be recoverable.
 An =exit_code= outside a 32-bit signed integer is kept the same way.
@@ -309,7 +309,7 @@ With =--lines --durations=, each entry of =lines= also gains =duration=, the tex
 =--durations= with =--compare= exits 2.
 Without =--durations=, =status= writes the same bytes and exits with the same status as before.
 With =--compare STAMP=, =status= compares the package statuses of the newest run with the run named =STAMP=, and prints each package whose status differs.
-The newest run is the newest log stamp under the log root.
+The newest run is the newest log timestamp under the log root.
 The comparison is read-only and writes no result file.
 A package is the target, the easyconfig, the unit and the phase.
 A package line is =TARGET=, =EASYCONFIG=, =UNIT=, =PHASE=, =NEWEST= and =NAMED=.
@@ -317,7 +317,7 @@ The =NEWEST= column is the package status on the newest run, and the =NAMED= col
 A package that only one run has uses =absent= for the missing status.
 A run compared with itself prints the two run names and no package.
 =--target= limits the packages of both runs to that target.
-It does not replace the newest log stamp with an older run.
+It does not replace the newest log timestamp with an older run.
 A compared run that has no directory for that target exits 1.
 A compared summary that has no entry for that target exits 1.
 When the log root holds no run, =--compare= exits 1.

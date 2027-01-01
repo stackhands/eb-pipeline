@@ -18,18 +18,18 @@ A result that stores only the commit cannot show which of those the run actually
 =[attest]= is off unless the site file turns it on.
 With it on, =plan= and a =run= that is not a dry run ask =eb-stack stack order= for the easyconfig paths and hash those files themselves.
 They do not copy eb-stack's own hash report.
-An easyconfig that names an easyblock class is bound to the class file found under =attest.easyblocks=; one that does not is bound to the class =eb-stack recipe easyblock= prints.
+An easyconfig declaring an easyblock class is bound to the class file found under =attest.easyblocks=; one that does not is bound to the class =eb-stack recipe easyblock= prints.
 A quoted name that ends in =.patch= is bound to the file found beside the easyconfig, under the easyconfig trees, or under =attest.patches=.
-Two files of that name with different bytes are a refusal, because the plan would not know which patch it hashed.
+Two files of that name with different bytes trigger a refusal: the plan cannot select a single patch to hash.
 The site file, the image digest and the route receipt are part of the same record.
 
 The record is one JSON document with sorted keys.
 Its SHA-256 is =record_sha256=.
 The document is appended to a directory that =rfc9162-sidecar= logs, and the signed checkpoint and the inclusion path come back as =proof=.
-A later snapshot of that log does not retire the proof: the proof carries the checkpoint it was made against.
-=verify= builds the record again from the inputs on disk and checks the proof.
+A later snapshot of that log does not retire the attestation record: the =proof= object carries the checkpoint it was made against.
+=verify= builds the record again from the inputs on disk and checks the =proof= object.
 A different byte is exit 78.
-A proof that does not meet its checkpoint is exit 1.
+A =proof= object that does not match its checkpoint exits 1.
 
 The table stays out of the default plan and the default result.
 A site file that has no =[attest]= table, or that sets =enabled= false, produces the same plan and the same result it did before the table existed.

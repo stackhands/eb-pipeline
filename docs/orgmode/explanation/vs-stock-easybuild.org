@@ -16,7 +16,7 @@ You do not need ~eb-pipeline~ in two common situations:
 
 ** Where stock EasyBuild, EESSI-bot, and ad-hoc CI scripts stop
 
-Sites maintaining their own software layer on NFS, Lustre, GPFS, or CVMFS overlays -- or teams building reproducible stacks on workstations and GitLab/Jenkins runners -- hit seven operational requirements that neither plain =eb= nor the PR-only EESSI bot covers.
+Sites maintaining their own software layer on NFS, Lustre, GPFS, or CVMFS overlays (or teams building reproducible stacks on workstations and GitLab/Jenkins runners) hit seven operational requirements that neither plain =eb= nor the PR-only EESSI bot covers.
 
 | Requirement | Stock =eb --easystack= / EESSI-bot / site bash glue | ~eb-pipeline~ |
 |-------------+-----------------------------------------------------+---------------|
@@ -39,4 +39,4 @@ Only [[https://stackhands.github.io/rfc9162/][rfc9162]] is linked as a library s
 - [[file:../tutorials/first-build-list.org][Run your first build list]] and [[file:../tutorials/workstation-build.org][Build with EasyBuild on your own machine]] to run a complete pipeline locally.
 - [[file:phases.org][Pipeline phases]] and [[file:design.org][Design]] for the exact phase boundaries.
 - [[file:why-attest-inputs.org][Why attest build inputs]] for how RFC 9162 attestation closes the provenance loop.
-- [[https://supersurf.rgoswami.me/][supersurf.rgoswami.me]] for the end-to-end comparison across every ~stackhands~ tool.
+- [[https://supersurf.rgoswami.me/][supersurf.rgoswami.me]] for the full comparison across every ~stackhands~ tool.

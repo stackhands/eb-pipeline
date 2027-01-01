@@ -47,7 +47,7 @@ With =--format eessi-modules=, stdout is one line when the list has an applicati
 A suffix stays in the version, so =GROMACS-2024.1-foss-2023b-CUDA-12.1.0.eb= becomes =GROMACS/2024.1-foss-2023b-CUDA-12.1.0=.
 The names are sorted, and a name that appears twice is printed once.
 ReFrame's =--setvar= splits that value on commas and does not drop spaces, which is how =eessi.testsuite.hooks.set_modules= receives the list of module names.
-A comma or a space in a module name is a refusal, because it would not stay one entry.
+A comma or a space in a module name triggers a refusal: it would not stay one entry.
 When every line is a comment, blank, or a toolchain, the command prints nothing.
 
 Messages go to stderr.

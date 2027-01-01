@@ -45,7 +45,7 @@ The one shell that eb-pipeline starts is the module wrapper, which a =[modules]=
 *** The other tools stay programs of their own
 
 eb-pipeline starts eb-stack, eb-keep-logs and eb-staged-rebuild as programs, and never links them in.
-It does link the rfc9162 library, which =verify= uses to check an inclusion proof, and attestation starts =rfc9162-sidecar= as a program.
+It does link the rfc9162 library, which =verify= uses to check an inclusion path, and attestation starts =rfc9162-sidecar= as a program.
 Each keeps its own releases, its own command line and its own documentation, and a site can run each one by hand.
 A =min_version= in =[site.tools]= is checked before any work, and the exit statuses of each tool are read as that tool defines them, then mapped onto the statuses of a run, as [[file:phases.org][How a run goes through its phases]] describes.
 
@@ -73,7 +73,7 @@ A test refuses a template value that looks like one site's, and =EB_PIPELINE_LIN
 ** Limits
 
 - =check= reads the site file and, when asked, checks that the build lists are files in a directory and runs the tools for their versions; it does not check that a partition, a path or a group exists on the cluster.
-- The licence gate checks the site file only: that every package that needs a licence has a group, a version threshold or an exemption.
+- The licence check inspects the site file only: that every package that needs a licence has a group, a version threshold or an exemption.
   It does not check file permissions or group membership on the host.
 - A value inside =[[targets]]= cannot be set from the environment; it stays in the file.
 

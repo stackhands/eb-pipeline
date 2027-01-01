@@ -11,7 +11,7 @@ Why does a run rotate the log tree only when it can hold a lock alone, and why d
 Each run writes its logs under =LOG_ROOT/LOG_STAMP/TARGET=, and the runs of every target of a site file, on every host, can share one log root.
 =eb-keep-logs rotate= compresses the =*.log= and =*.txt= files of the run directories older than =--compress-after= days, deletes those older than =--delete-after= days, and rewrites the =.licensed-logs= file of each run it compresses: the list of the kept files closed to other users, as a failed compile line of licensed software can print the licence number.
 
-A run's age counts from the midnight in Coordinated Universal Time (UTC) of its log stamp, so a run that started before midnight is a day old just after it, while it still writes.
+A run's age counts from the midnight in Coordinated Universal Time (UTC) of its log timestamp, so a run that started before midnight is a day old just after it, while it still writes.
 Without anything to keep them apart:
 
 - a rotation compresses the logs of a run that is still writing them, once that run is old enough;
@@ -38,7 +38,7 @@ A run that starts while another rotates waits for it, so a rotation never runs b
 
 An eb-keep-logs whose =--help= lists =--lock-timeout= takes =LOG_ROOT/.eb-keep-logs-rotate.lock= alone in =rotate=, from before it lists the log root until it exits.
 It waits for the lock up to =--lock-timeout= seconds, 600 unless given, and 0 does not wait; when the wait runs out, it exits 75, having changed nothing.
-That lock keeps two rotates apart, but not a rotate and a run that still writes on another host, which is what eb-pipeline's lock is for.
+That lock keeps two rotates apart, but not a rotate and a run still writing on another host; eb-pipeline's lock handles that.
 
 *** One order
 
@@ -50,7 +50,7 @@ So nothing waits for eb-pipeline's lock while it holds eb-keep-logs', and two ro
 
 =run= passes =--lock-timeout 0=.
 While it rotates, a run holds eb-pipeline's lock alone, and every run under the log root that starts meanwhile waits for it, so a wait for another rotate would hold those runs back as well.
-A =rotate= that exits 75 leaves =logs= =skipped=, with a note that names =.eb-keep-logs-rotate.lock=, and the rotation to the rotate that holds it.
+A =rotate= that exits 75 leaves =logs= =skipped=, with a note referencing =.eb-keep-logs-rotate.lock=, and the rotation to the rotate that holds it.
 That rotate lists the log root after it takes the lock, so it does this rotation's work, and a later run that ends alone does what is left.
 
 *** Older eb-keep-logs

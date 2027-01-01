@@ -24,9 +24,9 @@ With =[resume]= enabled, the shard phase is planned even when =[shards]= is not.
 #+ATTR_RST: :alt The run reads the site file and the build list and checks the licence gate and the versions of the tools; when they are invalid it exits 2, or 78 when only the licence gate fails, with no result file. preflight reads the variables that the site file names; when one is unset, the run writes the result file and exits 78. shard splits the list into units, and sources fetches the sources of each line. Then each unit is admitted and its lines built, one unit after the other; a refused admission skips that unit and the later ones. caches runs only after a clean build, logs rotates the log tree when no other run is live, and the run writes the result file and exits 1 if anything failed, else 78 if anything was refused, else 75 if anything is pending, else 0.
 [[file:figures/phases.svg]]
 
-Before the first phase, =run= reads the site file and the build list, and checks the licence gate and the versions of the tools.
-An error there exits 2, or 78 when only the licence gate fails, and writes no result file, so the caller reads the exit status before the file.
-The =licences= phase records the gate that passed.
+Before the first phase, =run= reads the site file and the build list, and checks the licence rules and the versions of the tools.
+An error there exits 2, or 78 when only the licence check fails, and writes no result file, so the caller reads the exit status before the file.
+The =licences= phase records the check that passed.
 
 - =preflight= reads the variables that the site file names, such as the one that =[admission]= =job_id_env= names; one that is unset, or a job id that is not a number, refuses the run, with exit 78.
 - =shard= has =eb-stack stack order --hashes-out= record the input identity when =[resume]= is enabled, and =eb-stack stack shard= split the list into units, or builds the list as one unit when the planner exits with =shards.planner_exit_unsharded=.
@@ -49,7 +49,7 @@ The =licences= phase records the gate that passed.
 
 =stack shard= splits a list into units: the CPU-only prerequisites, when it lifts them out, then the prelude, which holds the modules that two or more shards need, then each shard.
 =run= builds them in that order, one at a time, each after an admission of its own.
-Each admission reserves the inodes of one unit, and the reservation is removed when the builds of that unit end, so a run holds the quota for the unit it builds, not for the whole list.
+Each admission reserves the inodes of one unit, and the reservation is removed when the builds of that unit end, so a run holds the quota for the active unit, not for the whole list.
 
 *** One exit status for the whole run
 
@@ -60,7 +60,7 @@ Otherwise the run exits 1 when a line or a phase failed, else 78 when something 
 The order puts first what needs the most from a person.
 A failed build needs someone to read its log, whatever else happened in the run; a refusal needs a precondition met or the quota freed, and the lines built before it stay built; a pending step needs only a rerun.
 The result file keeps what the status leaves out: the status of every line, with its log, and the counts.
-The run summary keeps the same for every target that ran with the log stamp, and ranks their statuses in the same order, as [[file:../reference/run-summary.org][The run summary]] says.
+The run summary keeps the same for every target that ran with the log timestamp, and ranks their statuses in the same order, as [[file:../reference/run-summary.org][The run summary]] says.
 
 *** The statuses of the tools, mapped
 

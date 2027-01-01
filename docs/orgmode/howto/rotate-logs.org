@@ -17,7 +17,7 @@ The output on this page comes from =docs/examples/rotation.sh=, which runs a sit
 
 ** Steps
 
-1. Add a =[logs.rotate]= table to the site file, with the age in days at which eb-keep-logs compresses a run directory and, if you want, the age at which it deletes one:
+1. Add a =[logs.rotate]= table to the site file, with the age in days at which eb-keep-logs compresses a run directory and optionally the age at which it deletes one:
 
    #+begin_src toml
    [logs.rotate]
@@ -36,7 +36,7 @@ The output on this page comes from =docs/examples/rotation.sh=, which runs a sit
    [logs] TZ=UTC eb-keep-logs rotate $WORK/logs --compress-after 30 --delete-after 365 --lock-timeout 0
    #+end_example
 
-   =TZ=UTC= makes eb-keep-logs count the age of a run from the midnight of its log stamp in Coordinated Universal Time (UTC), as the stamp is.
+   =TZ=UTC= makes eb-keep-logs count the age of a run from the midnight of its log timestamp in Coordinated Universal Time (UTC), matching the directory name.
    A run leaves out =--lock-timeout 0= when =eb-keep-logs --help= does not list it.
 3. Run as before.
    A run takes =LOG_ROOT/.eb-pipeline-rotate.lock= shared while it writes logs, and rotates at its end only when it can take that lock alone, so a rotation never compresses the logs of a live run; while other runs are live, the last of them to end rotates.
