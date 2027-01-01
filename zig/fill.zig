@@ -558,6 +558,20 @@ fn anyEnded(slots: []Slot) bool {
     return false;
 }
 
+/// The lock that `stack fill` has to take on a plan in this kind of file
+/// system. On GPFS every node sees a record lock, and the default flock of
+/// older eb-stack releases can stay on its own node.
+fn planLock(kind: zc.fsprofile.FsKind) []const []const u8 {
+    return if (kind == .gpfs) &.{ "--lock-kind", "posix" } else &.{};
+}
+
+fn fileSystem(a: Allocator, dir: []const u8) zc.fsprofile.FsKind {
+    const fd = zc.sys.openat(zc.fsx.cwd, dir, .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true }, 0) catch return .unknown;
+    defer zc.sys.close(fd);
+    const profile = zc.fsprofile.probeFd(a, fd) catch return .unknown;
+    return profile.kind;
+}
+
 pub fn execute(a: Allocator, opts: Options, env_map: zc.env.Env) !batch.ExecResult {
     const source = opts.spec_path orelse try std.fs.path.join(a, &.{ opts.plan_dir, "schedule.json" });
     const raw = eb.readTextFile(a, source, 64 * 1024 * 1024) catch |err| {
@@ -580,6 +594,7 @@ pub fn execute(a: Allocator, opts: Options, env_map: zc.env.Env) !batch.ExecResu
     const seen = affinityCores();
     const cores: u32 = allocationCores(opts.cores, envNumber(u32, env_map, "SLURM_CPUS_ON_NODE"), seen);
     const mem_mb: ?u64 = allocationMem(opts.mem_mb, nodeMem(a, env_map, seen));
+    const plan_lock = planLock(fileSystem(a, opts.plan_dir));
 
     batch.installSignalHandlers();
 
@@ -602,6 +617,7 @@ pub fn execute(a: Allocator, opts: Options, env_map: zc.env.Env) !batch.ExecResu
         try argv.appendSlice(a, &.{ "--lease", try std.fmt.allocPrint(a, "{d}", .{opts.lease_s}) });
         if (mem_mb) |m| try argv.appendSlice(a, &.{ "--mem-mb", try std.fmt.allocPrint(a, "{d}", .{m}) });
         if (opts.profiles) |p| try argv.appendSlice(a, &.{ "--profiles", p });
+        try argv.appendSlice(a, plan_lock);
         if (opts.walltime_s) |total| {
             const used: u64 = @intCast((eb.monoNanos() -| started_ns) / 1_000_000_000);
             const left = (total -| used) -| walltime_margin_s;
@@ -844,6 +860,12 @@ test "memory given per CPU counts for each CPU of the node" {
     try std.testing.expectEqual(@as(?u64, 0), slurmMem(null, 0, 2));
     try std.testing.expectEqual(@as(?u64, null), slurmMem(null, null, 2));
     try std.testing.expectEqual(@as(?u64, std.math.maxInt(u64)), slurmMem(null, std.math.maxInt(u64), 2));
+}
+
+test "a plan on GPFS gets the lock that every node sees" {
+    try std.testing.expectEqualDeep(@as([]const []const u8, &.{ "--lock-kind", "posix" }), planLock(.gpfs));
+    try std.testing.expectEqual(@as(usize, 0), planLock(.nfs).len);
+    try std.testing.expectEqual(@as(usize, 0), planLock(.unknown).len);
 }
 
 test "a stuck answer says what holds the tasks back" {
