@@ -573,7 +573,12 @@ pub fn clearLocks(gpa: Allocator, site_prefix: ?[]const u8, jobs: BuildJobs) u8 
     return clearLocksInner(gpa, site_prefix, jobs) catch oom();
 }
 
-const LockEnt = struct { path: []u8, is_dir: bool };
+const LockEnt = struct {
+    path: []u8,
+    parent_dev: u64,
+    parent_ino: u64,
+    observed: fsx.Stat,
+};
 
 fn clearLocksInner(gpa: Allocator, site_prefix: ?[]const u8, jobs: BuildJobs) Allocator.Error!u8 {
     const sw_env = envCopy(gpa, "EASYBUILD_INSTALLPATH_SOFTWARE") catch return oom();
@@ -661,9 +666,8 @@ fn clearLocksInner(gpa: Allocator, site_prefix: ?[]const u8, jobs: BuildJobs) Al
         return status;
     }
     for (locks.items) |l| {
-        removeLock(gpa, l.path, l.is_dir) catch |err| switch (err) {
+        const removed = removeLock(l) catch |err| switch (err) {
             error.NotFound => continue,
-            error.OutOfMemory => return error.OutOfMemory,
             else => |e| {
                 const inner = try eb.formatOsError(gpa, e);
                 defer gpa.free(inner);
@@ -672,7 +676,11 @@ fn clearLocksInner(gpa: Allocator, site_prefix: ?[]const u8, jobs: BuildJobs) Al
                 continue;
             },
         };
-        sayf(gpa, "removed {s}", .{l.path});
+        if (removed) {
+            sayf(gpa, "removed {s}", .{l.path});
+        } else {
+            sayf(gpa, "kept {s}: changed during the queue check", .{l.path});
+        }
     }
     return status;
 }
@@ -682,13 +690,28 @@ const BytesResult = union(enum) { ok: []u8, err: []u8 };
 const StepFail = struct { code: u8, msg: []u8 };
 const StepResult = union(enum) { ok: u8, err: StepFail };
 
-fn removeLock(gpa: Allocator, path: []const u8, is_dir: bool) (sys.Error || Allocator.Error)!void {
-    if (!is_dir) return sys.unlinkat(fsx.cwd, path, 0);
-    const parent = std.fs.path.dirname(path) orelse ".";
-    const base = std.fs.path.basename(path);
-    const pfd = try sys.openat(fsx.cwd, parent, .{ .ACCMODE = .RDONLY, .DIRECTORY = true }, 0);
+/// A build can exchange a lock while squeue runs. Recheck through the
+/// directory we will unlink from and leave a changed entry for the next scan.
+fn removeLock(lock: LockEnt) !bool {
+    const parent = std.fs.path.dirname(lock.path) orelse ".";
+    const base = std.fs.path.basename(lock.path);
+    const pfd = try sys.openat(fsx.cwd, parent, .{
+        .ACCMODE = .RDONLY,
+        .DIRECTORY = true,
+        .NOFOLLOW = true,
+        .CLOEXEC = true,
+    }, 0);
     defer sys.close(pfd);
-    try fsx.deleteTree(gpa, pfd, base);
+    const dir = try fsx.fstat(pfd);
+    if (dir.dev != lock.parent_dev or dir.ino != lock.parent_ino) return false;
+    const now = try fsx.statAt(pfd, base, false);
+    const old = lock.observed;
+    if (now.dev != old.dev or now.ino != old.ino or now.mode != old.mode or
+        now.ctime.sec != old.ctime.sec or now.ctime.nsec != old.ctime.nsec) return false;
+
+    // EasyBuild takes an empty directory. Its contents are never ours to delete.
+    try sys.unlinkat(pfd, base, if (now.isDir()) sys.AT.REMOVEDIR else 0);
+    return true;
 }
 
 fn realDir(path: []const u8) bool {
@@ -756,6 +779,12 @@ fn lockEntries(gpa: Allocator, dir: []const u8, locks: *std.ArrayList(LockEnt)) 
         return false;
     };
     defer sys.close(fd);
+    const parent = fsx.fstat(fd) catch |err| {
+        const inner = try eb.formatOsError(gpa, err);
+        defer gpa.free(inner);
+        sayf(gpa, "cannot inspect {s}: {s}", .{ dir, inner });
+        return false;
+    };
     var it = fsx.DirIter.init(gpa, fd) catch return error.OutOfMemory;
     defer it.deinit(gpa);
     while (it.next() catch |err| {
@@ -765,9 +794,23 @@ fn lockEntries(gpa: Allocator, dir: []const u8, locks: *std.ArrayList(LockEnt)) 
         return false;
     }) |ent| {
         if (!std.mem.endsWith(u8, ent.name, ".lock")) continue;
-        const is_dir = if (fsx.entryType(fd, ent)) |ty| ty == linux.DT.DIR else |_| false;
+        const observed = fsx.statAt(fd, ent.name, false) catch |err| switch (err) {
+            error.NotFound => continue,
+            else => |e| {
+                const inner = try eb.formatOsError(gpa, e);
+                defer gpa.free(inner);
+                sayf(gpa, "cannot inspect {s}/{s}: {s}", .{ dir, ent.name, inner });
+                return false;
+            },
+        };
         const path = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ dir, ent.name });
-        try locks.append(gpa, .{ .path = path, .is_dir = is_dir });
+        errdefer gpa.free(path);
+        try locks.append(gpa, .{
+            .path = path,
+            .parent_dev = parent.dev,
+            .parent_ino = parent.ino,
+            .observed = observed,
+        });
     }
     return true;
 }
@@ -800,7 +843,7 @@ fn liveBuildJobs(gpa: Allocator, jobs: BuildJobs) Allocator.Error!LiveResult {
     const own = envCopy(gpa, "SLURM_JOB_ID") catch return error.OutOfMemory;
     defer if (own) |o| gpa.free(o);
     var rows: std.ArrayList(JobRow) = .empty;
-    errdefer {
+    defer {
         for (rows.items) |r| {
             gpa.free(r.id);
             gpa.free(r.name);
@@ -809,27 +852,39 @@ fn liveBuildJobs(gpa: Allocator, jobs: BuildJobs) Allocator.Error!LiveResult {
     }
     var start: usize = 0;
     const text = ran.stdout;
-    while (start <= text.len) {
+    while (start < text.len) {
         const nl = std.mem.indexOfScalarPos(u8, text, start, '\n') orelse text.len;
-        const line = trimAscii(text[start..nl]);
-        start = if (nl < text.len) nl + 1 else text.len + 1;
-        if (line.len == 0) continue;
-        const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
+        const line = text[start..nl];
+        start = nl + 1;
+        // A partial response cannot establish that no job holds the lock.
+        const colon = std.mem.indexOfScalar(u8, line, ':') orelse return unknownQueue(gpa);
         const id = line[0..colon];
         const name = line[colon + 1 ..];
+        if (!queueId(id) or name.len == 0 or trimAscii(name).len != name.len) return unknownQueue(gpa);
         if (own) |o| if (std.mem.eql(u8, o, id)) continue;
         if (!listHas(jobs.names, name)) continue;
-        try rows.append(gpa, .{ .id = try gpa.dupe(u8, id), .name = try gpa.dupe(u8, name) });
+        const id_copy = try gpa.dupe(u8, id);
+        errdefer gpa.free(id_copy);
+        const name_copy = try gpa.dupe(u8, name);
+        errdefer gpa.free(name_copy);
+        try rows.append(gpa, .{ .id = id_copy, .name = name_copy });
     }
-    return .{ .ok = try ownedRows(&rows, gpa) };
+    return .{ .ok = try rows.toOwnedSlice(gpa) };
 }
 
-fn ownedRows(rows: *std.ArrayList(JobRow), gpa: Allocator) Allocator.Error![]JobRow {
-    if (rows.items.len == 0) {
-        rows.deinit(gpa);
-        return try gpa.alloc(JobRow, 0);
+fn unknownQueue(gpa: Allocator) Allocator.Error!LiveResult {
+    return .{ .err = try gpa.dupe(u8, "unrecognized squeue job ID or name") };
+}
+
+/// Slurm prints arrays as JOB_INDEX and heterogeneous jobs as JOB+OFFSET.
+fn queueId(text: []const u8) bool {
+    if (text.len == 0 or text[0] == '0') return false;
+    const sep = std.mem.indexOfAny(u8, text, "_+") orelse text.len;
+    if (sep == 0 or sep + 1 == text.len) return false;
+    for (text, 0..) |c, i| {
+        if (i != sep and !std.ascii.isDigit(c)) return false;
     }
-    return try rows.toOwnedSlice(gpa);
+    return true;
 }
 
 fn isSha256(s: []const u8) bool {
