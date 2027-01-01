@@ -8,13 +8,13 @@ Let =exec clear-locks= tell the lock of a running build from one that a killed b
 
 EasyBuild's lock is an empty directory that records no owner.
 Without a hook, =clear-locks= goes by the names of your Slurm jobs, so a build of another user or one started by hand is not seen.
-The hook links each lock to a file that its =eb= process keeps under =flock= until it ends.
-The kernel drops the =flock= when the process dies, even by =SIGKILL=.
+The hook links each lock to a file that its =eb= process keeps locked until it ends.
+The kernel drops that lock when the process dies, even by =SIGKILL=.
 
 ** Before you start
 
 - EasyBuild 4.2.1 or later.
-- A software tree whose file system supports =flock=. GPFS, CephFS, NFS mounted with =local_lock=none= and Lustre mounted with =flock= show it on every node. On another file system Slurm settles the locks of other nodes.
+- A software tree whose file system supports record locks (=fcntl=). GPFS, CephFS, NFS mounted with =local_lock=none= and Lustre mounted with =flock= show them on every node. On another file system Slurm settles the locks of other nodes.
 
 ** Steps
 
@@ -60,7 +60,7 @@ The kernel drops the =flock= when the process dies, even by =SIGKILL=.
 
 | Message | Cause | What to do |
 |---------+-------+------------|
-| =lock PATH has no link to its eb process= in the EasyBuild log | The file cannot be written or locked in =.locks=. The build goes on. | Check the permissions of =.locks= and that the file system supports =flock=. |
+| =lock PATH has no link to its eb process= in the EasyBuild log | The file cannot be written or locked in =.locks=. The build goes on. | Check the permissions of =.locks= and that the file system supports record locks. |
 | =cannot tell whether eb process PID holds it: Permission denied= | Another user made the file with a private =umask=. | Build into a shared tree with =umask 002=. |
 | =this file system does not show the locks of other nodes= | The process ran on another node outside Slurm, or under another user. | Run =clear-locks= on that node. |
 

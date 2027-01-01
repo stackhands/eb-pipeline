@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import socket
@@ -136,6 +137,35 @@ def test_a_lock_stays_as_long_as_its_own_process_runs(tmp_path: Path, start) -> 
     assert out.returncode == 0, out.stderr
     assert names(sw / ".locks") == []
     assert tree.calls() == ""
+
+
+def test_the_file_of_a_process_has_a_record_lock(tmp_path: Path, start) -> None:
+    # GPFS shows a record lock on every node, and a flock on its own node only.
+    build = start(tmp_path / "a/b/software", "one")
+    with (build.lock / "owner").open("r+") as file:
+        with pytest.raises(BlockingIOError):
+            fcntl.lockf(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        build.kill()
+        fcntl.lockf(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+@pytest.mark.parametrize("foreign", [False, True])
+def test_an_ended_process_frees_each_of_its_locks(tmp_path: Path, start, foreign: bool) -> None:
+    # A live build job would keep a lock that links to no process.
+    tree = LockTree(tmp_path, f"501:{JOB}\\n", 0)
+    sw = tree.path("a/b/software")
+    if foreign:
+        first = foreign_lock(sw / ".locks", "one", "600")
+    else:
+        build = start(sw, "one")
+        build.kill()
+        first = build.lock
+    second = sw / ".locks" / "two.lock"
+    second.mkdir()
+    (second / "owner").symlink_to(os.readlink(first / "owner"))
+    out = tree.clear(sw)
+    assert out.returncode == 0, out.stderr
+    assert names(sw / ".locks") == [], out.stderr
 
 
 def test_a_held_lock_stops_an_admission_that_requires_clear(tmp_path: Path, start) -> None:

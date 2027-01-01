@@ -2,9 +2,11 @@
 //!
 //! EasyBuild's lock is an empty directory, and a build killed with SIGKILL
 //! leaves it behind. The hook `share/hooks/eb_lock_owner.py` keeps a file
-//! `.eb-HOST-PID-RANDOM` beside the locks, under flock(2) for the life of the
-//! eb process, and puts a link `owner` to it into each lock the process makes.
-//! The kernel drops the flock when the process ends, however it ends.
+//! `.eb-HOST-PID-RANDOM` beside the locks, under a record lock for the life of
+//! the eb process, and puts a link `owner` to it into each lock the process
+//! makes. The kernel drops the record lock when the process ends, however it
+//! ends. On GPFS every node sees a record lock (fcntl), and a flock(2) can stay
+//! on its own node.
 
 const std = @import("std");
 const linux = std.os.linux;
@@ -36,16 +38,17 @@ pub const Holder = union(enum) {
     free: Free,
 };
 
-/// The file of a process that has it under flock.
+/// The file of a process that has it locked.
 pub const Held = struct {
     file: []const u8,
     record: Record,
-    /// Why flock failed, when another process holding the file was not the reason.
+    /// Why the file could not be locked, when another process holding it was
+    /// not the reason.
     trouble: ?[]const u8,
 };
 
-/// The file of a process that has ended. This cleanup holds the flock on `fd`,
-/// so a second cleanup leaves the same lock alone.
+/// The file of a process that has ended. This cleanup has it locked until `fd`
+/// is closed, so a second cleanup leaves the same lock alone.
 pub const Free = struct {
     fd: sys.fd_t,
     file: []const u8,
@@ -73,7 +76,7 @@ pub fn judge(a: Allocator, parent: sys.fd_t, name: []const u8) Allocator.Error!H
     const st = fsx.fstat(fd) catch return .unknown;
     if (!st.isReg()) return .unknown;
     const record = try readRecord(a, fd);
-    const answer = tryFlock(fd);
+    const answer = tryLock(fd);
     if (answer != .SUCCESS) return .{ .held = .{
         .file = file,
         .record = record,
@@ -122,10 +125,10 @@ pub fn sweep(a: Allocator, dir: []const u8, linked: []const []const u8) (sys.Err
         const file = openFile(fd, ent.name) catch continue;
         defer sys.close(file);
         const st = fsx.fstat(file) catch continue;
-        // The hook writes its record under the flock. An empty file can belong
-        // to a process that is about to take it.
+        // The hook locks its file before it writes the record. An empty file
+        // can belong to a process that is about to lock it.
         if (!st.isReg() or st.size == 0) continue;
-        if (tryFlock(file) != .SUCCESS) continue;
+        if (tryLock(file) != .SUCCESS) continue;
         if (!freeEverywhere(a, file, try readRecord(a, file))) continue;
         sys.unlinkat(fd, ent.name, 0) catch {};
     }
@@ -149,17 +152,24 @@ fn openDir(parent: sys.fd_t, name: []const u8) sys.Error!sys.fd_t {
     }, 0);
 }
 
-/// Open for writing where that is allowed: NFS takes an exclusive flock only
-/// on such a descriptor.
+/// Open for writing where that is allowed: only such a descriptor takes an
+/// exclusive record lock.
 fn openFile(parent: sys.fd_t, file: []const u8) sys.Error!sys.fd_t {
     return sys.openat(parent, file, .{ .ACCMODE = .RDWR, .NOFOLLOW = true, .NONBLOCK = true, .CLOEXEC = true }, 0) catch
         sys.openat(parent, file, .{ .ACCMODE = .RDONLY, .NOFOLLOW = true, .NONBLOCK = true, .CLOEXEC = true }, 0);
 }
 
-fn tryFlock(fd: sys.fd_t) linux.E {
+/// Lock the whole file. AGAIN when another process has it locked.
+fn tryLock(fd: sys.fd_t) linux.E {
+    var whole: linux.Flock = std.mem.zeroes(linux.Flock);
+    whole.type = linux.F.WRLCK;
     while (true) {
-        const answer = linux.errno(linux.flock(fd, @as(i32, std.posix.LOCK.EX | std.posix.LOCK.NB)));
-        if (answer != .INTR) return answer;
+        const answer = linux.errno(linux.fcntl(fd, linux.F.SETLK, @intFromPtr(&whole)));
+        switch (answer) {
+            .INTR => {},
+            .ACCES => return .AGAIN,
+            else => return answer,
+        }
     }
 }
 
@@ -210,16 +220,17 @@ fn field(val: std.json.Value, name: []const u8) []const u8 {
     return if (v == .string and v.string.len <= 255 and plain(v.string)) v.string else "";
 }
 
-/// Whether a flock that is free here is free on every node. That holds for a
-/// process of this boot of this machine, for a file system that shares flock
-/// between nodes, and for a local disk after this machine restarted.
+/// Whether a file that is unlocked here is unlocked on every node. That holds
+/// for a process of this boot of this machine, for a file system that shows
+/// record locks on every node, and for a local disk after this machine
+/// restarted.
 fn freeEverywhere(a: Allocator, fd: sys.fd_t, record: Record) bool {
     const boot: []const u8 = eb.readTextFile(a, "/proc/sys/kernel/random/boot_id", 128) catch "";
     if (record.boot.len > 0 and std.mem.eql(u8, record.boot, std.mem.trim(u8, boot, "\n"))) return true;
     const profile = zc.fsprofile.probeFd(a, fd) catch return false;
     return switch (profile.kind) {
         .gpfs, .ceph => true,
-        .nfs => mountedWith(a, fd, "local_lock=none"),
+        .nfs => mountedWith(a, fd, "local_lock=none") or mountedWith(a, fd, "local_lock=flock"),
         .lustre => mountedWith(a, fd, "flock"),
         else => profile.isNodeLocalDisk() and ownHost(record.host),
     };

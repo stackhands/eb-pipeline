@@ -556,7 +556,7 @@ It takes no options.
 |-----------------------------+------------|
 | =NAME.lock/=                | EasyBuild's lock |
 | =NAME.lock/owner=           | A link to the file of the process that made the lock |
-| =.eb-HOST-PID-RANDOM=       | The file of one =eb= process, a JSON object with =host=, =boot=, =pid= and =job=. The process holds an exclusive =flock= on it. |
+| =.eb-HOST-PID-RANDOM=       | The file of one =eb= process, a JSON object with =host=, =boot=, =pid= and =job=. The process keeps it locked with a record lock (=fcntl=). |
 
 The process removes its file when it ends by itself.
 =exec clear-locks= removes the files that killed processes left.
@@ -584,9 +584,10 @@ A lock with the link of =exec lock-hook= is judged by its own process, and no ot
 |------------------+--------------------------|
 | It runs, on any node. | It stays: =kept PATH: eb process PID on HOST (job ID) holds it=. |
 | It has ended. | It goes: =removed PATH: eb process PID on HOST (job ID) has ended=. |
-| It ran on another node, and the file system does not share =flock= between nodes. | It goes when squeue no longer lists that job of this user. Otherwise it stays. |
+| It ran on another node, and the file system does not show record locks on every node. | It goes when squeue no longer lists that job of this user. Otherwise it stays. |
 
-GPFS, CephFS, NFS mounted with =local_lock=none= and Lustre mounted with =flock= share =flock= between nodes.
+GPFS, CephFS, NFS mounted with =local_lock=none= or =local_lock=flock=, and Lustre mounted with =flock= show record locks on every node.
+On GPFS a =flock(2)= can stay on its own node, so the hook takes a record lock.
 
 EasyBuild's own lock is an empty directory recording no owner, and a build killed with =SIGKILL= leaves it behind, so the step cannot tell which job holds a lock without a link.
 When there is at least one such lock, it runs =squeue --all -h -u UID -t RUNNING,SUSPENDED,STOPPED,COMPLETING -o %i:%j= for the user it runs as, without a shell.

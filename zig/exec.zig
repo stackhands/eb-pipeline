@@ -823,7 +823,9 @@ fn removeLock(a: Allocator, lock: LockEnt, free: ?lock_owner.Free) (sys.Error ||
         now.ctime.sec != old.ctime.sec or now.ctime.nsec != old.ctime.nsec) return false;
 
     if (now.isDir()) {
-        try lock_owner.unlink(a, pfd, base, if (free) |f| f.file else null);
+        // Another lock can link to the same file. What a process left that has
+        // ended on every node goes once all locks are judged.
+        try lock_owner.unlink(a, pfd, base, if (free) |f| (if (f.everywhere) null else f.file) else null);
     } else {
         try sys.unlinkat(pfd, base, 0);
     }

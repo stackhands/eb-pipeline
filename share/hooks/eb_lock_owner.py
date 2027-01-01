@@ -1,10 +1,13 @@
 """EasyBuild hook that ties each installation lock to the eb process behind it.
 
 EasyBuild's lock is an empty directory, so nobody can tell whether the build
-that made it still runs. This hook keeps one file beside the locks, under flock
-for the life of the eb process, and puts a link to it into each lock that the
-process makes. The kernel drops the flock when the process ends, however it
+that made it still runs. This hook keeps one file beside the locks, locked for
+the life of the eb process, and puts a link to it into each lock that the
+process makes. The kernel unlocks the file when the process ends, however it
 ends. `eb-pipeline exec clear-locks` follows the link.
+
+The lock is a record lock (fcntl). On GPFS every node sees it, and a flock can
+stay on its own node.
 
 Name this file with --hooks, or call link_locks(self) at the start of the
 pre_fetch_hook in your own hooks file.
@@ -56,10 +59,11 @@ def _own_file(locks_dir):
         host, pid = socket.gethostname(), os.getpid()
         name = '.eb-%s-%d-%s' % (host, pid, uuid.uuid4().hex[:8])
         path = os.path.join(locks_dir, name)
-        # Nothing closes this descriptor. It ends with the process.
+        # Nothing closes this descriptor and nothing else here opens the file:
+        # a record lock ends when its process closes any descriptor of the file.
         fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o664)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             record = {'host': host, 'boot': _boot(), 'pid': pid, 'job': _job()}
             os.write(fd, (json.dumps(record) + '\n').encode('ascii'))
             os.fsync(fd)
