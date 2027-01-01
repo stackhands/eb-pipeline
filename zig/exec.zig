@@ -888,8 +888,8 @@ fn queueId(text: []const u8) bool {
     if (text.len == 0 or text[0] == '0') return false;
     const sep = std.mem.indexOfAny(u8, text, "_+") orelse text.len;
     if (sep == 0 or sep + 1 == text.len) return false;
-    for (text, 0..) |c, i| {
-        if (i != sep and !std.ascii.isDigit(c)) return false;
+    for (text, 0..) |byte, i| {
+        if (i != sep and !std.ascii.isDigit(byte)) return false;
     }
     return true;
 }
