@@ -561,6 +561,14 @@ users may write there. The same holds for the private directory. The filesystem
 must support hard links within the cache. A read-only consumer can use another
 account's published cache if it can read the files and traverse the directories.
 
+For a cache shared with a reader group, set the root's group and mode =2750=.
+The setgid bit keeps the group on new paths. Even when a job uses =umask 077=,
+publication creates directories with the same group and mode =2750= and files
+with mode =0440=. Check the parent directories too. If an existing directory
+below this root has a different owner, group or mode, publication stops.
+The writer leaves existing permissions alone. A private cache and the run
+directory keep the job's mask for new directories.
+
 | Key | Type | Default | Meaning |
 |-----+------+---------+---------|
 | =root= | string | required | Absolute directory for objects and release views. |

@@ -795,6 +795,9 @@ pub const Planner = struct {
     }
 
     pub fn checkLine(self: *const Planner, a: Allocator, line: list_mod.ListLine) !?Fail {
+        if (self.stagedEnabled() and wantsRebuild(line) and !(try installRoots(a, line.args)).validForSwap()) {
+            return Fail.refused(try std.fmt.allocPrint(a, "{s}: staged installation roots require an absolute prefix or separate absolute software and module directories", .{line.easyconfig}));
+        }
         const pol = self.site().list orelse return null;
         if (try lineRefusal(a, &pol, line)) |why| return Fail.refused(why);
         return null;
@@ -822,9 +825,14 @@ pub const Planner = struct {
         return try self.scope.modulesRoot(a);
     }
 
+    fn lineModules(self: *const Planner, a: Allocator, line: list_mod.ListLine, staged: bool) ![]const u8 {
+        if ((try installRoots(a, line.args)).modules) |modules| return modules;
+        return if (staged) try self.stagedModulesRoot(a) else try self.scope.modulesRoot(a);
+    }
+
     pub fn moduleBase(self: *const Planner, a: Allocator, line: list_mod.ListLine) !?[]u8 {
         const rel = (try eb.moduleRel(a, line.easyconfig)) orelse return null;
-        const mr = try self.stagedModulesRoot(a);
+        const mr = try self.lineModules(a, line, true);
         return try std.fmt.allocPrint(a, "{s}/all/{s}", .{ mr, rel });
     }
 
@@ -854,13 +862,13 @@ pub const Planner = struct {
         return try std.fmt.allocPrint(
             a,
             "no module file {s}/all/<Name>/<version>[.lua] to look for; the rebuild runs as plain eb",
-            .{try self.stagedModulesRoot(a)},
+            .{try self.lineModules(a, line, true)},
         );
     }
 
     pub fn declaredOutputs(self: *const Planner, a: Allocator, line: list_mod.ListLine) ![][]const u8 {
         const rel = (try eb.moduleRel(a, line.easyconfig)) orelse return &.{};
-        const root = std.mem.trimEnd(u8, try self.scope.modulesRoot(a), "/");
+        const root = std.mem.trimEnd(u8, try self.lineModules(a, line, false), "/");
         const base = try std.fmt.allocPrint(a, "{s}/all/{s}", .{ root, rel });
         const lua = try std.fmt.allocPrint(a, "{s}.lua", .{base});
         var out: std.ArrayList([]const u8) = .empty;
@@ -874,7 +882,7 @@ pub const Planner = struct {
 
     pub fn installed(self: *const Planner, a: Allocator, line: list_mod.ListLine) !bool {
         const rel = (try eb.moduleRel(a, line.easyconfig)) orelse return false;
-        const base = try std.fmt.allocPrint(a, "{s}/all/{s}", .{ try self.scope.modulesRoot(a), rel });
+        const base = try std.fmt.allocPrint(a, "{s}/all/{s}", .{ try self.lineModules(a, line, false), rel });
         const lua = try std.fmt.allocPrint(a, "{s}.lua", .{base});
         for ([_][]const u8{ lua, base }) |p| {
             if (zc.fsx.statAt(zc.fsx.cwd, p, true)) |st| {
@@ -891,7 +899,7 @@ pub const Planner = struct {
         return try std.fmt.allocPrint(
             a,
             "exited 0 and left no module file {s}/all/{s}[.lua], which list.require_module asks for",
-            .{ try self.scope.modulesRoot(a), rel },
+            .{ try self.lineModules(a, line, false), rel },
         );
     }
 
@@ -1081,6 +1089,7 @@ pub const Planner = struct {
         var staged_run_id: []const u8 = "";
         var note: ?[]const u8 = try self.inPlaceReason(a, line);
 
+        const roots = try installRoots(a, line.args);
         if (try self.isStaged(a, line)) {
             const r = self.site().rebuildOn().?;
             const run_id = try self.stagedRunId(a, st);
@@ -1089,9 +1098,9 @@ pub const Planner = struct {
                 tools.Tool.eb_staged_rebuild.bin(self.site()),
                 "run",
                 "--software",
-                try self.stagedSoftwareRoot(a),
+                roots.software orelse try self.stagedSoftwareRoot(a),
                 "--modules",
-                try self.stagedModulesRoot(a),
+                roots.modules orelse try self.stagedModulesRoot(a),
                 "--backend",
                 r.backend,
                 "--run-id",
@@ -1155,7 +1164,7 @@ pub const Planner = struct {
                 )) };
             }
             try pushEbLine(a, &staged, run.easyconfig, final_opts);
-            const node = self.stagedRootsFromNode();
+            const node = self.stagedRootsFromNode() and roots.modules == null;
             const module: []const u8 = if (node)
                 (try eb.moduleRel(a, line.easyconfig)).?
             else
@@ -1772,27 +1781,68 @@ fn flagValue(args: []const []const u8, i: usize, arg: []const u8, name: []const 
     return null;
 }
 
+const InstallRoots = struct {
+    base: ?[]const u8 = null,
+    software: ?[]const u8 = null,
+    modules: ?[]const u8 = null,
+    malformed: bool = false,
+
+    fn validForSwap(self: InstallRoots) bool {
+        if (self.malformed) return false;
+        const sw = self.software orelse return self.modules == null;
+        const mods = self.modules orelse return false;
+        return !insideRoot(sw, mods) and !insideRoot(mods, sw);
+    }
+};
+
+fn insideRoot(path: []const u8, root: []const u8) bool {
+    return std.mem.startsWith(u8, path, root) and (path.len == root.len or path[root.len] == '/');
+}
+
+fn absoluteRoot(value: []const u8) bool {
+    if (value.len < 2 or value[0] != '/') return false;
+    var parts = std.mem.splitScalar(u8, value[1..], '/');
+    while (parts.next()) |part| {
+        if (part.len == 0 or std.mem.eql(u8, part, ".") or std.mem.eql(u8, part, "..")) return false;
+    }
+    return true;
+}
+
+/// Apply the per-directory options before falling back to the common prefix.
+/// The staged worker removes these options from the inner EasyBuild command.
+fn explicitRoots(args: []const []const u8) InstallRoots {
+    var values = [_]?[]const u8{ null, null, null };
+    var bad = false;
+    for (args, 0..) |arg, i| {
+        for ([_][]const u8{ "--installpath", "--installpath-software", "--installpath-modules" }, 0..) |name, slot| {
+            const raw = flagValue(args, i, arg, name) orelse {
+                if (std.mem.eql(u8, arg, name)) bad = true;
+                continue;
+            };
+            const path = std.mem.trimEnd(u8, raw, "/");
+            if (!absoluteRoot(path)) bad = true;
+            if (path.len != 0) values[slot] = path;
+            break;
+        }
+    }
+    return .{ .base = values[0], .software = values[1], .modules = values[2], .malformed = bad };
+}
+
+fn installRoots(a: Allocator, args: []const []const u8) Allocator.Error!InstallRoots {
+    var roots = explicitRoots(args);
+    if (roots.base) |base| {
+        if (roots.software == null) roots.software = try std.fmt.allocPrint(a, "{s}/software", .{base});
+        if (roots.modules == null) roots.modules = try std.fmt.allocPrint(a, "{s}/modules", .{base});
+    }
+    return roots;
+}
+
 /// Software root for one package-plan line.
 /// EasyBuild uses the last `--installpath-software` when the line sets one, else `software` under the last `--installpath`, else `default_root`.
 pub fn lineSoftwareRoot(a: Allocator, args: []const []const u8, default_root: []const u8) Allocator.Error![]const u8 {
-    var i = args.len;
-    while (i > 0) {
-        i -= 1;
-        if (flagValue(args, i, args[i], "--installpath-software")) |v| {
-            const trimmed = std.mem.trimEnd(u8, v, "/");
-            if (trimmed.len == 0) continue;
-            return try a.dupe(u8, trimmed);
-        }
-    }
-    i = args.len;
-    while (i > 0) {
-        i -= 1;
-        if (flagValue(args, i, args[i], "--installpath")) |v| {
-            const trimmed = std.mem.trimEnd(u8, v, "/");
-            if (trimmed.len == 0) continue;
-            return try std.fmt.allocPrint(a, "{s}/software", .{trimmed});
-        }
-    }
+    const roots = explicitRoots(args);
+    if (roots.software) |sw| return try a.dupe(u8, sw);
+    if (roots.base) |base| return try std.fmt.allocPrint(a, "{s}/software", .{base});
     return try a.dupe(u8, default_root);
 }
 
