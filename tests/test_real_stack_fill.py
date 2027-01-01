@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from helpers import memory_limit_mib, run_bin, write_exec
+from helpers import run_bin, write_exec
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("EB_STACK_FILL_REAL"),
@@ -145,6 +145,8 @@ def _independent_recipes(root: Path, eb_stack: Path) -> Path:
 
 
 def test_run_fill_keeps_to_memory_that_slurm_gave_per_cpu(tmp_path: Path) -> None:
+    from helpers import memory_limit_mib
+
     eb_stack = Path(os.environ["EB_STACK_FILL_REAL"]).resolve()
     eb = write_exec(tmp_path / "eb", COUNTING_EB)
     for per_cpu in (1536, 3072, 512):

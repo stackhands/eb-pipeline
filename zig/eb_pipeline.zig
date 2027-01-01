@@ -4291,6 +4291,7 @@ test "import all Phase 4A/4B modules for unit test discovery" {
     _ = offline_mod;
     _ = batch_mod;
     _ = fill_mod;
+    _ = @import("memory_limit.zig");
     _ = summary_mod;
     _ = attest_mod;
     _ = audit_mod;
@@ -4300,7 +4301,6 @@ test "import all Phase 4A/4B modules for unit test discovery" {
     _ = @import("worker_status.zig");
     _ = watch_mod;
     _ = @import("lint.zig");
-    _ = @import("memory_limit.zig");
     _ = @import("select.zig");
     _ = @import("eessi.zig");
     _ = anchor_mod;
