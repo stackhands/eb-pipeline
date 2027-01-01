@@ -3491,7 +3491,7 @@ fn cmdExec(a: Allocator, args: []const []const u8, env_map: zc.env.Env, envp: zc
     if (std.mem.eql(u8, sub, "clear-locks")) {
         for (rest) |arg| {
             if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
-                _ = try eb.writeStdoutChecked(a, "Remove the `*.lock` entries of $EASYBUILD_INSTALLPATH_SOFTWARE/.locks, the EasyBuild installation locks an earlier run left, unless a build job that may hold them is alive.\n\nUsage: eb-pipeline exec clear-locks [OPTIONS] --squeue <SQUEUE> --job-name <JOB_NAMES>\n\nOptions:\n      --site-prefix <SITE_PREFIX>  Also remove *.lock entries under PREFIX/versions/*/software/linux\n      --squeue <SQUEUE>            Absolute path of Slurm's squeue, asked for this user's live jobs\n      --job-name <JOB_NAMES>       Name of a build job of this target; repeat for more\n  -h, --help                       Print help\n");
+                _ = try eb.writeStdoutChecked(a, "Remove the `*.lock` entries of $EASYBUILD_INSTALLPATH_SOFTWARE/.locks, the EasyBuild installation locks an earlier run left, unless a build job that may hold them is alive.\n\nUsage: eb-pipeline exec clear-locks [OPTIONS] --squeue <SQUEUE> --job-name <JOB_NAMES>\n\nOptions:\n      --site-prefix <SITE_PREFIX>  Also remove *.lock entries under PREFIX/versions/*/software/linux\n      --squeue <SQUEUE>            Absolute path of Slurm's squeue, asked for this user's live jobs\n      --job-name <JOB_NAMES>       Name of a build job of this target. Repeat for more\n      --require-clear              Exit 75 if a lock might still be held\n  -h, --help                       Print help\n");
                 return eb.Exit.ok;
             }
         }

@@ -34,6 +34,11 @@ pub const VarFn = *const fn (ctx: ?*anyopaque, name: []const u8) ?[]const u8;
 pub const BuildJobs = struct {
     squeue: []const u8,
     names: []const []const u8,
+    require_clear: bool = false,
+
+    fn retained(self: BuildJobs, status: u8) u8 {
+        return if (self.require_clear and status == 0) eb.Exit.tempfail else status;
+    }
 };
 
 pub const EnvPair = struct { name: []u8, value: []u8 };
@@ -645,7 +650,7 @@ fn clearLocksInner(gpa: Allocator, site_prefix: ?[]const u8, jobs: BuildJobs) Al
             defer gpa.free(m);
             sayf(gpa, "cannot tell whether a build job holds the locks ({s}); left in place:", .{m});
             for (locks.items) |l| sayf(gpa, "kept {s}", .{l.path});
-            return status;
+            return jobs.retained(status);
         },
         .ok => |rows| rows,
     };
@@ -663,8 +668,9 @@ fn clearLocksInner(gpa: Allocator, site_prefix: ?[]const u8, jobs: BuildJobs) Al
         for (locks.items) |l| {
             sayf(gpa, "kept {s}: build job {s} ({s}) is alive and may hold it", .{ l.path, live[0].id, live[0].name });
         }
-        return status;
+        return jobs.retained(status);
     }
+    var changed = false;
     for (locks.items) |l| {
         const removed = removeLock(l) catch |err| switch (err) {
             error.NotFound => continue,
@@ -679,10 +685,11 @@ fn clearLocksInner(gpa: Allocator, site_prefix: ?[]const u8, jobs: BuildJobs) Al
         if (removed) {
             sayf(gpa, "removed {s}", .{l.path});
         } else {
+            changed = true;
             sayf(gpa, "kept {s}: changed during the queue check", .{l.path});
         }
     }
-    return status;
+    return if (changed) jobs.retained(status) else status;
 }
 const JobRow = struct { id: []u8, name: []u8 };
 const LiveResult = union(enum) { ok: []JobRow, err: []u8 };
@@ -2211,6 +2218,7 @@ fn dispatchShard(gpa: Allocator, arena: Allocator, rest: []const []const u8) u8 
 fn dispatchClearLocks(gpa: Allocator, arena: Allocator, rest: []const []const u8) u8 {
     var site_prefix: ?[]const u8 = null;
     var squeue: ?[]const u8 = null;
+    var require_clear = false;
     var names: std.ArrayList([]const u8) = .empty;
     defer names.deinit(arena);
     var i: usize = 0;
@@ -2221,14 +2229,17 @@ fn dispatchClearLocks(gpa: Allocator, arena: Allocator, rest: []const []const u8
             site_prefix = v orelse consume(rest, &i) orelse return usageSub(gpa, "clear-locks", "--site-prefix needs a value");
         } else if (flagIs(a, "--squeue")) |v| {
             squeue = v orelse consume(rest, &i) orelse return usageSub(gpa, "clear-locks", "--squeue needs a value");
+        } else if (std.mem.eql(u8, a, "--require-clear")) {
+            require_clear = true;
         } else if (flagIs(a, "--job-name")) |v| {
             const one = v orelse consume(rest, &i) orelse return usageSub(gpa, "clear-locks", "--job-name needs a value");
+            if (one.len == 0 or trimAscii(one).len != one.len) return usageSub(gpa, "clear-locks", "--job-name needs a nonempty name without surrounding whitespace");
             names.append(arena, one) catch return oom();
         } else return usageSub(gpa, "clear-locks", "unknown argument");
     }
     const sq = squeue orelse return usageSub(gpa, "clear-locks", "--squeue is required");
     if (names.items.len == 0) return usageSub(gpa, "clear-locks", "--job-name is required");
-    return clearLocks(gpa, site_prefix, .{ .squeue = sq, .names = names.items });
+    return clearLocks(gpa, site_prefix, .{ .squeue = sq, .names = names.items, .require_clear = require_clear });
 }
 
 const Dash = struct { flags: []const []const u8, argv: []const []const u8 };
