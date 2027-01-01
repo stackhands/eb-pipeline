@@ -913,7 +913,7 @@ Reuse requires `SMOKE_INSIDE_APPTAINER`, `SMOKE_TOOLS_READY=1`, and the six tool
 Lean rejects that order because `decide` proves `exec_follows_the_host_download` false.
 `formal/IntegrationSmoke-broken-reuse.lean` reuses the tools outside the image.
 Lean rejects that reuse because `decide` proves `reuse_outside_the_image_is_refused` false.
-`installAllowed` in `formal/IntegrationSmoke.lean` models the check in `verifyChecksum`, which `installTool` runs before it installs a release.
+`installAllowed` in `formal/ComparatorChallenges/IntegrationSmokeModel.lean` models the check in `verifyChecksum`, which `installTool` runs before it installs a release.
 A release is installed only when a checksum entry was found and the digest matched.
 `checksumFor` is the checksum-file scan of the same name in `examples/integration-smoke.zig`.
 A plain entry and a starred entry for `SmokeStamp` both yield `abc`.
@@ -959,11 +959,11 @@ The model checker reports that `StubPublishes` is violated after 22 generated st
 `formal/IntegrationSmoke-broken-shard.cfg` sets `AcceptBadShard`.
 The model checker reports that `ShardAccepted` is violated after 15 generated states and 14 distinct states at depth 11.
 
-`machineName` in `formal/IntegrationSmoke.lean` models `machine` in `examples/integration-smoke.zig`.
+`machineName` in `formal/ComparatorChallenges/IntegrationSmokeModel.lean` models `machine` in `examples/integration-smoke.zig`.
 `machine` copies the architecture that `machineOf` accepts into the arena, so the name the caller reads after `machine` returns is that architecture.
 `machine_returns_accepted_architecture` says the returned machine name is the accepted architecture for `x86_64`, `aarch64` and `arm64`.
 `failed_uname_is_refused` says a failed `uname` stops `machine`.
-`workDir` in `formal/IntegrationSmoke.lean` models `workDir` in `examples/integration-smoke.zig`, which `makeWork` uses for both of its return paths.
+`workDir` in `formal/ComparatorChallenges/IntegrationSmokeModel.lean` models `workDir` in `examples/integration-smoke.zig`, which `makeWork` uses for both of its return paths.
 `relative_work_is_resolved` says a relative work directory is resolved against the current working directory and becomes absolute.
 `absolute_work_stays` says an absolute work directory stays as it is.
 `formal/IntegrationSmoke-broken-machine.lean` returns the reused stack memory as the machine name.
@@ -1357,19 +1357,22 @@ Lean 4 rejects each of those files because `decide` finds that theorem false.
 `formal/EnvDiff.tla` models the same changes through the site policy, a phase and the result file.
 `ChangedNamesAreListed` says every changed name of the site policy and of the phase is listed.
 `UnchangedNamesAreAbsent` says no unchanged name is listed.
-`PlainValuesKept` says a plain change keeps its before and after values.
+`PlainValuesKept` says a plain change without a URL user part keeps its before and after values.
 `SecretsWithheld` says a secret change carries neither value.
 `PlainResultHasNoDiff` says `run` without `--env-diff` records no changes.
 `NeedsLiveResult` says `--env-diff` without `--result`, or with `--dry-run`, is refused.
 `SecretName` applies the same rule to the segments of a name.
 A recorded change is withheld when `SecretName` marks its name.
+It is also withheld when `HasUserinfo` is true for its before or after value.
+The value `url` is a URL with `?` inside its user part.
 `SecretSegmentsWithhold` says a name with a segment `pass`, `key` or `auth` is marked secret.
 It says the same of a name with a marker such as `token`.
 `LongerSegmentsKeep` says `author`, `askpass`, `keyboard`, `SSH_AUTH_SOCK` and `GIT_CONFIG_KEY_0` are not marked secret.
 `UserinfoWithheld` says quotes, whitespace, `/`, `?` and `#` all stay inside a URL user part.
 It also says an `@` counts only after the first `://`.
+`UserinfoWithheld` also says a recorded change whose before or after value has a URL user part carries neither value.
 `formal/EnvDiff.cfg` satisfies `TypeOK` and these nine properties.
-The model checker finds 5832 initial states, 25515 generated states and 18954 distinct states.
+The model checker finds 13824 initial states, 60480 generated states and 44928 distinct states.
 The depth of that search is 4.
 `formal/EnvDiff-broken-type.cfg` violates `TypeOK`.
 `formal/EnvDiff-broken-changed.cfg` violates `ChangedNamesAreListed`.
@@ -1381,7 +1384,8 @@ The depth of that search is 4.
 `formal/EnvDiff-broken-segments.cfg` violates `SecretSegmentsWithhold`.
 `formal/EnvDiff-broken-longer.cfg` violates `LongerSegmentsKeep`.
 `formal/EnvDiff-broken-userinfo.cfg` violates `UserinfoWithheld`.
-Each of those nine property configs checks `TypeOK` before its property.
+`formal/EnvDiff-broken-urlentry.cfg` violates `UserinfoWithheld` by recording a URL user part in full.
+Each of those ten property configs checks `TypeOK` before its property.
 
 `formal/ComparatorChallenges/CheckOrder.lean` states and proves the six theorems of `formal/CheckOrder.lean`.
 `formal/ComparatorChallenges/ResultDuration.lean` states and proves the six theorems of `formal/ResultDuration.lean`.
@@ -1396,7 +1400,7 @@ It also covers `gateRuns` in `build.zig`.
 `moved_seeds_keep_their_order` says moved seeds replay in their old order and `pair` frames its two seeds in the order given.
 `binary_name_refused` says `checkFile` refuses a binary name.
 `binary_content_refused` says `checkFile` refuses binary content.
-`other_entry_refused` says `checkDir` refuses a directory, a symlink and every other entry besides a regular file.
+`other_entry_refused` says `checkFile` returns false for `.other`, an entry other than a regular file.
 `plain_file_accepted` says `checkFile` and `checkDir` accept plain-text files under plain names.
 `every_run_waits_for_corpus` says no test run starts when a corpus entry is refused.
 `formal/ComparatorChallenges/FuzzSeeds.lean` states the same eight theorems with their proofs.
@@ -1426,3 +1430,171 @@ Each of those six property configs checks `TypeOK` before its property.
 `formal/ComparatorChallenges/StatusLines.lean` states the eleven theorems with their proofs of `formal/StatusLines.lean`.
 `formal/ComparatorChallenges/StatusLineCount.lean` states the nine theorems with their proofs of `formal/StatusLineCount.lean`.
 The definitions of those two files are in `formal/ComparatorChallenges/StatusLinesModel.lean` and `formal/ComparatorChallenges/StatusLineCountModel.lean`.
+
+`formal/DroppedEnv.lean` covers `secretName`, `secretValue`, `dropSecrets`, `droppedValue` and `addChange` in `zig/env_diff.zig`.
+It also covers the drop loop of `cmdRunInner` in `zig/eb_pipeline.zig`.
+`dropped_secret_is_withheld` says the warning for a dropped variable withholds a value under a secret name and a URL with a user part.
+`dropped_plain_value_is_printed` says that warning prints a plain value unchanged.
+`dropped_copy_of_a_secret_is_withheld` says a plain variable that repeats the value of a secret one is withheld too.
+`warning_agrees_with_env_diff` says the warning shows the same values as the before side of `env_diff` for the same secrets.
+`github_prefixes_mark_a_value` says `ghs_`, `ghu_` and `ghr_` mark a value as secret, as `ghp_` does.
+`mysql_pwd_is_a_secret_name` says `MYSQL_PWD` is a secret name and its dropped value is withheld.
+`pwd_and_oldpwd_stay_plain` says `PWD` and `OLDPWD` are plain names.
+`formal/ComparatorChallenges/DroppedEnv.lean` states the same seven theorems with their proofs.
+Each of the seven `formal/DroppedEnv-broken-*.lean` files changes one definition and keeps one theorem.
+Lean 4 rejects each of those files because `decide` finds that theorem false.
+
+`formal/DroppedEnv.tla` follows `run` as it remembers the secret values of two inherited variables and then drops both.
+`SecretDroppedWithheld` says a dropped variable with a secret name is withheld.
+`PlainDroppedPrinted` says a dropped plain value is printed unchanged.
+`CopyOfSecretWithheld` says a copy of a secret value is withheld, also when the copy is dropped first.
+`GithubPrefixWithheld` says a dropped value with `ghs_`, `ghu_` or `ghr_` is withheld.
+`MysqlPwdWithheld` says a dropped `MYSQL_PWD` is withheld.
+`PwdStaysPlain` says a dropped `PWD` with a plain value is printed.
+`OneWarningPerDrop` says each dropped variable gets one warning.
+`formal/DroppedEnv.cfg` satisfies `TypeOK` and these seven properties.
+The model checker finds 400 initial states, 2400 generated states and 2000 distinct states.
+The depth of that search is 5.
+`formal/DroppedEnv-broken-type.cfg` violates `TypeOK`.
+`formal/DroppedEnv-broken-secret.cfg` violates `SecretDroppedWithheld`.
+`formal/DroppedEnv-broken-plain.cfg` violates `PlainDroppedPrinted`.
+`formal/DroppedEnv-broken-echo.cfg` violates `CopyOfSecretWithheld`.
+`formal/DroppedEnv-broken-github.cfg` violates `GithubPrefixWithheld`.
+`formal/DroppedEnv-broken-mysql.cfg` violates `MysqlPwdWithheld`.
+`formal/DroppedEnv-broken-pwd.cfg` violates `PwdStaysPlain`.
+`formal/DroppedEnv-broken-once.cfg` violates `OneWarningPerDrop`.
+Each of those seven property configs checks `TypeOK` before its property.
+
+`formal/ComparatorChallenges/StatusCompare.lean` states the eleven theorems of `formal/StatusCompare.lean` with their proofs.
+`formal/ComparatorChallenges/WorkerLines.lean` states the nine theorems of `formal/WorkerLines.lean` with their proofs.
+The definitions of those two files are in `formal/ComparatorChallenges/StatusCompareModel.lean` and `formal/ComparatorChallenges/WorkerLinesModel.lean`.
+
+`formal/SiteApproval.lean` covers `parse`, `listed` and `check` in `zig/site_approval.zig` and `loadText` in `zig/site.zig`.
+It also covers `approveSite`, `loadSiteText`, `runGates` and `cmdRun` in `zig/eb_pipeline.zig`.
+Each theorem ranges over three site file contents, six approval lists and three contents that the file can take after it was read.
+`approves` and `isMalformed` state the expected answers and call neither `parse` nor `listed`.
+`Body` and `Listing` each have a `Decidable` instance for a statement over every constructor, which `decide` needs.
+In these theorems a run starts when the approval check lets it pass, and no other error is represented.
+`only_approved_bytes_run` says that with `--site-approvals` a run starts only when a well-formed list names the digest of the bytes read.
+`approved_bytes_run` says that with `--site-approvals` a run starts whenever a well-formed list names that digest.
+`unlisted_bytes_are_refused` says that with `--site-approvals` a well-formed list without that digest, an empty list included, gives the refusal.
+`malformed_list_is_a_usage_error` says that with `--site-approvals` a malformed line, before or after an entry, gives the usage error.
+`run_uses_the_checked_bytes` says that with `--site-approvals` the pre-start checks and the plan use the bytes that were checked, whichever of the three contents the file takes later.
+`later_edits_do_not_change_the_outcome` says that with `--site-approvals` the outcome stays the same for any two of those later contents.
+`without_the_flag_nothing_is_checked` says that without `--site-approvals` the run starts, whatever the list says.
+`formal/ComparatorChallenges/SiteApproval.lean` states the same seven theorems with their proofs.
+Each of the seven `formal/SiteApproval-broken-*.lean` files changes one definition and keeps one theorem.
+Lean 4 rejects each of those files because `decide` finds that theorem false.
+
+`formal/SiteApproval.tla` follows `run` as it reads the site file, checks its digest, runs the pre-start checks and computes the plan.
+Another writer can replace the file once after it was read.
+In these properties a run starts when it reaches the end of the plan step, and the approval check is the only reason to stop.
+`OnlyApprovedRuns` says that with `--site-approvals` every byte string the pre-start checks or the plan use has a digest in a well-formed list.
+`ApprovedRuns` says that with `--site-approvals` a run whose checked bytes a well-formed list names ends with the run started.
+`UnlistedRefused` says that with `--site-approvals` a well-formed list without the digest of the checked bytes ends the run with exit 78.
+`MalformedIsUsage` says that with `--site-approvals` a malformed list ends the run with exit 2 before the pre-start checks and the plan.
+`SameBytesUsed` says that with `--site-approvals` the pre-start checks and the plan use the bytes that were checked.
+`CheckBeforeUse` says that with `--site-approvals` neither the pre-start checks nor the plan use any bytes before the check has passed.
+`DefaultUnchecked` says that without `--site-approvals` the run starts and is never stopped by the approval check.
+`formal/SiteApproval.cfg` satisfies `TypeOK` and these seven properties.
+The model checker finds 48 initial states, 662 generated states and 474 distinct states.
+The depth of that search is 6.
+`formal/SiteApproval-broken-type.cfg` violates `TypeOK`.
+`formal/SiteApproval-broken-unapproved.cfg` violates `OnlyApprovedRuns`.
+`formal/SiteApproval-broken-refuse-all.cfg` violates `ApprovedRuns`.
+`formal/SiteApproval-broken-no-refusal.cfg` violates `UnlistedRefused`.
+`formal/SiteApproval-broken-skip-bad.cfg` violates `MalformedIsUsage`.
+`formal/SiteApproval-broken-reread.cfg` violates `SameBytesUsed`.
+`formal/SiteApproval-broken-early-gate.cfg` violates `CheckBeforeUse`.
+`formal/SiteApproval-broken-always-on.cfg` violates `DefaultUnchecked`.
+Each of those seven property configs checks `TypeOK` before its property.
+
+`formal/ComparatorChallenges/LockOpen.lean` states the twenty theorems of `formal/LockOpen.lean` with their proofs.
+The definitions of that file are in `formal/ComparatorChallenges/LockOpenModel.lean`.
+
+`formal/ComparatorChallenges/WorkerStatus.lean` states the fourteen theorems of `formal/WorkerStatus.lean` with their proofs.
+The definitions of that file are in `formal/ComparatorChallenges/WorkerStatusModel.lean`.
+
+`formal/ComparatorChallenges/RunPull.lean` states the seventeen theorems of `formal/RunPull.lean` with their proofs.
+The definitions of that file are in `formal/ComparatorChallenges/RunPullModel.lean`.
+
+`formal/ComparatorChallenges/SummaryRange.lean` states the ten theorems of `formal/SummaryRange.lean` with their proofs.
+The definitions of that file are in `formal/ComparatorChallenges/SummaryRangeModel.lean`.
+Its six theorems on `durationFits` repeat those of `formal/ResultDuration.lean`, because `fromResult` in `zig/metrics.zig` calls the same `durationFits` in `zig/summary.zig`.
+
+`formal/ComparatorChallenges/LeanInstall.lean` states the four theorems of `formal/LeanInstall.lean` with their proofs.
+The definitions of that file are in `formal/ComparatorChallenges/LeanInstallModel.lean`.
+
+`formal/ComparatorChallenges/ModuleExecLocate.lean` states the first 21 of the 42 theorems of `formal/ModuleExec.lean` with their proofs.
+Those 21 theorems are about `choose`, `locate`, `setupCommand` and `startsShell`.
+All definitions of that file are in `formal/ComparatorChallenges/ModuleExecModel.lean`.
+
+`formal/ComparatorChallenges/ModuleExecRun.lean` states the other 21 theorems of `formal/ModuleExec.lean` with their proofs.
+Those 21 theorems are about `phaseNext`, `afterLocate`, `mayExec`, `runner`, `applier`, `shellRequested`, `eessiLmodRepo`, `eessiModulePathRepo`, `modulecmdOf`, `assignedCommandReady` and `setupCommand`.
+`ModuleExecRun.lean` imports the same definitions, and `ModuleExecRun.json` names the same solution module `ModuleExec`.
+Together the two challenges cover all 42 theorems of `formal/ModuleExec.lean`.
+
+`formal/ComparatorChallenges/ResumePreviewSetup.lean` states the first 16 of the 32 theorems of `formal/ResumePreview.lean` with their proofs.
+Those 16 theorems are about `mode`, `evaluatesPrior`, `startsBuild`, `previewWord`, `logStampDir`, `scopeLogDir`, `plannerShardDir`, `requestedOomRuns`, `quotaRequiresJobId` and `codeNat`.
+All definitions of that file are in `formal/ComparatorChallenges/ResumePreviewModel.lean`.
+
+`formal/ComparatorChallenges/ResumePreviewOutcome.lean` states the other 16 theorems of `formal/ResumePreview.lean` with their proofs.
+Those 16 theorems are about the Lean 4 functions `outcome`, `previewEvery`, `freshEvery`, `liveEvery`, `plainEvery`, `codeNat` and `countWord`.
+`ResumePreviewOutcome.lean` imports the same definitions, and `ResumePreviewOutcome.json` names the same solution module `ResumePreview`.
+Together the two challenges cover all 32 theorems of `formal/ResumePreview.lean`.
+
+`formal/ComparatorChallenges/IntegrationSmokeSetup.lean` states the first 16 of the 30 theorems of `formal/IntegrationSmoke.lean` with their proofs.
+Those 16 theorems are about the Lean 4 functions `mayFollow`, `installAllowed`, `reexecFollows` and `reuseAllowed`.
+All definitions of that file are in `formal/ComparatorChallenges/IntegrationSmokeModel.lean`.
+
+`formal/ComparatorChallenges/IntegrationSmokeChecks.lean` states the other 14 theorems of `formal/IntegrationSmoke.lean` with their proofs.
+Those 14 theorems are about the Lean 4 functions `checksumFor`, `shardAccepted`, `stubRecorded`, `stubTrace`, `machineName`, `workDir` and `absolutePath`.
+`IntegrationSmokeChecks.lean` imports the same definitions, and `IntegrationSmokeChecks.json` names the same solution module `IntegrationSmoke`.
+Together the two challenges cover all 30 theorems of `formal/IntegrationSmoke.lean`.
+
+`formal/ChallengeDiscovery.lean` has seven theorems over Lean 4 definitions written after `challengeJson`, `challengeLean`, `challengePaths`, `requireConfigs` and `main` in `formal/comparator_check.zig`.
+Each theorem checks fixed sample values with `decide`.
+The functions `discover` and `runAll` in the following lines are Lean 4 definitions in `formal/ComparatorChallenges/ChallengeDiscoveryModel.lean`.
+Each directory entry has a number and a kind, the number orders entries as file names do, and a JSON entry names the challenge module with the same number.
+The model leaves out the contents of the JSON files, the choice between Comparator and the fallback, and failed builds.
+`every_json_found` states that `discover` returns all three JSON entries of a sample directory.
+`other_entries_skipped` states that `discover` skips a hidden JSON entry, a subdirectory, an unrelated entry and a vocabulary entry, and returns the one JSON entry beside them.
+`found_in_name_order` states that `discover` returns the same result for two orderings of three entries, and returns those entries in ascending order for a third ordering.
+`empty_set_refused` states that `discover` refuses an empty directory and a sample directory without a JSON entry.
+`unnamed_challenge_refused` states that `discover` refuses a sample directory with a challenge module that no JSON entry names, and accepts it when that entry is a vocabulary module.
+`checked_equals_found` states that `runAll` checks each of the three JSON entries of the sample directory once, in ascending order.
+`build_before_check` states that `runAll` builds and then checks each of two entries in turn, and every check in the run over the sample directory follows a build of the same entry.
+All definitions of `formal/ChallengeDiscovery.lean` are in `formal/ComparatorChallenges/ChallengeDiscoveryModel.lean`.
+`formal/ComparatorChallenges/ChallengeDiscovery.lean` states the same seven theorems with their proofs.
+
+`formal/ChallengeDiscovery-broken-every-json.lean` keeps `every_json_found` with a model that keeps only the first entry it finds.
+`formal/ChallengeDiscovery-broken-others.lean` keeps `other_entries_skipped` with a model that accepts a hidden JSON entry.
+`formal/ChallengeDiscovery-broken-order.lean` keeps `found_in_name_order` with a model that puts each entry in front without sorting.
+`formal/ChallengeDiscovery-broken-empty.lean` keeps `empty_set_refused` with a model that accepts an empty result.
+`formal/ChallengeDiscovery-broken-unnamed.lean` keeps `unnamed_challenge_refused` with a model that ignores challenge modules.
+`formal/ChallengeDiscovery-broken-checked.lean` keeps `checked_equals_found` with a model that stops after the first entry.
+`formal/ChallengeDiscovery-broken-build.lean` keeps `build_before_check` with a model that checks each entry before building it.
+Lean 4 rejects each of those seven files because `decide` finds its theorem false.
+
+`formal/ChallengeDiscovery.tla` is the Temporal Logic of Actions model of one run of the checker over a directory of three entries.
+Each entry is a JSON file, a JSON file with its challenge module, a challenge module without a JSON file, or an unrelated file, which gives 64 directories.
+The run scans the entries and validates what it found.
+When validation accepts the directory, the run then builds and checks each entry found.
+A directory is valid when it has at least one JSON entry and no challenge module without one.
+`EveryChallengeFound` states that once the scan is over, every JSON entry on disk is among the entries found.
+`OnlyChallengesFound` states that every entry found is a JSON entry on disk.
+`EmptyRefused` states that once the scan is over, a directory without a JSON entry is refused.
+`OrphanRefused` states that once the scan is over, a directory with a challenge module that no JSON entry names is refused.
+`CheckedEqualsDisk` states that every checked entry is a JSON entry on disk, a valid directory is not refused once the scan is over, and a finished run has checked exactly the JSON entries on disk.
+`BuiltBeforeCheck` states that the entry about to be checked is already built, and so is every checked entry.
+`formal/ChallengeDiscovery.cfg` satisfies `TypeOK`, `EveryChallengeFound`, `OnlyChallengesFound`, `EmptyRefused`, `OrphanRefused`, `CheckedEqualsDisk` and `BuiltBeforeCheck`.
+The model checker finds 64 initial states, 578 generated states and 478 distinct states.
+The depth of that search is 12.
+`formal/ChallengeDiscovery-broken-found.cfg` sets `FindAll` false and violates `EveryChallengeFound`.
+`formal/ChallengeDiscovery-broken-others.cfg` sets `SkipOthers` false and violates `OnlyChallengesFound`.
+`formal/ChallengeDiscovery-broken-empty.cfg` sets `RefuseEmpty` false and violates `EmptyRefused`.
+`formal/ChallengeDiscovery-broken-orphan.cfg` sets `NeedConfig` false and violates `OrphanRefused`.
+`formal/ChallengeDiscovery-broken-checked.cfg` sets `CheckAll` false and violates `CheckedEqualsDisk`.
+`formal/ChallengeDiscovery-broken-build.cfg` sets `BuildFirst` false and violates `BuiltBeforeCheck`.
+`formal/ChallengeDiscovery-broken-type.cfg` sets `LoseType` true and violates `TypeOK`.
+Each of those six property configs checks `TypeOK` before its property.

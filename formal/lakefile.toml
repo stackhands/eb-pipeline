@@ -1,6 +1,6 @@
 name = "eb_pipeline_formal"
 version = "0.1.0"
-defaultTargets = ["FuzzInputs", "RunLocked", "ElfCheck", "ElfMap", "StatusDurations", "CheckOrder", "ResultDuration", "RunDefaultPull", "StampType", "EnvDiff", "StatusLines", "StatusLineCount", "FuzzSeeds", "ComparatorChallenges"]
+defaultTargets = ["FuzzInputs", "RunLocked", "ElfCheck", "ElfMap", "StatusDurations", "CheckOrder", "ResultDuration", "RunDefaultPull", "StampType", "EnvDiff", "StatusLines", "StatusLineCount", "FuzzSeeds", "StatusCompare", "WorkerLines", "DroppedEnv", "LockOpen", "SiteApproval", "WorkerStatus", "RunPull", "SummaryRange", "LeanInstall", "ModuleExec", "ResumePreview", "IntegrationSmoke", "ChallengeDiscovery", "ComparatorChallenges"]
 
 [[lean_lib]]
 name = "FuzzInputs"
@@ -40,6 +40,45 @@ name = "StatusLineCount"
 
 [[lean_lib]]
 name = "FuzzSeeds"
+
+[[lean_lib]]
+name = "StatusCompare"
+
+[[lean_lib]]
+name = "WorkerLines"
+
+[[lean_lib]]
+name = "DroppedEnv"
+
+[[lean_lib]]
+name = "LockOpen"
+
+[[lean_lib]]
+name = "SiteApproval"
+
+[[lean_lib]]
+name = "WorkerStatus"
+
+[[lean_lib]]
+name = "RunPull"
+
+[[lean_lib]]
+name = "SummaryRange"
+
+[[lean_lib]]
+name = "LeanInstall"
+
+[[lean_lib]]
+name = "ModuleExec"
+
+[[lean_lib]]
+name = "ResumePreview"
+
+[[lean_lib]]
+name = "IntegrationSmoke"
+
+[[lean_lib]]
+name = "ChallengeDiscovery"
 
 [[lean_lib]]
 name = "ComparatorChallenges"

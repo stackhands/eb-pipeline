@@ -1,4 +1,5 @@
-//! Fuzz test for the environment changes of run --env-diff.
+//! Fuzz tests for the environment changes of run --env-diff and for the
+//! values run prints when [environment] drops a variable.
 const std = @import("std");
 const testing = std.testing;
 const Smith = testing.Smith;
@@ -237,4 +238,57 @@ test "libpq and SQLAlchemy password readings stay outside the value under test" 
         try testing.expect(!libpqFindsPassword(v));
         try testing.expect(!sqlalchemyFindsPassword(v));
     }
+}
+
+const drop_seeds = [_][]const u8{
+    corpus.entry(&.{"PYTHONPATH=/opt/py\nGITHUB_TOKEN=abc\nEMPTY=\n"}),
+    corpus.entry(&.{"MYSQL_PWD=hunter2-long\nCOPY=x-hunter2-long\nPWD=/home/u/work\nOLDPWD=/tmp"}),
+    corpus.entry(&.{"A=ghs_example1\nB=ghu_example2\nC=ghr_example3\nD=GHS_EXAMPLE4\nE=ghost_mode"}),
+    corpus.entry(&.{"DB=postgresql://user:pa?ss@query.example/app\nRAW=\xff\n\xfe=1"}),
+    corpus.entry(&.{"GIT_AUTHOR_NAME=Ada\nSSH_AUTH_SOCK=/tmp/a.sock\nAPI_KEY=k-12345678\nNOTE=k-12345678"}),
+};
+
+const github_prefixes = [_][]const u8{ "ghs_", "ghu_", "ghr_" };
+
+/// True when a name or a value is one that the drop warning must withhold.
+fn mustWithhold(name: []const u8, value: []const u8) bool {
+    if (std.ascii.findIgnoreCase(name, "mysql_pwd") != null) return true;
+    if (std.ascii.findIgnoreCase(name, "token") != null) return true;
+    for (github_prefixes) |p| {
+        if (std.ascii.findIgnoreCase(value, p) != null) return true;
+    }
+    return false;
+}
+
+fn fuzzDropped(_: void, smith: *Smith) anyerror!void {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var buf: [max_input]u8 = undefined;
+    const n = smith.slice(&buf);
+    const raw = buf[0..n];
+
+    var env = try parse(a, raw);
+    try env.put(a, "FUZZ_API_TOKEN", marker);
+    try env.put(a, "FUZZ_COPY", "copy-" ++ marker);
+    const none: resolve.EnvMap = .{};
+    const secrets = try env_diff.dropSecrets(a, &env, &none);
+    const changes = try env_diff.diff(a, &env, &none, &secrets);
+    const names = try env.sortedKeys(a);
+    try testing.expectEqual(names.len, changes.len);
+    for (names, changes) |name, c| {
+        const value = env.get(name).?;
+        const shown = env_diff.droppedValue(&secrets, name, value);
+        if (mustWithhold(name, value)) try testing.expect(c.withheld);
+        if (c.withheld) {
+            try testing.expectEqualStrings(env_diff.withheld_text, shown);
+            continue;
+        }
+        try testing.expectEqualStrings(value, shown);
+        try keptValueOk(shown);
+    }
+}
+
+test "fuzz the values printed for dropped variables" {
+    try testing.fuzz({}, fuzzDropped, .{ .corpus = &drop_seeds });
 }

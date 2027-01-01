@@ -1,0 +1,29 @@
+{
+  "challenge_module": "ComparatorChallenges.ResumePreviewSetup",
+  "solution_module": "ResumePreview",
+  "theorem_names": [
+    "dry_with_resume_is_preview",
+    "dry_without_resume_is_fresh",
+    "preview_evaluates_prior",
+    "preview_starts_no_build",
+    "skipped_unit_is_skip",
+    "rebuilt_unit_is_rebuild",
+    "preview_log_stamp_is_separate",
+    "live_log_stamp_stays",
+    "scope_log_dir_preview",
+    "scope_log_dir_live",
+    "shard_dir_preview",
+    "shard_dir_live",
+    "preview_shard_dir_avoids_suffixed_run_id",
+    "preview_starts_no_oom",
+    "preview_requires_no_job_id",
+    "exit_codes"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": false
+}

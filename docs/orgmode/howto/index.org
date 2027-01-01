@@ -34,6 +34,7 @@ The title names the task.
    resume-a-run
    run-a-saved-plan
    record-environment-changes
+   approve-a-site-file
    attest-build-inputs
    check-from-commit-pins
    follow-runs

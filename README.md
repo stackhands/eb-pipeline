@@ -60,6 +60,7 @@ Each of those is a phase the site file turns on, and `plan` prints every command
 - `closure`: publish and verify signed relocatable module closures through `eb-local` and `eb-stack ledger` ([publish a closure](docs/orgmode/howto/publish-a-closure.org)).
 - A run locked to a saved plan ([locked](docs/orgmode/howto/run-a-saved-plan.org)).
 - Environment changes of a run, secrets withheld ([env-diff](docs/orgmode/howto/record-environment-changes.org)).
+- A run limited to approved site files ([site approvals](docs/orgmode/howto/approve-a-site-file.org)).
 - Resume, memory preflight and from-commit checks ([resume](docs/orgmode/howto/resume-a-run.org), [memory](docs/orgmode/howto/check-oom-before-building.org), [from-commit](docs/orgmode/howto/check-from-commit-pins.org)).
 - `completions` and `man`: shell completions and a manual page.
 - Companion commands: `eb-retry-list`, `eb-shard-weights`, `eb-test-map`, `eb-junit`, `eb-cvmfs` and `eb-admin-report` ([reference](docs/orgmode/reference/cli.org)).

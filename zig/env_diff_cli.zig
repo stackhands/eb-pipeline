@@ -633,3 +633,56 @@ test "run --env-diff records the hook context and a per-run source path" {
     try testing.expectEqualStrings("build", dump.get("EB_PIPELINE_STEP").?);
     try expectDumpMatches(a, &post, &dump, build, cmd);
 }
+
+test "the warning for a dropped variable withholds a secret value" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var w = try openPolicy(a, .drop);
+    defer w.tmp.cleanup();
+
+    var site_text: []const u8 = try w.tmp.dir.readFileAlloc(testing.io, "site.toml", a, .limited(1 << 20));
+    site_text = try std.mem.replaceOwned(u8, a, site_text, "\"GITHUB_TOKEN\"]", "\"COPY\", \"FROMSET\", \"GITHUB_TOKEN\", \"MYSQL_PWD\", \"HANDLE\", \"MIRROR\"]");
+    site_text = try std.mem.replaceOwned(u8, a, site_text, "[environment]\n", "[environment]\nkeep = [\"PATH\", \"HOME\", \"EESSI_CVMFS_INSTALL\"]\n");
+    site_text = try std.mem.concat(a, u8, &.{ site_text, "[environment.set]\nSITE_SECRET = \"site-only-hidden-9\"\n" });
+    try w.tmp.dir.writeFile(testing.io, .{ .sub_path = "site.toml", .data = site_text });
+    try w.env.put("COPY", "copy-of-inherited-hidden-1");
+    try w.env.put("FROMSET", "pre-site-only-hidden-9");
+    try w.env.put("MYSQL_PWD", "mysql-hidden-2");
+    try w.env.put("HANDLE", "ghs_hidden3");
+    try w.env.put("MIRROR", "https://user:mirror-hidden-4@example.org/x");
+
+    const runs = [_][]const []const u8{
+        &.{ "--log-stamp", "20261117_090600", "--dry-run" },
+        &.{ "--log-stamp", "20261117_090700", "--result", "plain.json" },
+        &.{ "--log-stamp", "20261117_090800", "--result", "drop.json", "--env-diff" },
+    };
+    for (runs) |extra| {
+        const got = try invoke(a, &w, extra);
+        try testing.expectEqual(@as(u8, 0), got.code);
+        try expectDropWarnings(a, got);
+    }
+
+    const saved = try invoke(a, &w, &.{ "--log-stamp", "20261117_090900", "--dry-run", "--plan-out", "plan.json" });
+    try testing.expectEqual(@as(u8, 0), saved.code);
+    try expectDropWarnings(a, saved);
+    const locked = try invoke(a, &w, &.{ "--log-stamp", "20261117_090900", "--dry-run", "--locked", "plan.json" });
+    try testing.expectEqual(@as(u8, 0), locked.code);
+    try expectDropWarnings(a, locked);
+}
+
+fn expectDropWarnings(a: Allocator, got: Outcome) !void {
+    try testing.expect(std.mem.indexOf(u8, got.stderr, "WARN [run] example: dropping the inherited LEAKED (yes)\n") != null);
+    try testing.expect(std.mem.indexOf(u8, got.stderr, "WARN [run] example: dropping the inherited GIT_AUTHOR_NAME (Ada Lovelace)\n") != null);
+    for ([_][]const u8{ "COPY", "FROMSET", "GITHUB_TOKEN", "MYSQL_PWD", "HANDLE", "MIRROR" }) |name| {
+        const line = try std.fmt.allocPrint(a, "WARN [run] example: dropping the inherited {s} (withheld)\n", .{name});
+        try testing.expect(std.mem.indexOf(u8, got.stderr, line) != null);
+    }
+    const copy_at = std.mem.indexOf(u8, got.stderr, "dropping the inherited COPY (withheld)").?;
+    const token_at = std.mem.indexOf(u8, got.stderr, "dropping the inherited GITHUB_TOKEN (withheld)").?;
+    try testing.expect(copy_at < token_at);
+    for ([_][]const u8{ "inherited-hidden-1", "mysql-hidden-2", "ghs_hidden3", "mirror-hidden-4", "site-only-hidden-9" }) |s| {
+        try testing.expect(std.mem.indexOf(u8, got.stderr, s) == null);
+        try testing.expect(std.mem.indexOf(u8, got.stdout, s) == null);
+    }
+}

@@ -1,0 +1,20 @@
+{
+  "challenge_module": "ComparatorChallenges.SiteApproval",
+  "solution_module": "SiteApproval",
+  "theorem_names": [
+    "only_approved_bytes_run",
+    "approved_bytes_run",
+    "unlisted_bytes_are_refused",
+    "malformed_list_is_a_usage_error",
+    "run_uses_the_checked_bytes",
+    "later_edits_do_not_change_the_outcome",
+    "without_the_flag_nothing_is_checked"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": false
+}

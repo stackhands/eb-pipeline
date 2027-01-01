@@ -1,0 +1,22 @@
+{
+  "challenge_module": "ComparatorChallenges.WorkerLines",
+  "solution_module": "WorkerLines",
+  "theorem_names": [
+    "reminder_minutes_follow_the_monotonic_clock",
+    "parse_keeps_the_worker_and_drops_the_anchor",
+    "wraps_is_the_live_slurm_handshake",
+    "started_line_suppresses_a_due_reminder",
+    "queued_line_without_a_job_is_ignored",
+    "queued_slice_starts_before_it_ends",
+    "queued_slice_still_needs_a_job_id",
+    "bare_queued_line_is_ignored",
+    "queued_id_follows_job_id"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": false
+}

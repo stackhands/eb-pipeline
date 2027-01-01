@@ -282,9 +282,24 @@ pub fn computeInput(a: Allocator, raw_path: []const u8) !InputResult {
     return .{ .err = Fail.failed(try std.fmt.allocPrint(a, "{s} kept changing while it was read", .{canon})) };
 }
 
+/// The input that `computeInput` gives for a file at `path` whose content is `bytes`.
+fn inputOfBytes(a: Allocator, path: []const u8, bytes: []const u8) Allocator.Error!Input {
+    var hash = std.crypto.hash.sha2.Sha256.init(.{});
+    hash.update("file\x00");
+    hash.update("\x00");
+    var len_le: [8]u8 = undefined;
+    std.mem.writeInt(u64, &len_le, bytes.len, .little);
+    hash.update(&len_le);
+    hash.update(bytes);
+    var digest: [32]u8 = undefined;
+    hash.final(&digest);
+    const hex = std.fmt.bytesToHex(digest, .lower);
+    return .{ .path = path, .size = bytes.len, .sha256 = try a.dupe(u8, &hex) };
+}
+
 pub fn computeInputs(a: Allocator, p: *const Planner) !InputsResult {
     const sf = p.scope.site_file orelse return .{ .err = Fail.failed("cannot identify the site file of the watch record") };
-    const site_inp = switch (try computeInput(a, sf)) {
+    const site_inp = if (p.scope.site_bytes) |bytes| try inputOfBytes(a, sf, bytes) else switch (try computeInput(a, sf)) {
         .ok => |v| v,
         .err => |f| return .{ .err = f },
     };

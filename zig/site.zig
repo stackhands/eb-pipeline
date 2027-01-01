@@ -75,6 +75,23 @@ pub fn load(arena: Allocator, path: []const u8, env_map: zc.env.Env) Allocator.E
 
 /// [`load`] for one build type: `[build_types.NAME]` of the file applies first.
 pub fn loadFor(arena: Allocator, path: []const u8, env_map: zc.env.Env, build_type: ?[]const u8) Allocator.Error!ParseResult {
+    const text = switch (try readText(arena, path)) {
+        .ok => |t| t,
+        .err => |m| return .{ .err = m },
+    };
+    return loadText(arena, text, env_map, build_type);
+}
+
+/// The bytes of a site file, or the message that says why they were not read.
+pub const TextResult = union(enum) {
+    /// The whole file, valid UTF-8.
+    ok: []u8,
+    /// The `cannot read` message.
+    err: []u8,
+};
+
+/// Read a site file once, with the size limit and the messages of [`load`].
+pub fn readText(arena: Allocator, path: []const u8) Allocator.Error!TextResult {
     const text = eb.readTextFile(arena, path, 16 * 1024 * 1024) catch |err| {
         const shown = try eb.displayLossy(arena, path);
         const detail = switch (err) {
@@ -85,7 +102,12 @@ pub fn loadFor(arena: Allocator, path: []const u8, env_map: zc.env.Env, build_ty
         };
         return .{ .err = try std.fmt.allocPrint(arena, "cannot read {s}: {s}", .{ shown, detail }) };
     };
+    return .{ .ok = text };
+}
 
+/// [`loadFor`] on `text`, the bytes of a site file that were already read.
+/// Nothing is read from the site file's path.
+pub fn loadText(arena: Allocator, text: []const u8, env_map: zc.env.Env, build_type: ?[]const u8) Allocator.Error!ParseResult {
     var vars: std.ArrayList(EnvPair) = .empty;
     for (env_map.entries) |entry_z| {
         const entry = std.mem.span(entry_z);

@@ -1,0 +1,33 @@
+{
+  "challenge_module": "ComparatorChallenges.LockOpen",
+  "solution_module": "LockOpen",
+  "theorem_names": [
+    "fifo_lock_returns",
+    "fifo_lock_is_refused",
+    "idle_fifo_is_refused",
+    "opened_fifo_is_refused",
+    "opened_fifo_does_not_wait",
+    "other_lock_is_refused",
+    "regular_lock_is_taken",
+    "absent_lock_is_taken",
+    "symlink_is_not_followed",
+    "directory_lock_is_dir",
+    "socket_lock_is_refused",
+    "socket_refused_without_type_check",
+    "device_lock_is_refused",
+    "path_open_is_not_a_lock",
+    "absent_without_creat_is_not_taken",
+    "open_lock_forces_nonblock",
+    "open_lock_forces_nofollow",
+    "open_lock_forces_cloexec",
+    "lock_open_numbers",
+    "classify_leaves_fifo_peer"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": false
+}
