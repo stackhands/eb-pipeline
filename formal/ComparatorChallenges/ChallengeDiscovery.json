@@ -1,0 +1,20 @@
+{
+  "challenge_module": "ComparatorChallenges.ChallengeDiscovery",
+  "solution_module": "ChallengeDiscovery",
+  "theorem_names": [
+    "every_json_found",
+    "other_entries_skipped",
+    "found_in_name_order",
+    "empty_set_refused",
+    "unnamed_challenge_refused",
+    "checked_equals_found",
+    "build_before_check"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": false
+}

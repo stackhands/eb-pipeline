@@ -1,0 +1,80 @@
+structure Var where
+  name : Nat
+  before : Option Nat
+  after : Option Nat
+  secret : Bool
+  deriving DecidableEq, Repr
+
+structure Change where
+  name : Nat
+  before : Option Nat
+  after : Option Nat
+  withheld : Bool
+  deriving DecidableEq, Repr
+
+def changed (v : Var) : Bool := v.before != v.after
+
+def record (v : Var) : Change :=
+  if v.secret then (Change.mk v.name none none true) else (Change.mk v.name v.before v.after false)
+
+def diff (vs : List Var) : List Change := (vs.filter changed).map record
+
+def result (envDiff : Bool) (vs : List Var) : Option (List Change) :=
+  if envDiff then some (diff vs) else none
+
+def accepts (envDiff hasResult dryRun : Bool) : Bool := !envDiff || (hasResult && !dryRun)
+
+inductive Segment where
+  | pass
+  | key
+  | auth
+  | author
+  | askpass
+  | keyboard
+  | token
+  | dbpassword
+  | apikey
+  | db
+  | api
+  | basic
+  | git
+  | config
+  | name
+  | ssh
+  | sock
+  | digit
+  deriving DecidableEq, Repr
+
+def markedSegment : Segment → Bool
+  | .token => true
+  | .dbpassword => true
+  | .apikey => true
+  | _ => false
+
+def secretSegment : Segment → Bool
+  | .pass => true
+  | .key => true
+  | .auth => false
+  | _ => false
+
+def ordinaryName (segs : List Segment) : Bool :=
+  decide (segs = [.ssh, .auth, .sock]) || decide (segs = [.git, .config, .key, .digit])
+
+def secretName (segs : List Segment) : Bool :=
+  segs.any markedSegment || (!ordinaryName segs && segs.any secretSegment)
+
+def named (n : Nat) (segs : List Segment) (before after : Option Nat) : Var :=
+  Var.mk n before after (secretName segs)
+
+def sample : List Var :=
+  [(Var.mk 0 (some 1) (some 1) false),
+   (named 1 [.git, .author, .name] (some 1) (some 2)),
+   (Var.mk 2 none (some 3) false),
+   (Var.mk 3 (some 4) none false),
+   (named 4 [.api, .key] (some 5) (some 6)),
+   (Var.mk 5 (some 7) (some 7) true)]
+
+theorem secret_segments_withhold_names :
+    [[Segment.db, .pass], [.api, .key], [.basic, .auth], [.key], [.dbpassword], [.apikey], [.ssh, .auth, .sock, .key], [.git, .config, .key, .token]].map secretName = [true, true, true, true, true, true, true, true] ∧
+      diff [named 0 [.db, .pass] (some 1) (some 2)] = [Change.mk 0 none none true] := by
+  decide

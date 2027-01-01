@@ -171,6 +171,9 @@ pub fn licenceGroup(gpa: Allocator, l: *const schema.Licences, pkg_name: []const
 pub const Scope = struct {
     site: *const schema.Site,
     site_file: ?[]const u8 = null,
+    /// The approved bytes of `site_file` under `run --site-approvals`.
+    /// The `[attest]` and `[watch]` records hash these bytes in place of reading the path.
+    site_bytes: ?[]const u8 = null,
     target: *const schema.Target,
     build_type: ?[]const u8 = null,
     run_id: []const u8,

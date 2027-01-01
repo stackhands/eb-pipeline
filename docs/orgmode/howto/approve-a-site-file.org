@@ -1,0 +1,78 @@
+#+TITLE: Approve a site file
+#+OPTIONS: toc:nil todo:nil num:nil author:nil title:nil
+#+STARTUP: content
+
+* Approve a site file
+
+A site file names programs that =run= starts.
+=run --site-approvals FILE= runs a site file only when =FILE= lists the SHA-256 of its bytes.
+
+** Approve the file
+
+Read the site file, then append its digest to the approval list.
+
+#+begin_src bash
+sha256sum site.toml >> approved.sha256
+#+end_src
+
+Keep =approved.sha256= in a place that only the approvers can write.
+
+** Run with the list
+
+#+begin_src bash
+eb-pipeline run --site site.toml --list build.list --target cpu --build-type production \
+    --site-approvals approved.sha256 --result result.json
+#+end_src
+
+With this option the check applies to every run, including runs with =--dry-run= or =--locked=.
+Once the arguments are accepted, =run= reads the approval list first and the site file second, once each.
+It computes the SHA-256 of the bytes it read and looks that digest up in the list.
+An approved run continues with those bytes.
+When the list lacks the digest, the run exits 78 and prints the digest it computed.
+That refusal comes before =--locked= reads its plan and before =--verify-install=, =--check-licences= and =--check-built-sources=.
+It writes no plan file, no result file, no metrics file and no summary.
+Any changed byte, a comment or a blank line included, needs a new approval.
+
+** The same bytes are used
+
+The =run= process reads the content of the site file a single time.
+The checked bytes serve the pre-start checks, the plan, the input record of =[attest]= and the record of =[watch]=.
+Those steps keep the checked bytes even when the content on disk changes later.
+The path of the file is still resolved after the read, and commands that phases start can read the file on disk, as described below.
+
+** Format of the list
+
+A line feed ends each line, and the last line can omit it.
+An entry is 64 lowercase hexadecimal digits.
+The digest can stand alone, or be followed by two spaces or by a space and =*= and then a label.
+The label has at least one byte.
+The line is malformed when the label has a control character, such as a tab or a carriage return.
+=sha256sum= writes such lines for ordinary file names.
+The escaped form of =sha256sum=, which starts with a backslash, is malformed.
+The label is for people and is ignored.
+Empty lines and comment lines that start with =#= are allowed.
+A list without entries approves nothing.
+
+** What the digest covers
+
+The digest covers every byte of the site file, and so every =[build_types.NAME]= table in it.
+These stay outside the digest:
+
+- The path of the site file, so the same bytes at another path are approved too.
+- Files that the site file names, such as programs, scripts, wrappers, hooks, module files, configuration files and easyconfig trees.
+- =EB_PIPELINE__SECTION__KEY= variables, which ="none"= for =site.env_overrides= in the site file refuses.
+- The build list, a package plan, a shard plan, other inputs such as an offline bundle, and the other options of =run=.
+- The inherited environment of the run.
+
+Phases receive the path of the site file in =EB_PIPELINE_SITE=.
+A command that a phase starts and that reads the file at =EB_PIPELINE_SITE= reads the file on disk without this check.
+=eb-pipeline exec cache= also reads the file on disk without this check.
+Only =run= takes =--site-approvals=.
+Other subcommands, such as =plan=, =check=, =watch=, =install= and =audit=, read the site file as before.
+
+** Usage errors
+
+An unreadable approval list, one larger than 1 MiB and one with a malformed line each exit 2.
+=run= exits 2 with its usual message when the site file is unreadable, larger than 16 MiB or invalid UTF-8.
+A missing or empty value and a repeated option exit 2.
+=FILE= must differ from =--plan-out=, =--result=, =--metrics-file= and =--summary=, or the run exits 2.

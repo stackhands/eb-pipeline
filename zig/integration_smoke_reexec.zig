@@ -245,7 +245,11 @@ test "host download follows apptainer and precedes the re-exec" {
 test "load EESSI follows the download in run and in the models" {
     const source = try readRepo("examples/integration-smoke.zig");
     defer std.testing.allocator.free(source);
-    const lean = try readRepo("formal/IntegrationSmoke.lean");
+    const lean_model = try readRepo("formal/ComparatorChallenges/IntegrationSmokeModel.lean");
+    defer std.testing.allocator.free(lean_model);
+    const lean_solution = try readRepo("formal/IntegrationSmoke.lean");
+    defer std.testing.allocator.free(lean_solution);
+    const lean = try std.mem.concat(std.testing.allocator, u8, &.{ lean_model, "\n", lean_solution });
     defer std.testing.allocator.free(lean);
     const lean_swap = try readRepo("formal/IntegrationSmoke-broken-order.lean");
     defer std.testing.allocator.free(lean_swap);

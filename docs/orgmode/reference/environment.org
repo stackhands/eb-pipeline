@@ -248,6 +248,13 @@ It exits 70 when it cannot write =FILE= or resolve a root, and with =--roots-fro
 
 A command that cannot start exits 127 when it is not found, else 126, as a shell's would.
 
+** Recording changes
+
+=run --env-diff= records in the result file which variables =[environment]= and each phase changed.
+Secret values are withheld.
+=GIT_ASKPASS=, =GIT_AUTHOR_NAME=, =SSH_AUTH_SOCK= and =GIT_CONFIG_KEY_0= keep their values.
+See [[file:../howto/record-environment-changes.org][Record environment changes]].
+
 ** Tests
 
 | Variable                  | Use                                                                                                                    |

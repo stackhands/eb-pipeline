@@ -268,6 +268,7 @@ cat result.json
 | =deselected=       | array   | The lines that the target's =[targets.select]= left out, as in the plan; only when there are some.                     |
 | =duration_seconds= | number  | How long the run took, from its start to the writing of the result file, in seconds to the millisecond. =metrics= accepts only a finite non-negative count below =2^64=. =metrics= refuses every other value. |
 | =ended_at=         | string  | When the run ended, in Coordinated Universal Time (UTC): the date, the time to the nanosecond and the offset =+00:00=. |
+| =env_diff=         | object  | The environment changes of the run, only with =--env-diff=.                                                            |
 | =exit_code=        | integer | The exit status of the run.                                                                                            |
 | =input_attestation= | object | The record hash and the RFC 9162 inclusion proof, when =[attest]= is enabled. Absent otherwise. Same object as on the plan. |
 | =input_digest=     | string  | The SHA-256 of the file =eb-stack stack order --hashes-out= wrote, when =[resume]= is enabled. Absent otherwise.        |
@@ -341,6 +342,73 @@ That of =logs= counts =eb-keep-logs failed= after a failed line as well as =eb-k
 | =last_json= | string  | The last valid JSON object line that =stack admit= printed. |
 | =outcome=   | string  | =admitted=, =refused= or =failed=.                |
 | =unit=      | string  | The unit, as in =lines=.                          |
+
+*** =env_diff=
+
+=run --env-diff= adds this object.
+
+| Key      | Type  | Meaning |
+|----------+-------+---------|
+| =site=   | array | The variables that =[environment]= changed in the environment of =eb-pipeline=. Empty without =[environment]=. |
+| =phases= | array | One entry for each phase of the plan whose =env= is not empty, in plan order. Empty when the run stopped before it computed a plan. |
+
+Each entry of =env_diff.phases= has these keys.
+
+| Key        | Type   | Meaning |
+|------------+--------+---------|
+| =name=     | string | The phase name. |
+| =changes=  | array  | The variables that the phase =env= changes over the environment the run starts its commands from. With =[modules.eessi]=, the inherited variables that a command drops are changes too. |
+| =commands= | array  | One entry, with =name= and =changes=, for each planned command whose =env= changes a variable of the phase environment; only when there are some. |
+
+Each change in =site= and =changes= has these keys, and the changes are sorted by name.
+
+| Key        | Type           | Meaning |
+|------------+----------------+---------|
+| =name=     | string         | The variable name. |
+| =before=   | string or null | The value before the change, or =null= when the variable was unset or is withheld. |
+| =after=    | string or null | The value after the change, or =null= when the variable is removed or withheld. |
+| =withheld= | boolean        | =true= when both values are withheld; only then. |
+
+A variable whose value stays the same has no change.
+The phase and command changes come from the plan that the run computes.
+Changes that a module load or a later step of the run makes are not listed.
+With =modules.eessi.hooks_chain=, a command entry also lists the hook context variables, such as =EB_PIPELINE_STEP=.
+An empty value of =EB_PIPELINE_REBUILD_MODE_FILE= or =EB_PIPELINE_STAGED_RUN_ID= is written as an empty string.
+
+A change is withheld when its name contains, in any case, one of these parts:
+
+#+begin_example
+secret token password passwd passphrase passcode passkey passfile
+dbpass sshpass pgpass mysqlpass mysql_pwd rootpass adminpass smtppass
+credential authoriz authentic oauth basicauth httpauth proxyauth
+private cookie session webhook bearer signature cert jwt dsn salt
+license licence keylog keytab keystore keyfile keypair keyring
+apikey accesskey sshkey gpgkey pgpkey rsakey signkey signingkey
+deploykey masterkey authkey appkey
+#+end_example
+
+A change is also withheld when a segment of its name is =pass=, =key= or =auth=, in any case.
+A segment is a run of letters and digits.
+=DB_PASS=, =API_KEY= and =BASIC_AUTH= are withheld.
+A longer segment, such as =author=, =askpass= or =keyboard=, leaves the change plain.
+=GIT_AUTHOR_NAME=, =SSH_ASKPASS= and =EBROOTKEYUTILS= keep their values.
+=SSH_AUTH_SOCK= and =GIT_CONFIG_KEY_= followed only by digits keep their values.
+
+Either value also withholds the change when it is not valid UTF-8 or is a URL with a user part before =@=.
+A value is such a URL when an =@= follows the first =://= in it.
+No byte ends the user part, because libpq keeps =?= and =#= in a password and SQLAlchemy also keeps =/=.
+The same happens when either value contains, in any case, one of these parts:
+
+#+begin_example
+secret, token, passw, passphrase, credential, authorization, bearer,
+apikey, api_key, api-key, access_key, private_key, private key,
+-----begin, ghp_, gho_, ghs_, ghu_, ghr_, github_pat_, glpat-, xoxb-, xoxp-
+#+end_example
+
+A value of 8 bytes or more is remembered when its name is secret, when the value is not valid UTF-8, when an =@= follows the first =://= in the value, or when the value contains one of those parts.
+Any other value of the same run that contains those bytes is withheld too.
+A byte of a name that is not valid UTF-8 is written as the Unicode replacement character.
+The =WARN= line that =run= prints for each variable of =environment.drop= follows the same rules, as [[file:site-file.org][the site file]] describes.
 
 ** See also
 

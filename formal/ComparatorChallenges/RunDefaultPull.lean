@@ -1,0 +1,24 @@
+import ComparatorChallenges.RunDefaultPullModel
+
+theorem static_units_stay (sharded workerOk schedule mixedRoles : Bool) :
+    defaultPull true sharded workerOk schedule mixedRoles = Decision.units := by
+  decide +revert
+
+theorem unsharded_units_stay (static workerOk schedule mixedRoles : Bool) :
+    defaultPull static false workerOk schedule mixedRoles = Decision.units := by
+  decide +revert
+
+theorem a_schedule_is_pulled_by_default :
+    defaultPull false true true true false = Decision.agent := by
+  decide +revert
+
+theorem the_default_never_refuses (static sharded workerOk schedule mixedRoles : Bool) :
+    defaultPull static sharded workerOk schedule mixedRoles ≠ Decision.refused := by
+  decide +revert
+
+theorem the_default_pulls_only_a_plan_it_can
+    (static sharded workerOk schedule mixedRoles : Bool) :
+    defaultPull static sharded workerOk schedule mixedRoles = Decision.agent ↔
+      (static = false ∧ sharded = true ∧ workerOk = true ∧ schedule = true
+        ∧ mixedRoles = false) := by
+  decide +revert

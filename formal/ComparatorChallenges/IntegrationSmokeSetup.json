@@ -1,0 +1,29 @@
+{
+  "challenge_module": "ComparatorChallenges.IntegrationSmokeSetup",
+  "solution_module": "IntegrationSmoke",
+  "theorem_names": [
+    "load_follows_download",
+    "done_follows_cvmfs",
+    "download_does_not_follow_done",
+    "steps_increase",
+    "install_needs_a_matching_checksum",
+    "unchecked_release_is_not_installed",
+    "mismatched_release_is_not_installed",
+    "download_follows_the_apptainer_check",
+    "exec_follows_the_host_download",
+    "reuse_follows_exec",
+    "load_follows_reuse",
+    "exec_does_not_follow_load",
+    "ready_tools_are_reused",
+    "reuse_outside_the_image_is_refused",
+    "reuse_without_the_ready_flag_is_refused",
+    "reuse_without_the_tools_is_refused"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": false
+}

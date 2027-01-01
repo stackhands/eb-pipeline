@@ -277,10 +277,10 @@ test "trimUnicode keeps an invalid UTF-8 tail and still trims Unicode whitespace
     try std.testing.expectEqualStrings("a\x80", trimUnicode("a\x80"));
     try std.testing.expectEqualStrings("\x80a", trimUnicode("\x80a"));
     try std.testing.expectEqualStrings("a", trimUnicode("\xc2\xa0a\xc2\xa0"));
-    const nonlead = @embedFile("fuzz_corpus/list-nonlead.bin");
+    const nonlead = "\xff\x80";
     try std.testing.expectEqualStrings(nonlead, trimUnicode(nonlead));
     try std.testing.expectEqualStrings(nonlead, trimUnicode(" \xff\x80 "));
-    const crash = @embedFile("fuzz_corpus/list-invalid-tail.bin");
+    const crash = "\xcb\x08\xfa\x92%\x03\xc7\x8a\xb2l@j\xad";
     try std.testing.expectEqualStrings(crash, trimUnicode(crash));
     switch (try parseList(std.testing.allocator, crash)) {
         .ok => |lines| freeLines(std.testing.allocator, lines),

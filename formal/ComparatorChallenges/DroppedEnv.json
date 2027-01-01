@@ -1,0 +1,20 @@
+{
+  "challenge_module": "ComparatorChallenges.DroppedEnv",
+  "solution_module": "DroppedEnv",
+  "theorem_names": [
+    "dropped_secret_is_withheld",
+    "dropped_plain_value_is_printed",
+    "dropped_copy_of_a_secret_is_withheld",
+    "warning_agrees_with_env_diff",
+    "github_prefixes_mark_a_value",
+    "mysql_pwd_is_a_secret_name",
+    "pwd_and_oldpwd_stay_plain"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": false
+}

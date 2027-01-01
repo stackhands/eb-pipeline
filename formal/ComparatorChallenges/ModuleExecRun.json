@@ -1,0 +1,34 @@
+{
+  "challenge_module": "ComparatorChallenges.ModuleExecRun",
+  "solution_module": "ModuleExec",
+  "theorem_names": [
+    "use_follows_purge",
+    "load_follows_use",
+    "exec_follows_load",
+    "found_module_command_purges",
+    "missing_module_command_stops",
+    "exec_after_modules",
+    "no_exec_after_failed_load",
+    "no_exec_without_a_module_command",
+    "lmod_is_applied_through_lmod_python",
+    "environment_modules_is_applied_through_modulecmd_python",
+    "lmod_uses_lmod_python",
+    "modules_use_modulecmd_python",
+    "neither_kind_starts_a_shell",
+    "requested_shell_is_ignored",
+    "eessi_lmod_and_modulepath_share_a_repository",
+    "eessi_lmod_from_EESSI_CVMFS_REPO",
+    "eessi_lmod_from_the_public_repository",
+    "commented_modulecmd_names_no_command",
+    "later_modulecmd_after_a_missing_one",
+    "sourced_leftover_keeps_assigned_lmod",
+    "sourced_leftover_keeps_assigned_modules"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": false
+}

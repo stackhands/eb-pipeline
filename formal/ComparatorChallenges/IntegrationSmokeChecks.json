@@ -1,0 +1,27 @@
+{
+  "challenge_module": "ComparatorChallenges.IntegrationSmokeChecks",
+  "solution_module": "IntegrationSmoke",
+  "theorem_names": [
+    "plain_name_matches",
+    "starred_name_matches",
+    "other_name_misses",
+    "shard_zero_is_accepted",
+    "shard_three_is_accepted",
+    "shard_one_is_refused",
+    "shard_two_is_refused",
+    "stub_list_is_recorded",
+    "stub_unknown_is_refused",
+    "stub_trace_publishes",
+    "machine_returns_accepted_architecture",
+    "failed_uname_is_refused",
+    "relative_work_is_resolved",
+    "absolute_work_stays"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": false
+}

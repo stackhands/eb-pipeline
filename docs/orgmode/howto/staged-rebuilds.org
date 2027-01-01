@@ -10,7 +10,17 @@ Have =eb-pipeline run= rebuild a package that is already installed through eb-st
 
 - eb-staged-rebuild on the =PATH= of the build account, or named in =[site.tools.eb_staged_rebuild]= =bin=.
 - A site file whose targets have an install prefix each, such as the one in [[file:build-from-ci.org][Build a list on every target from continuous integration]].
-- The package installed on the target already, with its module file under the target's =modules_root=.
+- A module for the installed package under the module root used for that line.
+
+A build list can send a shared package to its own pair of directories.
+For example, =Foo-1.0.eb --rebuild --installpath-software=/shared/software --installpath-modules=/shared/modulefiles=
+checks =/shared/modulefiles/all/Foo/1.0[.lua]= on the node. When the
+module exists, the exchange uses =/shared/software= and
+=/shared/modulefiles=. Otherwise EasyBuild installs with the same options.
+An explicit =--installpath=/shared= selects =/shared/software= and
+=/shared/modules=. A staged rebuild refuses relative paths, incomplete
+pairs and overlapping trees. Give all writers to a shared tree the same
+state directory and lock.
 
 The output on this page comes from =docs/examples/staged.sh=.
 It checks the site file of [[file:build-from-ci.org][Build a list on every target from continuous integration]] with the =[rebuild]= table below, then runs a copy of it with the =local= scheduler, its paths under =$WORK= and a stand-in for eb-staged-rebuild that prints its arguments.

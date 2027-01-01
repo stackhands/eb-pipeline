@@ -26,6 +26,8 @@ pub const Request = struct {
     site: *const schema.Site,
     attest: *const schema.Attest,
     site_path: []const u8,
+    /// The approved bytes of the site file. When set, the content of `site_path` is not read.
+    site_bytes: ?[]const u8 = null,
     list_path: []const u8,
     lines: []const list_mod.ListLine,
     target: []const u8,
@@ -552,7 +554,7 @@ fn canonical(a: Allocator, req: *const Request, env_map: zc.env.Env, envp: zc.pr
         .ok => |v| v,
         .err => |f| return .{ .err = f },
     };
-    const site_bytes = switch (try readBytesRefused(a, site_path)) {
+    const site_bytes: []const u8 = req.site_bytes orelse switch (try readBytesRefused(a, site_path)) {
         .ok => |b| b,
         .err => |f| return .{ .err = f },
     };

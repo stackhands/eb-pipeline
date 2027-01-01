@@ -1,0 +1,22 @@
+{
+  "challenge_module": "ComparatorChallenges.StatusLineCount",
+  "solution_module": "StatusLineCount",
+  "theorem_names": [
+    "lines_match_unfinished",
+    "flag_off_lists_zero",
+    "unreadable_lists_zero",
+    "success_adds_zero",
+    "other_adds_one",
+    "partition_three",
+    "text_matches_json",
+    "unfinished_at_most_length",
+    "counts_partition_all"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": false
+}
