@@ -1,0 +1,12 @@
+{
+  "$schema": "https://schemas.agentskills.io/discovery/0.2.0/schema.json",
+  "skills": [
+    {
+      "name": "eb-pipeline",
+      "type": "skill-md",
+      "description": "Drive a site's EasyBuild builds and signed closure publication from one site file, through eb-stack, eb-local, eb-staged-rebuild and eb-keep-logs",
+      "url": "https://stackhands.github.io/eb-pipeline/.well-known/agent-skills/eb-pipeline/SKILL.md",
+      "digest": "sha256:5d8c8d6eab2f6e8535e68fc0fb4f42f46a580d370bdda72cae38b1b8058b8dc6"
+    }
+  ]
+}
