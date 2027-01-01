@@ -494,8 +494,8 @@ def test_run_fill_counts_memory_that_slurm_gave_per_cpu(tmp_path: Path) -> None:
     assert call[call.index("--mem-mb") + 1] == str(min(7 * 512, memory_limit_mib())), call
 
 
-def _stuck_eb_stack(path: Path, failed: int, blocked: list[str]) -> Path:
-    answer = {"status": "stuck", "done": 0, "failed": failed, "running": 0, "tasks": 9, "blocked": blocked}
+def _stuck_eb_stack(path: Path, failed: int, blocked: list[str], **more: object) -> Path:
+    answer = {"status": "stuck", "done": 0, "failed": failed, "running": 0, "tasks": 9, "blocked": blocked, **more}
     return write_exec(path, f"#!/bin/sh\necho '{json.dumps(answer)}'\nexit 77\n")
 
 
@@ -514,6 +514,25 @@ def test_run_fill_says_why_no_task_can_start(tmp_path: Path) -> None:
         assert res.returncode == 1, res.stderr
         assert f"ERROR [fill] node1: {expected}\n" in res.stderr, res.stderr
         assert json.loads(report.read_text(encoding="utf-8")) == {"items": [], "reason": expected}
+
+
+def test_run_fill_says_which_allocation_would_do(tmp_path: Path) -> None:
+    plan = [{"id": "L1", "stem": "Alpha-1.0", "cores": 2}]
+    args, env, report, _, _ = _setup(tmp_path, plan, {})
+    least = {"id": "L1", "cores": 1, "mem_mb": 20480, "seconds": 60}
+    most = {"cores": 4, "mem_mb": 65536, "seconds": 900}
+    fake = _stuck_eb_stack(
+        tmp_path / "stuck" / "eb-stack", 0, ["L1", "L2"], required={"least": least, "most": most}
+    )
+    res = run_bin("eb-pipeline", _set_flag(args, "--eb-stack", str(fake)), env=env, timeout=60.0)
+    assert res.returncode == 1, res.stderr
+    expected = (
+        "no task left can start in this allocation (8 core(s), 16000 MB): L1, L2."
+        " Enough for L1: 1 core(s), 20480 MB."
+        " Enough for all that can build: 4 core(s), 65536 MB"
+    )
+    assert f"ERROR [fill] node1: {expected}\n" in res.stderr, res.stderr
+    assert json.loads(report.read_text(encoding="utf-8")) == {"items": [], "reason": expected}
 
 
 def test_run_names_why_the_node_agent_built_nothing(tmp_path: Path) -> None:

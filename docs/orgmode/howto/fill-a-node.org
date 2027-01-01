@@ -36,6 +36,8 @@ Let each node of a build campaign pull the tasks that fit it, instead of giving 
 3. Read the result.
    Each agent writes its report after every task, in the form ={"items": [{"stem", "exit_code", "duration_ms"}]}=.
    An agent that stops because no task left can start adds ="reason"=, the same text as in its log.
+   When the allocation is too small for all that could start, the text ends with the size that starts the next task and the size that builds the rest.
+   =eb-stack= states both in =required= of its answer, and a version without that field leaves them out.
    The shared state of the campaign is =schedule-state.json= in the plan directory.
 
 ** Pull from =eb-pipeline run=

@@ -336,6 +336,22 @@ pub const Start = struct {
     cores: u64,
 };
 
+/// The size of an allocation.
+pub const Room = struct {
+    cores: u64,
+    mem_mb: u64,
+    seconds: u64,
+};
+
+/// The allocations that would do when nothing left fits this one.
+pub const Required = struct {
+    /// The task that starts in an allocation of the size `least`.
+    task: []const u8,
+    least: Room,
+    /// The size in which everything builds that waits for no failed task.
+    most: Room,
+};
+
 /// What `stack fill --json` printed.
 pub const Answer = struct {
     status: []const u8,
@@ -344,7 +360,32 @@ pub const Answer = struct {
     failed: u64 = 0,
     /// Tasks left that cannot start, when the status is `stuck`.
     blocked: []const []const u8 = &.{},
+    /// Null when the tasks left wait for a failed one, and when eb-stack
+    /// does not state it.
+    required: ?Required = null,
 };
+
+fn parseRoom(val: std.json.Value) ?Room {
+    if (val != .object) return null;
+    const cores = val.object.get("cores") orelse return null;
+    const mem_mb = val.object.get("mem_mb") orelse return null;
+    const seconds = val.object.get("seconds") orelse return null;
+    return .{
+        .cores = eb.jsonAsU64(cores) orelse return null,
+        .mem_mb = eb.jsonAsU64(mem_mb) orelse return null,
+        .seconds = eb.jsonAsU64(seconds) orelse return null,
+    };
+}
+
+fn parseRequired(val: std.json.Value) ?Required {
+    if (val != .object) return null;
+    const least = val.object.get("least") orelse return null;
+    const most = val.object.get("most") orelse return null;
+    const room = parseRoom(least) orelse return null;
+    const id = least.object.get("id") orelse return null;
+    if (id != .string) return null;
+    return .{ .task = id.string, .least = room, .most = parseRoom(most) orelse return null };
+}
 
 /// Parse the JSON line of `stack fill --json`. Null when it is not one.
 pub fn parseAnswer(a: Allocator, text: []const u8) Allocator.Error!?Answer {
@@ -375,39 +416,57 @@ pub fn parseAnswer(a: Allocator, text: []const u8) Allocator.Error!?Answer {
         }
     }
     const failed = if (val.object.get("failed")) |n| (eb.jsonAsU64(n) orelse return null) else 0;
+    const required = if (val.object.get("required")) |sizes| (parseRequired(sizes) orelse return null) else null;
     return .{
         .status = status.string,
         .start = try start.toOwnedSlice(a),
         .failed = failed,
         .blocked = try blocked.toOwnedSlice(a),
+        .required = required,
     };
 }
 
 /// The most task ids one message names.
 const named_tasks = 5;
 
-/// Why the agent stops with a `stuck` answer. Without a failed task nothing
-/// left fits the allocation, so the message states its size. `left_s` is the
-/// time the agent offered.
+/// `size` in words, with the memory and the time only where the allocation
+/// has a limit on them.
+fn sizeText(a: Allocator, size: Room, mem_limit: bool, time_limit: bool) Allocator.Error![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.print(a, "{d} core(s)", .{size.cores});
+    if (mem_limit) try out.print(a, ", {d} MB", .{size.mem_mb});
+    if (time_limit) try out.print(a, ", {d} s", .{size.seconds});
+    return out.toOwnedSlice(a);
+}
+
+/// Why the agent stops with a `stuck` answer. When something is left that
+/// waits for no failed task, the allocation is too small for it, and the
+/// message states its size and, when the answer has it, the size that would
+/// do. `left_s` is the time the agent offered.
 fn stuckReason(a: Allocator, answer: *const Answer, cores: u32, mem_mb: ?u64, left_s: ?u64) Allocator.Error![]u8 {
     var out: std.ArrayList(u8) = .empty;
     if (answer.blocked.len == 0) {
         try out.print(a, "no task is left, {d} failed", .{answer.failed});
         return out.toOwnedSlice(a);
     }
-    if (answer.failed > 0) {
-        try out.print(a, "no task left can start, {d} failed", .{answer.failed});
-    } else {
-        try out.print(a, "no task left can start in this allocation ({d} core(s)", .{cores});
+    try out.appendSlice(a, "no task left can start");
+    if (answer.failed == 0 or answer.required != null) {
+        try out.print(a, " in this allocation ({d} core(s)", .{cores});
         if (mem_mb) |m| try out.print(a, ", {d} MB", .{m});
         if (left_s) |s| try out.print(a, ", {d} s left", .{s});
         try out.append(a, ')');
     }
+    if (answer.failed > 0) try out.print(a, ", {d} failed", .{answer.failed});
     const shown = @min(answer.blocked.len, named_tasks);
     for (answer.blocked[0..shown], 0..) |id, i| {
         try out.print(a, "{s}{s}", .{ if (i == 0) ": " else ", ", id });
     }
     if (answer.blocked.len > shown) try out.print(a, " and {d} more", .{answer.blocked.len - shown});
+    const required = answer.required orelse return out.toOwnedSlice(a);
+    const least = try sizeText(a, required.least, mem_mb != null, left_s != null);
+    const most = try sizeText(a, required.most, mem_mb != null, left_s != null);
+    try out.print(a, ". Enough for {s}: {s}", .{ required.task, least });
+    if (!std.mem.eql(u8, least, most)) try out.print(a, ". Enough for all that can build: {s}", .{most});
     return out.toOwnedSlice(a);
 }
 
@@ -803,6 +862,31 @@ test "a stuck answer says what holds the tasks back" {
     const failed = (try parseAnswer(a, "{\"status\":\"stuck\",\"blocked\":[\"L3\"],\"failed\":1}")).?;
     try std.testing.expectEqualStrings("no task left can start, 1 failed: L3", try stuckReason(a, &failed, 2, 1024, null));
     try std.testing.expect((try parseAnswer(a, "{\"status\":\"stuck\",\"blocked\":[1]}")) == null);
+}
+
+test "a stuck answer says which allocation would do" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const sizes =
+        \\"required":{"least":{"id":"L1","cores":1,"mem_mb":3072,"seconds":10},"most":{"cores":1,"mem_mb":61440,"seconds":900}}}
+    ;
+    const small = (try parseAnswer(a, "{\"status\":\"stuck\",\"blocked\":[\"L1\",\"L2\"],\"failed\":0," ++ sizes)).?;
+    try std.testing.expectEqualStrings(
+        "no task left can start in this allocation (2 core(s), 1024 MB, 90 s left): L1, L2. Enough for L1: 1 core(s), 3072 MB, 10 s. Enough for all that can build: 1 core(s), 61440 MB, 900 s",
+        try stuckReason(a, &small, 2, 1024, 90),
+    );
+    // Without a limit on memory and time the two sizes are the same.
+    try std.testing.expectEqualStrings(
+        "no task left can start in this allocation (2 core(s)): L1, L2. Enough for L1: 1 core(s)",
+        try stuckReason(a, &small, 2, null, null),
+    );
+    const failed = (try parseAnswer(a, "{\"status\":\"stuck\",\"blocked\":[\"L1\",\"L3\"],\"failed\":1," ++ sizes)).?;
+    try std.testing.expectEqualStrings(
+        "no task left can start in this allocation (2 core(s), 1024 MB), 1 failed: L1, L3. Enough for L1: 1 core(s), 3072 MB. Enough for all that can build: 1 core(s), 61440 MB",
+        try stuckReason(a, &failed, 2, 1024, null),
+    );
+    try std.testing.expect((try parseAnswer(a, "{\"status\":\"stuck\",\"required\":{\"least\":{\"id\":\"L1\"}}}")) == null);
 }
 
 test "a schedule line names its task" {
