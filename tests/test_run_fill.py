@@ -483,6 +483,69 @@ def test_run_fill_keeps_explicit_counts_and_replaces_a_zero_allocation(tmp_path:
     assert "--mem-mb" not in unread, unread
 
 
+def test_run_fill_counts_memory_that_slurm_gave_per_cpu(tmp_path: Path) -> None:
+    plan = [{"id": "L1", "stem": "Alpha-1.0", "cores": 2}]
+    args, env, _, _, _ = _setup(tmp_path, plan, {})
+    call = _fill_call(
+        _drop_flags(_set_flag(args, "--cores", "3"), {"--mem-mb"}),
+        dict(env, SLURM_CPUS_ON_NODE="7", SLURM_MEM_PER_CPU="512", SLURM_MEM_PER_NODE=None),
+    )
+    assert call[call.index("--cores") + 1] == "3", call
+    assert call[call.index("--mem-mb") + 1] == str(7 * 512), call
+
+
+def _stuck_eb_stack(path: Path, failed: int, blocked: list[str]) -> Path:
+    answer = {"status": "stuck", "done": 0, "failed": failed, "running": 0, "tasks": 9, "blocked": blocked}
+    return write_exec(path, f"#!/bin/sh\necho '{json.dumps(answer)}'\nexit 77\n")
+
+
+def test_run_fill_says_why_no_task_can_start(tmp_path: Path) -> None:
+    plan = [{"id": "L1", "stem": "Alpha-1.0", "cores": 2}]
+    args, env, report, _, _ = _setup(tmp_path, plan, {})
+    many = [f"L{n}" for n in range(1, 9)]
+    for failed, blocked, expected in (
+        (0, ["L1", "L2"], "no task left can start in this allocation (8 core(s), 16000 MB): L1, L2"),
+        (0, many, "no task left can start in this allocation (8 core(s), 16000 MB): L1, L2, L3, L4, L5 and 3 more"),
+        (1, ["L2"], "no task left can start, 1 failed: L2"),
+        (2, [], "no task is left, 2 failed"),
+    ):
+        fake = _stuck_eb_stack(tmp_path / "stuck" / "eb-stack", failed, blocked)
+        res = run_bin("eb-pipeline", _set_flag(args, "--eb-stack", str(fake)), env=env, timeout=60.0)
+        assert res.returncode == 1, res.stderr
+        assert f"ERROR [fill] node1: {expected}\n" in res.stderr, res.stderr
+        assert json.loads(report.read_text(encoding="utf-8")) == {"items": [], "reason": expected}
+
+
+def test_run_names_why_the_node_agent_built_nothing(tmp_path: Path) -> None:
+    from test_run_and_lifecycle import RUN_LIST, RunEnv
+
+    env = RunEnv.create(tmp_path, '[shards]\ncount = 2\neasyconfigs = ["/opt/ec"]\n')
+    plan = _pull_plan(
+        env.root,
+        [
+            {"id": "L1", "text": "Foo-1.0-foss-2025a.eb"},
+            {"id": "L2", "text": "Bar-2.0-foss-2025a.eb"},
+        ],
+    )
+    stuck = {"status": "stuck", "done": 0, "failed": 0, "running": 0, "tasks": 2, "blocked": ["L1", "L2"]}
+    handing_out = "if not state[\"handed\"]:"
+    assert PULL_EB_STACK.count(handing_out) == 1
+    write_exec(
+        env.stubs / "eb-stack",
+        PULL_EB_STACK.replace(handing_out, f"if True:\n    answer = {stuck!r}\n    code = 77\nelif False:"),
+    )
+    (env.root / "fill-plan.json").write_text("[]", encoding="utf-8")
+
+    out = env.go(RUN_LIST, extra=["--shard-plan", str(plan), "--pull"])
+    assert out.code == 1, out.stderr
+    assert out.result is not None
+    notes = [line["note"] for line in out.result["lines"] if line["phase"] == "build"]
+    assert len(notes) == 2, out.result["lines"]
+    for note in notes:
+        assert note.startswith("not started by this node; the node agent exited 1: no task left can start"), note
+        assert note.endswith("L1, L2"), note
+
+
 def test_run_refuses_a_pull_run_id_that_is_not_its_worker_name(tmp_path: Path) -> None:
     from test_run_and_lifecycle import RUN_LIST, RunEnv
 

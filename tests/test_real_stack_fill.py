@@ -107,3 +107,69 @@ def test_run_fill_drains_a_plan_that_stack_shard_wrote(tmp_path: Path) -> None:
     again = run_bin("eb-pipeline", args, env={"CALLS": str(calls)}, timeout=60.0)
     assert again.returncode == 0, again.stderr
     assert calls.read_text(encoding="utf-8").splitlines() == built
+
+
+COUNTING_EB = """#!/bin/sh
+echo "+1" >> "${CALLS:?}"
+sleep 1
+echo "-1" >> "$CALLS"
+"""
+
+
+def _independent_recipes(root: Path, eb_stack: Path) -> Path:
+    """A plan of three recipes that need nothing from each other."""
+    names = [f"{name}-1.0-GCCcore-13.2.0.eb" for name in ("Foo", "Bar", "Baz")]
+    for filename in names:
+        name = filename.split("-")[0]
+        folder = root / "easyconfigs" / name[0].lower() / name
+        folder.mkdir(parents=True)
+        (folder / filename).write_text(
+            "easyblock = 'ConfigureMake'\n"
+            f"name = '{name}'\n"
+            "version = '1.0'\n"
+            "homepage = 'https://example.invalid'\n"
+            "description = 'fixture'\n"
+            "toolchain = {'name': 'GCCcore', 'version': '13.2.0'}\n",
+            encoding="utf-8",
+        )
+    (root / "list.txt").write_text("\n".join(names) + "\n", encoding="utf-8")
+    shard = subprocess.run(
+        [eb_stack, "stack", "shard", "--build-list", root / "list.txt", "--shards", "2"]
+        + ["--easyconfigs", root / "easyconfigs", "--out-dir", root / "plan"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert shard.returncode == 0, shard.stderr
+    return root / "plan"
+
+
+def test_run_fill_keeps_to_memory_that_slurm_gave_per_cpu(tmp_path: Path) -> None:
+    eb_stack = Path(os.environ["EB_STACK_FILL_REAL"]).resolve()
+    eb = write_exec(tmp_path / "eb", COUNTING_EB)
+    for per_cpu, code, at_once in (("1536", 0, 1), ("3072", 0, 2), ("512", 1, 0)):
+        case = tmp_path / per_cpu
+        case.mkdir()
+        plan_dir = _independent_recipes(case, eb_stack)
+        calls = case / "calls"
+        calls.touch()
+        res = run_bin(
+            "eb-pipeline",
+            ["run-fill", "--plan-dir", plan_dir, "--log-dir", case / "logs"]
+            + ["--report", case / "report.json", "--worker", "node1", "--poll", "1"]
+            + ["--eb", eb, "--eb-stack", eb_stack],
+            env={
+                "CALLS": str(calls),
+                "SLURM_CPUS_ON_NODE": "2",
+                "SLURM_MEM_PER_CPU": per_cpu,
+                "SLURM_MEM_PER_NODE": None,
+            },
+            timeout=120.0,
+        )
+        assert res.returncode == code, res.stderr
+        running = most = 0
+        for step in calls.read_text(encoding="utf-8").split():
+            running += int(step)
+            most = max(most, running)
+        assert most == at_once, (per_cpu, calls.read_text(encoding="utf-8"))
+    assert "no task left can start in this allocation (2 core(s), 1024 MB): L1, L2, L3" in res.stderr
