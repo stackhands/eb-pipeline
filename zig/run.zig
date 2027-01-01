@@ -2709,9 +2709,11 @@ pub fn run(
                     },
                 };
                 var report_by_stem: std.StringHashMapUnmanaged(batch_mod.BatchItemReport) = .{};
+                var agent_reason: []const u8 = "";
                 if (eb.readTextFile(a, report_path, 64 * 1024 * 1024)) |rtxt| {
                     if (try batch_mod.parseReport(a, rtxt)) |rep| {
                         for (rep.items) |it| try report_by_stem.put(a, it.stem, it);
+                        if (rep.reason) |text| agent_reason = try std.fmt.allocPrint(a, ": {s}", .{text});
                     }
                 } else |_| {}
 
@@ -2785,7 +2787,7 @@ pub fn run(
                             .log = dst_log,
                             .note = switch (unreportedPull(ex.code)) {
                                 .elsewhere => "not built by this node: another node built it, or it was built before this run",
-                                .agent_failed => try std.fmt.allocPrint(a, "not started by this node; the node agent exited {d}", .{ex.code}),
+                                .agent_failed => try std.fmt.allocPrint(a, "not started by this node; the node agent exited {d}{s}", .{ ex.code, agent_reason }),
                             },
                         });
                     } else {

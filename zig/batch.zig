@@ -30,6 +30,8 @@ pub const BatchItemReport = struct {
 
 pub const BatchReport = struct {
     items: []const BatchItemReport,
+    /// Why the node agent stopped with tasks left.
+    reason: ?[]const u8 = null,
 };
 
 pub const ExecResult = union(enum) {
@@ -374,10 +376,11 @@ pub fn parseReport(a: Allocator, text: []const u8) !?BatchReport {
         const exit_code = std.math.cast(i32, ec) orelse return null;
         try items.append(a, .{ .stem = stem, .exit_code = exit_code, .duration_ms = dm });
     }
-    return .{ .items = try items.toOwnedSlice(a) };
+    const reason = if (val.object.get("reason")) |r| (if (r == .string) r.string else return null) else null;
+    return .{ .items = try items.toOwnedSlice(a), .reason = reason };
 }
 
-pub fn serializeReport(a: Allocator, items: []const BatchItemReport) Allocator.Error![]u8 {
+pub fn serializeReport(a: Allocator, items: []const BatchItemReport, reason: ?[]const u8) Allocator.Error![]u8 {
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(a, "{\n  \"items\": ");
     if (items.len == 0) {
@@ -391,6 +394,10 @@ pub fn serializeReport(a: Allocator, items: []const BatchItemReport) Allocator.E
             try out.print(a, ",\n      \"exit_code\": {d},\n      \"duration_ms\": {d}\n    }}", .{ r.exit_code, r.duration_ms });
         }
         try out.appendSlice(a, "\n  ]");
+    }
+    if (reason) |text| {
+        try out.appendSlice(a, ",\n  \"reason\": ");
+        try eb.writeJsonString(&out, a, text);
     }
     try out.appendSlice(a, "\n}\n");
     return out.toOwnedSlice(a);
@@ -566,7 +573,7 @@ pub fn execute(a: Allocator, spec_path: []const u8, report_path: []const u8, env
         }
     }
 
-    const json = try serializeReport(a, reports.items);
+    const json = try serializeReport(a, reports.items, null);
     if (try eb.writeAtomic(a, report_path, json)) |err_msg| {
         return .{ .err = .{
             .code = eb.Exit.failed,

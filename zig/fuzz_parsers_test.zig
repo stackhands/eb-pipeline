@@ -128,7 +128,7 @@ fn fuzzBatch(_: void, smith: *Smith) anyerror!void {
     } else |_| {}
 
     if (try batch.parseReport(a, raw)) |report| {
-        const again = try batch.serializeReport(a, report.items);
+        const again = try batch.serializeReport(a, report.items, report.reason);
         const back = (try batch.parseReport(a, again)) orelse return error.TestUnexpectedResult;
         try testing.expectEqual(report.items.len, back.items.len);
         for (report.items, back.items) |x, y| {
@@ -136,6 +136,8 @@ fn fuzzBatch(_: void, smith: *Smith) anyerror!void {
             try testing.expectEqual(x.exit_code, y.exit_code);
             try testing.expectEqual(x.duration_ms, y.duration_ms);
         }
+        try testing.expectEqual(report.reason == null, back.reason == null);
+        if (report.reason) |text| try testing.expectEqualStrings(text, back.reason.?);
     }
 }
 
