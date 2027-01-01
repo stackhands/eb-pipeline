@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from helpers import run_bin, write_exec
+from test_real_eb_stack import check_sharded_run_and_resume
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("EB_STACK_FILL_REAL"),
@@ -27,6 +28,11 @@ RECIPES = (
     ("Bar", "2.0", "dependencies = [('Foo', '1.0')]\n"),
     ("Baz", "3.0", ""),
 )
+
+
+def test_automatic_pull_admits_one_node_and_resumes_without_rebuilding(tmp_path: Path) -> None:
+    stack = Path(os.environ["EB_STACK_FILL_REAL"]).resolve()
+    check_sharded_run_and_resume(tmp_path, stack, static=False)
 
 
 def test_run_fill_drains_a_plan_that_stack_shard_wrote(tmp_path: Path) -> None:
