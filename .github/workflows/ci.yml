@@ -166,6 +166,39 @@ jobs:
           EB_PIPELINE_TEST_BIN_DIR: ${{ github.workspace }}/zig-out/bin
         run: pytest -q tests/test_real_eb_stack.py
 
+  real-easybuild:
+    # tests/test_real_easybuild_locks.py skips without EASYBUILD_REAL. This job
+    # kills a build of the released EasyBuild and clears the lock it leaves.
+    name: lock hook in EasyBuild 5.4.2
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Lmod
+        run: sudo apt-get update && sudo apt-get install -y lmod
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+          use-cache: true
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Install EasyBuild and pytest
+        run: python -m pip install --disable-pip-version-check pytest easybuild==5.4.2
+      - name: Build static binaries
+        run: zig build --summary all
+      - name: The lock of a killed build
+        env:
+          EB_PIPELINE_TEST_BIN_DIR: ${{ github.workspace }}/zig-out/bin
+          EASYBUILD_REAL: eb
+          LMOD_CMD: /usr/share/lmod/lmod/libexec/lmod
+        run: |
+          set -euo pipefail
+          pytest -q -rs tests/test_real_easybuild_locks.py | tee locks.out
+          if grep -q skipped locks.out; then exit 1; fi
+
   real-eb-stack-fill:
     # tests/test_real_stack_fill.py skips without EB_STACK_FILL_REAL. This job
     # gives it a released eb-stack that has `stack fill`, so `run-fill` builds
@@ -205,39 +238,6 @@ jobs:
           set -euo pipefail
           pytest -q -rs tests/test_real_stack_fill.py | tee fill.out
           if grep -q skipped fill.out; then exit 1; fi
-
-  real-easybuild:
-    # tests/test_real_easybuild_locks.py skips without EASYBUILD_REAL. This job
-    # kills a build of the released EasyBuild and clears the lock it leaves.
-    name: lock hook in EasyBuild 5.4.2
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install Lmod
-        run: sudo apt-get update && sudo apt-get install -y lmod
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        with:
-          version: 0.17.1
-          use-cache: true
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.14"
-      - name: Install EasyBuild and pytest
-        run: python -m pip install --disable-pip-version-check pytest easybuild==5.4.2
-      - name: Build static binaries
-        run: zig build --summary all
-      - name: The lock of a killed build
-        env:
-          EB_PIPELINE_TEST_BIN_DIR: ${{ github.workspace }}/zig-out/bin
-          EASYBUILD_REAL: eb
-          LMOD_CMD: /usr/share/lmod/lmod/libexec/lmod
-        run: |
-          set -euo pipefail
-          pytest -q -rs tests/test_real_easybuild_locks.py | tee locks.out
-          if grep -q skipped locks.out; then exit 1; fi
 
   docs:
     # The scripts behind the documented output; docs.yml builds the site.
