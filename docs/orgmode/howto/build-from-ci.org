@@ -39,7 +39,7 @@ The site file on this page builds for two kinds of node, =zen2= and =zen4=, each
 
 3. [@3] Keep the run id of each target apart.
    The workflow sets =EB_PIPELINE_RUN_ID= to =${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.target }}=: =stack shard= writes its plan into =SHARD_DIR/RUN_ID=, which has no target in it, and eb-staged-rebuild refuses a run id it already holds.
-   Without =--run-id=, the run id is the log stamp, which is the same for two runs that start in the same second.
+   Without =--run-id=, the run id is the log timestamp, which is the same for two runs that start in the same second.
 4. Keep =max-parallel: 1= unless no two targets that build at once share a build directory, a download directory or, with staged rebuilds, a state root.
    ={target}= in =filesystems.build_path= and in the first entry of =filesystems.source_paths= gives each target its own, as in the site file above; check what each target gets:
 
@@ -80,7 +80,7 @@ The script exits as one run of eb-pipeline would, from what the runs of its targ
    #+end_src
 
    Upload both files as CI artifacts.
-   The plan is written before any phase command starts and uses the same run id, log stamp and resolved paths as the run.
+   The plan is written before any phase command starts and uses the same run id, log timestamp and resolved paths as the run.
 
 ** Check that it worked
 
@@ -151,7 +151,7 @@ A module without an existing weight appears only after it reaches the threshold.
 |-------------------------------------------------------------------------------------------+----------------------------------------------------------------------------------------------------------------+--------------------------------------------------------------------------------------------------------------------|
 | =ERROR [check] example: targets: duplicate name `zen2`=, from =targets=, and no build job | The site file does not pass =check=; =targets= exits 2 and prints no names.                                    | Correct the site file, and run =eb-pipeline check= on it.                                                          |
 | =ERROR [main] -: cannot read list missing.list: No such file or directory (os error 2)=   | The list is not where the run looks for it, relative to the directory the job runs in.                         | Give the list relative to the top of the repository, which the workflow checks out; the script stops with exit 2.  |
-| No result file to upload                                                                  | The run stopped on an input error before it wrote one, and exited 2 or, for the licence gate alone, 78.        | Read the run's =ERROR= lines in the job log.                                                                       |
+| No result file to upload                                                                  | The run stopped on an input error before it wrote one, and exited 2 or, for the licence check alone, 78.       | Read the run's =ERROR= lines in the job log.                                                                       |
 | A line =refused= with =another eb-staged-rebuild holds the lock at PATH=                  | Two targets that share a state root rebuilt at once, and the second waited longer than =rebuild.lock_timeout=. | Give each target a state root of its own, or keep =max-parallel: 1= and one =concurrency= group for the build job. |
 
 The commands and their output on this page come from =docs/examples/ci.sh=.

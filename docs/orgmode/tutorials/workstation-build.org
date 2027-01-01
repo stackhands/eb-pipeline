@@ -131,7 +131,7 @@ eb-pipeline run --site site.toml --list software.list --target cpu --build-type 
 INFO [run] cpu: dry run: nothing executed
 #+end_example
 
-The =build= phase starts =eb= directly, with no =srun= in front of it, because the scheduler is =local=.
+The =build= phase starts =eb= directly, with no =srun= in front of it: the scheduler is =local=.
 
 ** Build it
 

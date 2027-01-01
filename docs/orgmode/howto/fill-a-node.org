@@ -76,7 +76,7 @@ When the agent fails, the note names the agent's exit.
 A plan with CPU prerequisites is refused.
 Its units build on two kinds of node.
 A line that no task of =schedule.json= names is refused.
-A task of =schedule.json= that names two lines of this run is refused.
+A task of =schedule.json= referencing two lines of this run is refused.
 =--dry-run= prints the per-line commands and leaves the agent unstarted.
 
 ** What the agent sets

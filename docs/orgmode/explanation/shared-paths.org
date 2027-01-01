@@ -43,7 +43,7 @@ Keep reusable sources in a separate, read-only entry. Reusing a run id also reus
 Set =[sources.cache]= to keep an approved input available when a download site disappears.
 Name a release with its stable tree identifier. When the next release becomes
 production, keep the same identifier. Give a new release a new identifier,
-even when it builds the same module names.
+even when compiling the same module names.
 
 A reader checks the run copy first, then the object named by its SHA-256 and
 then the other source paths. It checks the size and hashes the bytes as it
@@ -73,7 +73,7 @@ So is =log_root=: each run writes under =LOG_STAMP/TARGET=, and with =[logs.rota
 *** A run id per target
 
 Each target needs a run id of its own, for its shard plan and its staged rebuilds.
-The default run id, the log stamp, is the same for two runs that start in the same second, so a caller that builds several targets gives each run its own, such as the id of the continuous integration (CI) run followed by the target, as [[file:../howto/build-from-ci.org][Build a list on every target from continuous integration]] does.
+The default run id, the log timestamp, is the same for two runs that start in the same second, so a caller that builds several targets gives each run its own, such as the id of the continuous integration (CI) run followed by the target, as [[file:../howto/build-from-ci.org][Build a list on every target from continuous integration]] does.
 
 *** One target at a time, unless the paths are apart
 

@@ -4,14 +4,14 @@
 
 * The watch state and plan
 
-With a =[watch]= table in the site file, =run= records what each install it builds was built against in the European Environment for Scientific Software Installations (EESSI): the EESSI version and CPU subdirectory, the CVMFS revision of the repository, and each EESSI module that the install depends on, with an identity that changes when that module changes.
+With a =[watch]= table in the site file, =run= records what each install produced by the run was built against in the European Environment for Scientific Software Installations (EESSI): the EESSI version and CPU subdirectory, the CVMFS revision of the repository, and each EESSI module that the install depends on, with an identity that changes when that module changes.
 =eb-pipeline watch= compares the record with the EESSI that the module environment loads now, and rebuilds only the installs that a change reaches.
 With =[watch.abi_drift]= enabled, =watch= also compares configured host ABI fields against the recorded baseline, maps changed fields to provider easyconfigs, and gives those names to =eb-stack rebuild-set --changed=.
 When =REPOSITORY/versions= holds a =YYYY.MM= directory newer than that loaded =EESSI_VERSION=, =watch= exits 75 and stops: it has detected the directory, and it does not ask eb-stack what the new generation would rebuild.
 =watch --adopt= still records the generation that is loaded.
 [[file:site-file.org][The site file]] lists the keys of the table, and [[file:cli.org][The eb-pipeline command]] the options of =watch=.
-[[file:../howto/rebuild-when-eessi-changes.org][Rebuild what an EESSI change reaches]] sets it up, step by step.
-The examples on this page come from =docs/examples/watch.sh=, which stands in for the EESSI repository with a directory under =$WORK= that holds three modules, for EasyBuild with a script that installs what it builds, and for eb-stack with a script that answers =rebuild-set= from a table and =stack shard= with the list in its order.
+[[file:../howto/rebuild-when-eessi-changes.org][Rebuild what an EESSI change reaches]] sets it up.
+The examples on this page come from =docs/examples/watch.sh=, which stands in for the EESSI repository with a directory under =$WORK= that holds three modules, for EasyBuild with a script that installs the built package, and for eb-stack with a script that answers =rebuild-set= from a table and =stack shard= with the list in its order.
 
 ** The dependencies of an install
 
@@ -92,7 +92,7 @@ INFO [summary] zen4: summary.json and summary.html written in $WORK/site/logs/20
 
 ** When a record fails
 
-A record that fails is a =WARN= line that names the installs it left out, and the run exits as it would have without =[watch]=.
+A record that fails logs a =WARN= line listing the installs it left out, and the run exits as it would have without =[watch]=.
 Here the module environment of =no-eessi.toml=, the same site file without =lmod_cmd= and with no module in =init=, loads no EESSI:
 
 #+begin_src bash
@@ -475,7 +475,7 @@ moves none of them, so it can go unseen.
 | =pending=         | array           | The changes that a failed rebuild of it was for, as in the plan, which the next =watch= rebuilds it for; only when there are some.               |
 | =recorded_at=     | string          | When the record was written, in RFC 3339.                                                                                                        |
 | =revision=        | integer         | The CVMFS revision of the repository that its dependencies were last found at; only for a CVMFS repository.                                      |
-| =run=             | string          | The log stamp of the run or the watch that recorded it.                                                                                          |
+| =run=             | string          | The log timestamp of the run or the watch that recorded it.                                                                                      |
 | =software_subdir= | string          | The =EESSI_SOFTWARE_SUBDIR= it was built against.                                                                                                |
 
 *** Each entry of =deps=
@@ -487,7 +487,7 @@ moves none of them, so it can go unseen.
 | =edge_kind=  | string | The =edge_kind= of the row that gave the class, such as =builddependency= or =runtime=.                |
 | =identity=   | string | =fnv1a64:= and a hash of its module file and of the names in the =easybuild= directory of its install. |
 
-EasyBuild leaves a new log in the =easybuild= directory each time it builds a module, so a module rebuilt in place under the same name gets another identity, as does one whose module file changes.
+EasyBuild leaves a new log in the =easybuild= directory each time EasyBuild builds a module, so a module rebuilt in place under the same name gets another identity, as does one whose module file changes.
 
 ** See also
 

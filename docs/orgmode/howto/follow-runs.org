@@ -48,7 +48,7 @@ The output on this page comes from =docs/examples/summary.sh=, which runs both t
    #+end_src
 
    This view includes failed runs and runs without a readable =summary.json=.
-   =--last= counts matching runs, so newer successful runs do not hide an older failure.
+   =--last= counts matching runs, so newer successful runs never obscure an older failure.
 
 3. List the unfinished packages of the last run under each target:
 
@@ -95,14 +95,14 @@ The output on this page comes from =docs/examples/summary.sh=, which runs both t
      zen4    Example-1.0-GCCcore-15.2.0.eb  all   build  absent  success
    #+end_example
 
-   The newest run is the newest log stamp under the log root.
+   The newest run is the newest log timestamp under the log root.
    A package line names the target, the easyconfig, the unit, the phase, the status on the newest run and the status on the named run.
    =zen4= is =absent= on =20261117_120000=, which did not build that target, and =success= on =20261117_090000=.
    =--last=, =--problems-only= and =--lines= leave the compared runs as the newest run and the named run.
    The comparison is read-only and writes no result file.
    =--format json= prints one document whose =kind= is =status-compare=, as [[file:../reference/run-summary.org][The run summary]] shows.
 
-6. To have each run post its summary, add a =[notify]= table that names the variable holding the URL of the webhook, which keeps the URL out of the site file:
+6. To have each run post its summary, add a =[notify]= table naming the variable holding the URL of the webhook, which keeps the URL out of the site file:
 
    #+begin_src bash
    sed -n "/^\[notify\]/,\$p" notify.toml
@@ -127,7 +127,7 @@ The output on this page comes from =docs/examples/summary.sh=, which runs both t
 
    Then set the variable where eb-pipeline runs, as in the crontab or the CI job that starts it.
 
-7. Before the real webhook, try the table against a listener on the build host.
+7. Before the real webhook, try the table against a listener on the build machine.
    =listen.py= takes one POST on =127.0.0.1:8765=, prints what it got, and exits:
 
    #+INCLUDE: "follow-runs/listen.py" src python
@@ -162,7 +162,7 @@ The output on this page comes from =docs/examples/summary.sh=, which runs both t
 
 ** Check that it worked
 
-With the URL of the webhook in the variable, a run that did not exit 0 ends with a line that names the scheme and the host of the URL, and a run that exited 0 sends nothing.
+With the URL of the webhook in the variable, a run that did not exit 0 ends with a line reporting the scheme and the host of the URL, and a run that exited 0 sends nothing.
 Here a stand-in for curl takes the POST to =https://hooks.example.org/build/XXXX=:
 
 #+begin_src bash

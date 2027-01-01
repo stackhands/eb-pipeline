@@ -74,7 +74,7 @@ $WORK/bin/eb
 
 ** Write a site file
 
-A /site file/ describes a site to eb-pipeline: how each phase of a run starts, the targets it builds for, and the paths EasyBuild works in.
+A /site file/ describes a site to eb-pipeline: how each phase of a run starts, the targets configured for building, and the paths EasyBuild works in.
 This one starts every phase on this machine, =kind = "local"=, has one target, =cpu=, keeps every path under =$WORK=, and loads no modules, =init = []=:
 
 #+INCLUDE: "first-build-list/site.sh" src bash

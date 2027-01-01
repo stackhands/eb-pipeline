@@ -10,7 +10,7 @@ Security fixes apply to the latest tagged release (`vX.Y.Z`) on `main`.
   a run is allowed to touch. Review an untrusted site file before
   `eb-pipeline` acts on it, and keep it out of a world-writable directory.
 - Scheduler launch lines are started as given. Use absolute programs and
-  arguments, under the account that owns the build, with least-privilege
+  arguments, under the build service account, with least-privilege
   credentials and without unrelated secrets in the environment.
 - An `ssh://` checkout and a KVM guest are isolation boundaries. A guest runs
   one job with the shares, links, and identity the launch names, and must not

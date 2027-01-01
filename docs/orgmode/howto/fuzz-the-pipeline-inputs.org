@@ -33,7 +33,7 @@ The =list-invalid-tail.bin= seed in =zig/fuzz_corpus.zig= is the input that stop
 =zig/fuzz_corpus.zig= frames each seed for =std.testing.Smith.slice=.
 =staysInside= in =zig/fuzz_scratch.zig= refuses a NUL byte, an absolute path, a =..= that leaves the scratch root, and a symbolic link.
 The =list-nonlead.bin= seed in =zig/fuzz_corpus.zig= contains the bytes =ff 80=, an invalid lead byte followed by a continuation byte.
-=zig/fuzz_corpus/manifest-abs.json= names an absolute directory, and the manifest gate refuses it.
+=zig/fuzz_corpus/manifest-abs.json= names an absolute directory, and the manifest check refuses it.
 
 Every test run under =zig build test=, =zig build fuzz-tests= and =zig build fuzz= waits for a check of =zig/fuzz_corpus/=.
 The check fails on a binary file, on a name that ends in =.bin=, =.gz= or =.tar= in any letter case, and on a directory or a symlink.

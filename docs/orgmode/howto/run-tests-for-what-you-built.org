@@ -45,7 +45,7 @@ The EESSI build-and-deploy bot does this with =tests/eessi_test_mapping/software
 
    =Python has no test in /opt/site/tests.tsv= on stderr, and exit 2, means an application in the list has no row.
    Nothing is printed in that case, so a later step does not run a subset and look finished.
-   =--allow-unmapped= prints the tests that do exist, names the gap, and exits 0.
+   =--allow-unmapped= prints the matching tests, warns on unmapped applications, and exits 0.
    =--format reframe= prints selectors a ReFrame run can pass as repeated =-n= arguments.
 
    #+begin_example

@@ -6,7 +6,7 @@
 
 Use this when build nodes or test jobs must use a reviewed set of source,
 test and runtime files.
-The bundle is opt-in; a run without the two options below is unchanged.
+The bundle is opt-in; a run without =--offline-bundle= and =--require-offline= is unchanged.
 
 ** Configure the source phase
 

@@ -86,7 +86,7 @@ A failed check prints the reason on standard error, prints no commands, and runs
 
 =FILE= is JSON. Paths inside it are not shell-expanded.
 =directory= is resolved relative to the manifest file unless it is absolute.
-The manifest itself must sit outside that directory, because the directory is required to contain exactly one entry.
+The manifest itself must sit outside that directory: the directory must contain only one entry.
 
 #+begin_example
 {
@@ -100,7 +100,7 @@ The manifest itself must sit outside that directory, because the directory is re
 
 | Field | Meaning |
 |-------+---------|
-| =directory= | The directory that must contain the archive and nothing else. |
+| =directory= | The directory that must contain only the archive. |
 | =name= | The archive's file name: one path component ending in =.tar=, =.tar.gz=, or =.tgz=. |
 | =sha256= | The SHA-256 digest of the archive file's bytes, as 64 lowercase hexadecimal digits. |
 | =uid_type= | The integer type every member user id must fit: =u16=, =i32=, or =u32=. |
@@ -146,7 +146,7 @@ The metrics file contains these gauges, all labelled with =repository=:
 
 The file describes one repository.
 Invocations using the same path take an exclusive sibling lock before checking the repository and hold it through the atomic metrics replacement.
-This makes preservation of the last successful publish robust when invocations overlap.
+This makes preservation of the last successful publish reliable when invocations overlap.
 The lock is named =.FILE.lock= and remains for reuse.
 
 The replacement uses a temporary file in =PATH='s directory and preserves the permission bits of an existing regular file.

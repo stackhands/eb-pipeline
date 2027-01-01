@@ -4,7 +4,7 @@
 
 * Write a site file for your cluster
 
-Write the site file that tells eb-pipeline how your cluster builds software: how jobs are launched, which targets it builds for, and where builds, installs and logs go.
+Write the site file that configures how eb-pipeline launches jobs on your cluster, selects targets, and places builds, installs and logs.
 This guide writes one for Example University, whose cluster has a Slurm partition =cpu= of AMD Zen 4 nodes and EasyBuild in a module, and builds as the account =alice=.
 For a site on top of the European Environment for Scientific Software Installations (EESSI), with several node types, start from the =eessi-site= template of [[file:../reference/templates.org][The site file templates]] instead.
 
@@ -30,7 +30,7 @@ For a site on top of the European Environment for Scientific Software Installati
 
    | Section            | What to set                                                                                                                                                                                                                               |
    |--------------------+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-   | =[site]=           | The name of the site, which job names and logs carry; the account that owns the installs and their group, which the commands get as =EB_PIPELINE_BUILD_ACCOUNT= and =EB_PIPELINE_DEFAULT_GROUP=; a label for the generation of the stack. |
+   | =[site]=           | The name of the site, which job names and logs carry; the build service account for the installs and its group, which the commands get as =EB_PIPELINE_BUILD_ACCOUNT= and =EB_PIPELINE_DEFAULT_GROUP=; a label for the generation of the stack. |
    | =[scheduler]=      | =slurm=, to launch every command with =srun=, or =local=, to run it directly.                                                                                                                                                             |
    | =[phase_defaults]= | The launch arguments of each role: =plan=, =short=, =build=, =cpu= and =cache=. Ask for one task in each: =srun= starts the command once per task.                                                                                        |
    | =[[targets]]=      | One table per node type you build for, with its name and build lists; =default = true= marks the default target of the site.                                                                                                              |

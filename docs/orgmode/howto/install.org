@@ -45,7 +45,7 @@ The [[https://github.com/stackhands/eb-pipeline/blob/main/CHANGELOG.md][changelo
    #+end_example
 
    On aarch64, write =aarch64= for =x86_64= in the three names.
-2. Unpack the archive:
+2. Extract the archive:
 
    #+begin_src bash
    tar -xJf eb-pipeline-x86_64-unknown-linux-musl.tar.xz
@@ -65,7 +65,7 @@ The [[https://github.com/stackhands/eb-pipeline/blob/main/CHANGELOG.md][changelo
    eb-test-map
    #+end_example
 
-   Release 0.3.0 ships =eb-pipeline= alone; releases 0.3.1 to 0.5.0 ship the six commands without =eb-admin-report=, which comes from a source install there; release 0.6.0 and later ship all seven.
+   Release 0.3.0 includes =eb-pipeline= alone; releases 0.3.1 to 0.5.0 include the six commands without =eb-admin-report=, which comes from a source install there; release 0.6.0 and later include all seven.
 
 3. Install the seven commands of the release:
 

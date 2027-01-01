@@ -41,7 +41,7 @@ When it is set, =plan= and =run= refuse, with exit 78, if the variable is empty.
 The route receipt is whatever =targets.route.receipt_digest_env= names when that variable is set, and empty when it is not.
 An empty receipt does not by itself refuse the attestation.
 
-=log_dir= should hold this log and nothing else.
+=log_dir= should hold only this log.
 =rfc9162-sidecar sync= records every file in the directory.
 
 The output on this page comes from =docs/examples/attest.sh=.
@@ -88,7 +88,7 @@ A real =rfc9162-sidecar= also checks the signed checkpoint and the inclusion pat
    #+end_example
 
    The line continues with the record's SHA-256.
-   =verify= runs =eb-stack= again, rebuilds the record, checks the inclusion path with the published =rfc9162= library, and asks =rfc9162-sidecar verify-proof= to check the signed checkpoint and the rest of the stored proof.
+   =verify= runs =eb-stack= again, rebuilds the record, checks the inclusion path with the published =rfc9162= library, and asks =rfc9162-sidecar verify-proof= to check the signed checkpoint and the rest of the stored =proof= object.
    Give =verify= the same site, list and target that produced the file.
 
    To use the list path stored in the plan or result, pass =--recorded-list= in place of =--list=:
@@ -112,7 +112,7 @@ A real =rfc9162-sidecar= also checks the signed checkpoint and the inclusion pat
    #+end_example
 
    The message says the recomputed record does not match the attestation.
-   A proof the sidecar rejects exits 1.
+   A =proof= object the sidecar rejects exits 1.
    A plan or result with no =input_attestation= exits 78.
 
 =run= appends the same record when it starts, and stores it on the result file given to =--result=.

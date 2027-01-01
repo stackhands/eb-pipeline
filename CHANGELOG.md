@@ -14,8 +14,8 @@ All notable changes to this project are documented here.
   A plan that misses one of the three builds as its units, and the `shard` phase logs the reason.
   `--static` builds the units whatever the plan has; `--pull` with `--static` is refused.
   `--pull` keeps its refusals.
-- `eb-pipeline status --compare STAMP` compares the package statuses of the newest run with the run named STAMP, and prints each package whose status differs.
-  The newest run is the newest log stamp under the log root.
+- `eb-pipeline status --compare STAMP` compares the package statuses of the newest run with the named run, and prints each package whose status differs.
+  The newest run is the newest log timestamp under the log root.
   `--last`, `--problems-only` and `--lines` leave that run and the named run in place.
   The comparison is read-only and writes no result file.
   `--format json` prints that comparison as one JSON document.
@@ -59,7 +59,7 @@ All notable changes to this project are documented here.
   eessi.io.conf stores DIRECT when the value is empty and the client profile is single.
   Parsing replaces @fqrn@ with the fully qualified repository name and @org@ with the unqualified repository name.
   The run fails on those two templates.
-  One internal space stays allowed, because that echo keeps a single space.
+  One internal space stays allowed: that echo keeps a single space.
   A rejected proxy value fails the run before the tool download.
 - The no-mount re-exec refuses a home path that contains a colon.
   Apptainer `--home` reads a colon as a source and destination separator.
@@ -110,7 +110,7 @@ All notable changes to this project are documented here.
   A plan with CPU prerequisites is refused.
   `--pull` without `--shard-plan` is refused.
   A line that no task of `schedule.json` names is refused.
-  A task of `schedule.json` that names two lines of this run is refused.
+  A task of `schedule.json` naming two lines of this run is refused.
   An absent core count is at least 1 core and at most 4294967295.
   On Linux the cores the process may run on are the bits set in its affinity mask.
   A memory size of 0 from the allocation is omitted, and an explicit `--mem-mb 0` is kept.
@@ -222,7 +222,7 @@ All notable changes to this project are documented here.
 
 ### Features
 
-- A `filesystems.configs_repo` that a build type or an `EB_PIPELINE__FILESYSTEMS__CONFIGS_REPO` variable sets is resolved to its physical path before the values that named the file's one are pointed at it, so a checkout reached through a link such as `/home` reads the same on every node. A value that names a path inside the file's `configs_repo`, such as a program in the recipe repository, moves with it.
+- A `filesystems.configs_repo` that a build type or an `EB_PIPELINE__FILESYSTEMS__CONFIGS_REPO` variable sets is resolved to its physical path before the values that named the file's one are pointed at it, so a checkout reached through a link such as `/home` reads the same on every node. A value specifying a path inside the file's `configs_repo`, such as a program in the recipe repository, moves with it.
 - A site file can describe what a build type changes over the whole file in `[build_types.NAME]`: one install root for every target, values set by dotted key, text no value may still hold, and options and easyconfigs a list of that build type may not carry. Every command with `--build-type NAME` reads the file with it applied.
 - An `[inventory]` table makes a clean build write a signed, world-readable inventory of the modules its shard installed, which `eb-stack where` reads to answer on which node type a module is installed.
 - Releases carry `eb-pipeline-x86_64-unknown-linux-gnu.tar.xz`, linked against glibc 2.34 (RHEL 9) so that user and group names resolve through NSS: a site whose users or groups are only in a directory service such as SSSD needs it, since a static musl binary reads only `/etc/passwd` and `/etc/group`. The archive also carries `eb-pipeline-guest-init`, the static musl build of the same commit, for `exec kvm --guest-init`: a KVM guest's initramfs has no dynamic loader, so the glibc `eb-pipeline` cannot be the guest's init.
@@ -267,7 +267,7 @@ All notable changes to this project are documented here.
 - `[admission]` `quota_cmd` and `live_jobs_cmd`, shell command lines that eb-stack ran, are removed, and `check` refuses them. `quota_gpfs` with `quota_user` has `stack admit` read a GPFS user quota with `admission.mmlsquota -Y` itself, or `quota_json` names a quota document; `live_jobs_user`, with `live_jobs_skip` prefixes, has it ask `scheduler.squeue` for the running jobs. `check` requires both as absolute paths when they are used. These need eb-stack 0.16.0 or later.
 - `modules.shell` and `modules.shell_init` are removed, and `check` refuses them: no shell runs around a planned command any more. The module wrapper loads `modules.init` through Lmod's JSON interface, from `modules.lmod_cmd` or the job's `LMOD_CMD`; a command that wrapped one line's build goes in the new `[build_wrappers]` table.
 - `scheduler.launch` has no default: with `kind = "slurm"` it is required and its program is an absolute path, such as `/usr/bin/srun`; `check` refuses `srun` found on `PATH`.
-- `watch.abi_drift.probe` takes each field's command as a program and its arguments, and a string, which `sh` ran before, is refused; `eb-cvmfs --verify-cmd` refuses a value that needs a shell instead of running `sh -c`. `exec job-dir` refuses a `filesystems.job_dir` that names `{user}` when the job's user is not known, instead of leaving the name empty.
+- `watch.abi_drift.probe` takes each field's command as a program and its arguments, and a string, which `sh` ran before, is refused; `eb-cvmfs --verify-cmd` refuses a value that needs a shell instead of running `sh -c`. `exec job-dir` refuses a `filesystems.job_dir` containing `{user}` when the job's user is not known, instead of leaving the name empty.
 
 ### Miscellaneous
 
@@ -327,7 +327,7 @@ All notable changes to this project are documented here.
 - The job directory wrapper of `filesystems.job_dir` refuses a directory that is a symbolic link or that another user owns, and its message then ends `: it is a symbolic link` or `: another user owns it`. A directory that the job can write to is not enough: whoever made it decides where the build is written.
 - `eb-pipeline run` and `eb-pipeline watch` open a command's log, `sbom.log`, the admission lock, the rotation lock, `.summary.lock`, `<target>.lock` and `<target>.watch.lock` with `O_NOFOLLOW`, so a symbolic link planted under one of those names is refused and the file it names is neither created nor truncated.
 - `eb-pipeline run` refuses a `plan.json` of `stack shard` whose `shards[N].name` is not one file name: the name is part of `admission-<name>.N.log`, and one holding `/` or `..` placed that log outside the log directory.
-- `eb-pipeline verify`, the attestation of `plan` and `run`, and `eb-retry-list --node` keep their scratch files in a directory under the temporary directory that they make with mode 0700 and never adopt when the name exists, so another account cannot plant the proof directory, the `stack order` output or the retry easystack ahead of them.
+- `eb-pipeline verify`, the attestation of `plan` and `run`, and `eb-retry-list --node` keep their scratch files in a directory under the temporary directory that they make with mode 0700 and never adopt when the name exists, so another account cannot plant the attestation directory, the `stack order` output or the retry easystack ahead of them.
 
 ### Miscellaneous
 
@@ -378,7 +378,7 @@ All notable changes to this project are documented here.
   EasyBuild fills sourcepath-data from sourcepath only while nothing else sets it.
   A configuration file or the inherited environment could still give every target one shared data directory.
   The run now exports `EASYBUILD_SOURCEPATH_DATA` from the same `filesystems.source_paths` entries, and that value overrides both.
-- Harden closure verification/publishing, OOM preflight, CVE auditing, archive checks, and release gates:
+- Harden closure verification/publishing, OOM preflight, CVE auditing, archive checks, and release checks:
 
   - Fail closed in `closure verify` (`exit 75`) when `allowed_signers` or `ledger_pubkey` is configured and the detached `.sig` or `.ledger-proof.json` is absent.
   - Forward target `cpu_target` in `closure publish`, verify detached `.sig` presence after signing, attach a deterministic `build.event_id` for idempotent ledger appends, and allocate temporary ledger records with `O_CREAT | O_EXCL` (`0600`).
@@ -415,7 +415,7 @@ All notable changes to this project are documented here.
 - Add `eb-admin-report`, a markdown triage view for `eb-pipeline run --result`
   records. The report includes run metadata, status counts, failed-line
   classification signatures from `eb-stack stack bot-classify`, shared
-  infrastructure failure detection, and actionable line entries with log tails.
+  infrastructure failure detection, and line entries with log tails.
 - Record content digests for the site file and configured easyconfig trees in
   watch state.
 - The `[modules]` table and its `init` key are optional; absent, no module is loaded and no module wrapper starts, as with `init = []`.
@@ -567,7 +567,7 @@ All notable changes to this project are documented here.
 - Refuse unreadable easyblock files instead of recording a missing definition.
 - Remove watch scratch work on every exit after it is created, including a dry-run stdout write failure, unless the command keeps that directory on purpose.
 - Resolve nonliteral easyblock expressions before signing their class.
-- Route companion stdout writes through shared util helpers so all shipped
+- Route companion stdout writes through shared util helpers so all built
   binaries report the same `cannot write stdout: ...` diagnostic and
   expected exit code when stdout writes fail.
 - Run ends with exit 1 when `eb-stack stack sbom` exits with a status other than
@@ -605,7 +605,7 @@ All notable changes to this project are documented here.
   wait conditions and bounded deadlines.
 - Synchronize the summary lock test at the lock attempt instead of relying on timeouts.
 - The ci workflow runs the tests that read EB_STACK_REAL against the eb-stack 0.8.0 release.
-- The summary lock unit test now proves blocking by waiting for a test-only
+- The summary lock unit test now verifies blocking by waiting for a test-only
   post-lock-acquire signal from `record`.
 - The summary-lock signal regression now writes its `SKIP:` notice directly
   to a locked stderr handle, and only after a sustained unobservable
@@ -705,7 +705,7 @@ All notable changes to this project are documented here.
 - Recognize uppercase `.YML` and `.YAML` build-list extensions as easystacks, matching the check commands.
 - Record the aggregate build phase as pending when a staged rebuild waits for a ledger event.
 - Refuse duplicate `--map`, `--list`, `--result`, and `--format` options in `eb-test-map` with exit status `2`.
-- Refuse duplicate `--result`, `--summary`, `--target`, `--list`, and `--out` options in `eb-retry-list` with exit status `2` instead of silently overwriting earlier values.
+- Refuse duplicate `--result`, `--summary`, `--target`, `--list`, and `--out` options in `eb-retry-list` with exit status `2` instead of overwriting earlier values.
 - Refuse duplicate single-value options (`--log-root`, `--last`, `--target`, `--existing`, `--min-samples`, `--mode`, and `--out`) in `eb-shard-weights` with exit status `2`.
 - Refuse invalid JSON emitted by `eb-stack stack from-commit`.
 - Refuse invalid JSON from `eb-stack stack shadow`.
@@ -722,7 +722,7 @@ All notable changes to this project are documented here.
 - Reject mixing the `provided` stack check with checks that require an easystack, instead of passing one file as both incompatible input formats.
 - Reject package-plan recipe and easyblock paths that escape the bundle through symbolic links.
 - Reject release archives in which a declared binary is present but lacks executable permissions.
-- Reject selector values made only of separators instead of silently deselecting the build-list line.
+- Reject selector values made only of separators instead of deselecting the build-list line.
 - Remove a newly created site template when writing or syncing it fails.
 - Report `from-commit` standard-output write failures instead of returning success after losing its JSON report.
 - Report malformed documentation URLs as link errors instead of stopping the whole site check.
@@ -814,7 +814,7 @@ All notable changes to this project are documented here.
 - Read verification plan JSON through the shared subprocess output helper.
 - Read watch rebuild-set JSON through the shared subprocess output helper.
 - Read watch shard plan JSON through the shared subprocess output helper.
-- Subprocess JSON files share one reader that names the producer and path on a parse failure.
+- Subprocess JSON files share one reader reporting the producer and path on a parse failure.
 - The CVMFS tests write stub executables atomically and serialize test forks so concurrent test runs execute stubs reliably.
 
 
@@ -827,7 +827,7 @@ All notable changes to this project are documented here.
 - A result file can be read into Prometheus text and a short JSON status. The gauges are `eb_pipeline_info`, `eb_pipeline_exit_code`, `eb_pipeline_lines` and `eb_pipeline_phase`. Log paths stay in the result file.
 - A run with a `[watch]` table records each install it built against the EESSI its module environment loads, in `<state_dir>/<target>.json`: the EESSI version and CPU subdirectory, the CVMFS revision, and each EESSI module `eb-stack rebuild-set` says the install depends on, with its class and an identity that changes when the module is rebuilt or its module file changes. A record that fails is a warning and leaves the run's exit code as it was.
 - A site file can name a test command. The plan runs it after the build, or only when the list rebuilds an installed module.
-- Every `run` but `--dry-run` adds its target to `summary.json`, schema version 1, and `summary.html` in its run directory, `<log_root>/<log-stamp>/`: for the target and each of its phases and packages, the status, exit code, duration and the reason it came to that status, and each package's log. Targets that share a log stamp share the two files, which each run updates under `.summary.lock` in the run directory. The page has no script and fetches nothing. A summary that cannot be written is a `WARN` line and leaves the exit status as it was.
+- Every `run` but `--dry-run` adds its target to `summary.json`, schema version 1, and `summary.html` in its run directory, `<log_root>/<log-stamp>/`: for the target and each of its phases and packages, the status, exit code, duration and the reason it came to that status, and each package's log. Targets that share a log timestamp share the two files, which each run updates under `.summary.lock` in the run directory. The page has no script and fetches nothing. A summary that cannot be written is a `WARN` line and leaves the exit status as it was.
 - The result file records, as `duration_seconds`, how long the run took, how long each line's command ran, and how long each phase's commands ran together. A phase that ran no command, such as `preflight`, has none.
 - `--list` takes an EasyBuild easystack, a `.yml` or `.yaml` file such as `eb-stack rebuild-set`, `eb-stack stack order --easystack-out` and `eb-stack stack easystack` write, and builds each of its `easyconfigs` entries as a line: the easyconfig, with `.eb` added to a name without it, and its `options` as `eb` options, as EasyBuild 5 writes them, with the bare option for `true`, no value or a plain `1`. An entry `eb --easystack` would not build as written, such as an `option` key for `options` or a number with a point without quotes, is refused with exit 2, naming the file and the entry. With `[shards]`, the run writes the lines to `easystack-TARGET.list` in its log directory, which `stack shard` reads. A how-to guide says which eb-stack command writes which file, in which order, and what each entry becomes.
 - `[filesystems] job_dir` names a directory that each Slurm job has to itself on its node, such as the node-local mount a prolog makes, with `{job}` for the job id and `{user}` for the job's user, and `{job_dir}` in `build_path` and `tmp` puts them in it. The nightly then builds in the same per-job mount that eb-local builds in, and no longer on shared scratch. Each job resolves the directory before its command starts, from `SLURM_JOB_ID` and `SLURM_JOB_USER`, exports it as `EB_PIPELINE_JOB_DIR`, and exits 1 when the job cannot write to it. `check` refuses a `job_dir` without `{job}` or without Slurm, `{job_dir}` in the other paths, and `{work_dir}` in a route when `build_path` has `{job_dir}`. A how-to guide shows the setup, and why `tmp` stays on scratch when failed builds keep their logs.
@@ -857,8 +857,8 @@ All notable changes to this project are documented here.
 - A staged line refused on a held lock, with `[rebuild] state_root` unset and the lock away from the state root eb-pipeline expects, has a note that says `rebuild.lock_timeout` ran out if that is the state root's lock, and that eb-pipeline cannot see a state root that a module sets in `EB_STAGED_REBUILD_STATE_ROOT`. The note named the lock alone, as it still does for a lock other than the state root's when `state_root` is set.
 - A target's `ledger_config` overrides `[rebuild] ledger_config`, `explain` shows it, and `check` refuses two targets that take staged rebuilds through one ledger configuration. That file names one `target`, so on a site with a sapphirerapids and an icelake target the icelake rebuilds were recorded as `x86_64/intel/sapphirerapids`.
 - Admission waits are capped at `max_wait_seconds` even when that is below `wait_seconds`.
-- An `eb-keep-logs rotate` that exits 75 leaves the `logs` phase `skipped`, with a note that names `<log_root>/.eb-keep-logs-rotate.lock`, and the run's exit code as it was. An eb-keep-logs that takes a lock of its own exits 75 when another rotate of the log root holds that lock past `--lock-timeout`, having changed nothing, and the run recorded `logs` as `failed` and exited 1 although nothing had gone wrong. Any other non-zero exit of `rotate` is still `failed`.
-- An easystack option, a stripped build list line and a watch rebuild line are written as list words, so a parenthesis or a star stays bare and `stack shard`, which splits on white space and keeps quotes, still sees the option. With `[shards]`, a line whose words are not what that split returns, because a word holds a space or a quote, is refused; without `[shards]` that argument is kept.
+- An `eb-keep-logs rotate` that exits 75 leaves the `logs` phase `skipped`, with a note naming `<log_root>/.eb-keep-logs-rotate.lock`, and the run's exit code as it was. An eb-keep-logs that takes a lock of its own exits 75 when another rotate of the log root holds that lock past `--lock-timeout`, having changed nothing, and the run recorded `logs` as `failed` and exited 1 although nothing had gone wrong. Any other non-zero exit of `rotate` is still `failed`.
+- An easystack option, a stripped build list line and a watch rebuild line are written as list words, so a parenthesis or a star stays bare and `stack shard`, which splits on white space and keeps quotes, still sees the option. With `[shards]`, a line whose words are not what that split returns (when a word holds a space or a quote) is refused; without `[shards]` that argument is kept.
 - Avoid a needless `Option::as_deref()` in the EESSI generation test so clippy passes on current stable Rust.
 - Each line rebuilt through eb-staged-rebuild passes its own `--run-id`, `<run-id>-<easyconfig stem>`. eb-staged-rebuild refuses a run id it already holds, so every staged line after the first in a run was refused.
 - Keep-failed steps run with `EASYBUILD_OUTPUT_STYLE=basic`. Without a terminal, EasyBuild 5 wraps the log path that `eb --last-log` prints at 80 columns, and `eb-keep-logs failed` kept nothing unless the site had set the style itself.
@@ -879,16 +879,16 @@ All notable changes to this project are documented here.
 - When the job directory wrapper of `filesystems.job_dir` stops the job of `eb-stack rebuild-set`, as when the job's node has no directory for it, the warning of a record and the error of `watch` quote the first line in which the wrapper says why, after the path of the job's log, as they do for the probe. Before, they gave the path only.
 - When the job directory wrapper of `filesystems.job_dir` stops the job of `eb-stack stack shard` that `watch` runs to order a rebuild, as when the job's node has no directory for it, the error of `watch` quotes the first line in which the wrapper says why, after the path of `order.log`, as it does for the probe and for `rebuild-set`. Before, it gave the path only.
 - When the job directory wrapper of `filesystems.job_dir` stops the probe of a target's module environment, as when the job's node has no directory for it, the error of `watch` and the warning of a record quote the first line in which the wrapper says why, after the path of `eessi-probe.log`. Before, they gave the path only.
-- With `[logs.rotate]`, a run holds `<log_root>/.eb-pipeline-rotate.lock` shared from its start, and rotates only when it can take that lock alone. eb-keep-logs 0.2.1 takes no lock: two targets that ended at the same moment rotated at once and lost each other's updates to a run's `.licensed-logs`, which then listed compressed logs under their old names instead of their `.gz` names, and a rotation compressed the logs of another target's run that was still writing them once its log stamp was a day old in UTC. A run that ends while another run under the log root is live or rotating now records `logs` as `skipped` and leaves the rotation to a run that ends alone; a run that starts while another rotates waits for it.
+- With `[logs.rotate]`, a run holds `<log_root>/.eb-pipeline-rotate.lock` shared from its start, and rotates only when it can take that lock alone. eb-keep-logs 0.2.1 takes no lock: two targets that ended at the same moment rotated at once and lost each other's updates to a run's `.licensed-logs`, which then listed compressed logs under their old names instead of their `.gz` names, and a rotation compressed the logs of another target's run that was still writing them once its log timestamp was a day old in UTC. A run that ends while another run under the log root is live or rotating now records `logs` as `skipped` and leaves the rotation to a run that ends alone; a run that starts while another rotates waits for it.
 - With `[modules.eessi] site_install = true` and a single install path, `check` refuses a target that takes staged rebuilds unless it sets `software_root` and `modules_root`. EESSI-extend replaces `EASYBUILD_INSTALLPATH` when it loads, so the default roots named a tree EasyBuild does not write, the installed check found nothing, and staged rebuilds ran as in-place `eb --rebuild`. `templates/eessi-site.toml` sets both roots under the EESSI-extend layout.
 - With `[modules.eessi]` enabled, `EESSI_SITE_SOFTWARE_PREFIX` is the target install prefix: `site_prefix` when set, otherwise `filesystems.install_root`, the same value as `EASYBUILD_INSTALLPATH`.
 - With `[modules.eessi]` on, `cpu_target` must be an EESSI CPU subdirectory (`x86_64/amd/zen4`, `aarch64/neoverse_v1`) and `accel_target` an EESSI accelerator subdirectory (`accel/nvidia/cc90`, `accel/amd/gfx90a`). A short `cpu_target` such as `amd/zen4` passed `check`, then the EESSI module failed its architecture check at load time. The `eessi-site` template uses the full forms.
 - `--disable-robot` in `[sources] extra_args` turns the robot off for source prefetch. The fetch then leaves out `--robot`, drops a line's `--robot`, and keeps the paths of a line's `--robot=PATH` at the front of `--robot-paths`. `--fetch` ignores installed modules, so with the robot an EESSI site fetched the sources of the whole toolchain and created empty `software/<Name>` directories for it. `templates/eessi-site.toml` sets `--disable-robot`.
-- `--log-stamp` and `EB_PIPELINE_LOG_STAMP` must be a UTC time as `YYYYMMDD_HHMMSS`; anything else is refused with exit 2. `eb-keep-logs rotate` never aged a run directory of another name, and a stamp with `..` or `/` put the logs outside `log_root`.
+- `--log-stamp` and `EB_PIPELINE_LOG_STAMP` must be a UTC time as `YYYYMMDD_HHMMSS`; anything else is refused with exit 2. `eb-keep-logs rotate` never aged a run directory of another name, and a timestamp with `..` or `/` put the logs outside `log_root`.
 - `[logs.rotate]` requires `compress_after_days`, and a `delete_after_days` that is not greater is refused. Both passed `check`, and `run` failed its logs phase after the builds with exit 2 from `eb-keep-logs rotate`.
 - `check` refuses a route that still names the per-job directory when `build_path` uses `{job_dir}`, including `{work_dir}` that arrives through `{runtime_root}` or is left in the route command. The route starts before the job, so that path is not a directory yet.
 - `check` warns when admission is configured without `live_jobs_cmd`.
-- `check`, and every command that loads the site file, refuses a `modules.shell` that cannot run the module wrapper. It accepts `sh`, `bash`, `dash`, `ash`, `ksh`, `ksh93`, `mksh` and `yash`, by name or by path. zsh ran the wrapper without splitting `EB_PIPELINE_MODULES`, so the modules of `modules.init` loaded as one name, and csh, tcsh and fish could not parse it. A site file that names zsh and loads one module, which worked, must name one of those shells.
+- `check`, and every command that loads the site file, refuses a `modules.shell` that cannot run the module wrapper. It accepts `sh`, `bash`, `dash`, `ash`, `ksh`, `ksh93`, `mksh` and `yash`, by name or by path. zsh ran the wrapper without splitting `EB_PIPELINE_MODULES`, so the modules of `modules.init` loaded as one name, and csh, tcsh and fish could not parse it. A site file configuring zsh and loading one module, which worked, must name one of those shells.
 - `eb-keep-logs rotate` gets `--lock-timeout 0` where `eb-keep-logs --help` lists the option, so a run that rotates while another rotate holds `<log_root>/.eb-keep-logs-rotate.lock` records `logs` as `skipped` at once. Without it, eb-keep-logs waited up to 600 seconds for that lock while the run held `<log_root>/.eb-pipeline-rotate.lock` alone, and every run under the log root that started meanwhile waited for it at its start. eb-keep-logs 0.2.1 refuses `--lock-timeout`, and the builds that take it print the same version, so the rotation leaves the option out, with a note on the `logs` phase, when `--help` does not list it or fails.
 - `eb-pipeline --help` lists `run --dry-run` output among what stdout carries, as the README does.
 - `eb-pipeline schema` lists all five placeholders that `targets.route.shares_ro` and `shares_rw` take: `{phase_dir}`, `{log_dir}`, `{work_dir}`, `{target}` and `{phase}`. It left out `{target}` and `{phase}`, which `check` accepts and a run replaces in the shares as it does in the route's `args`.
@@ -1014,7 +1014,7 @@ Every new key is optional and its default reproduces 0.1.0 behaviour;
 - `[caches] init_module` as a default that `[[caches.targets]]` entries override.
 - `shards.installed_modules_dirs_from_env`: module trees read from environment
   variables when `run` starts; `plan` shows `${NAME}`.
-- `examples/eessi-site.toml` exercises selection, the route contract, a CPU
+- `examples/eessi-site.toml` exercises selection, the route wrapper, a CPU
   hardware class, a fetch profile and per-target package environment.
 
 ## 0.1.0 - not tagged; released as part of 0.3.0

@@ -19,7 +19,7 @@ Every change adds a news fragment, =changelog.d/+SLUG.TYPE.md=, with a short slu
 | =removal= | Removals                     |
 | =misc=    | Miscellaneous                |
 
-A fragment is one paragraph in the present tense that names the commands, options, keys and files it is about in backticks.
+A fragment is one paragraph in the present tense listing the commands, options, keys and files it covers in backticks.
 With towncrier 26.9.0 installed, =towncrier build --draft --version 0.10.1= prints the release notes the fragments make.
 CI runs the same draft, and fails on a fragment whose name has no type.
 A release writes the fragments into =CHANGELOG.md=, as [[https://github.com/stackhands/eb-pipeline/blob/main/RELEASING.md][RELEASING.md]] describes.
