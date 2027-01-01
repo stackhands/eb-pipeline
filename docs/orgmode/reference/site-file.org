@@ -561,6 +561,14 @@ users may write there. The same holds for the private directory. The filesystem
 must support hard links within the cache. A read-only consumer can use another
 account's published cache if it can read the files and traverse the directories.
 
+For a cache shared with a reader group, set the root's group and mode =2750=.
+The setgid bit keeps the group on new paths. Even when a job uses =umask 077=,
+publication creates directories with the same group and mode =2750= and files
+with mode =0440=. Check the parent directories too. If an existing directory
+below this root has a different owner, group or mode, publication stops.
+The writer leaves existing permissions alone. A private cache and the run
+directory keep the job's mask for new directories.
+
 | Key | Type | Default | Meaning |
 |-----+------+---------+---------|
 | =root= | string | required | Absolute directory for objects and release views. |
@@ -851,6 +859,10 @@ Groups are set by their ids from =gids=, so a node without the site's directory 
 | =set=    | table           | ={}=    | Variables =run= sets in its own environment, by name and value, such as =MODULEPATH= or =PATH=: the environment a login shell would have given, written down.          |
 
 =run= reads the table before it starts anything, a dry run too.
+The =WARN= line for a variable of =drop= reads =dropping the inherited NAME (VALUE)=.
+=run= prints =(withheld)= in place of the value when =env_diff= would withhold that variable, with or without =--env-diff=.
+The rules for names and values are those of =env_diff= in [[file:plan-and-result.org][the plan and result files]].
+For that line, =run= remembers secret values from its inherited environment and from =set= only, because it prints the line before it computes a plan.
 With =keep= or =set=, the commands a run starts see the variables of =keep= that the job set, the values of =set=, and the variables =run= sets for its phases, and nothing the job happened to inherit.
 =check= refuses a name that is not a variable name, a duplicate, a name in both =refuse= and =drop=, a name of =keep= or =set= that is also in another list, and a value of =set= that holds a NUL byte.
 

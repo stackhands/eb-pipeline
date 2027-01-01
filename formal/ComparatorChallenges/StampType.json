@@ -1,0 +1,18 @@
+{
+  "challenge_module": "ComparatorChallenges.StampType",
+  "solution_module": "StampType",
+  "theorem_names": [
+    "listed_directory_stays",
+    "listed_file_leaves",
+    "listed_link_leaves",
+    "unknown_uses_stat",
+    "unknown_stat_failure"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": false
+}

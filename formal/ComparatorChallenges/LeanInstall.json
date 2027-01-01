@@ -1,0 +1,17 @@
+{
+  "challenge_module": "ComparatorChallenges.LeanInstall",
+  "solution_module": "LeanInstall",
+  "theorem_names": [
+    "pending_install_holds_proofs",
+    "running_install_holds_proofs",
+    "failed_install_holds_proofs",
+    "finished_install_releases_proofs"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": false
+}

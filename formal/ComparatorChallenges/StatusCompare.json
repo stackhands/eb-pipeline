@@ -1,0 +1,24 @@
+{
+  "challenge_module": "ComparatorChallenges.StatusCompare",
+  "solution_module": "StatusCompare",
+  "theorem_names": [
+    "a_run_compared_with_itself_reports_no_differing_package",
+    "a_changed_status_is_a_differing_package",
+    "a_package_only_one_run_has_differs",
+    "a_list_compared_with_itself_reports_no_differing_package",
+    "newest_run_is_the_greatest_stamp",
+    "empty_log_root_has_no_newest",
+    "flags_keep_the_newest_and_the_named_run",
+    "target_does_not_replace_the_newest_stamp",
+    "a_compared_run_with_no_directory_is_refused",
+    "a_compared_summary_with_no_entry_is_refused",
+    "a_missing_summary_names_the_run_that_lacks_it"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": false
+}

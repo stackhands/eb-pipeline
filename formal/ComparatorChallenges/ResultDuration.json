@@ -1,0 +1,19 @@
+{
+  "challenge_module": "ComparatorChallenges.ResultDuration",
+  "solution_module": "ResultDuration",
+  "theorem_names": [
+    "duration_refuses_nonfinite",
+    "duration_refuses_negative",
+    "duration_refuses_at_limit",
+    "duration_refuses_counted_limit",
+    "durationFits_exact",
+    "duration_accepts_zero_and_below_limit"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": false
+}

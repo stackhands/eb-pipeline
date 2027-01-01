@@ -1,0 +1,56 @@
+#+TITLE: Record environment changes
+#+OPTIONS: toc:nil todo:nil num:nil author:nil title:nil
+#+STARTUP: content
+
+* Record environment changes
+
+Write the variables that a run changes into its result file.
+=run --env-diff= adds =env_diff= to the file that =--result= names.
+
+#+begin_src bash
+eb-pipeline run --site site.toml --list build.list --target cpu --build-type production \
+    --result result.json --env-diff
+#+end_src
+
+** Read the changes
+
+=env_diff.site= lists the changes of the =[environment]= table of the site file.
+=env_diff.phases= has one entry for each phase of the plan whose =env= is not empty.
+A phase entry lists the changes of the phase environment.
+Under =commands=, it lists the changes that single commands make over that environment.
+
+#+begin_example
+{
+  "name": "MODULEPATH",
+  "before": "/inherited",
+  "after": "/site/modules"
+}
+#+end_example
+
+An unset variable is =null=.
+A variable whose value stays the same is left out.
+
+** Withheld values
+
+A secret variable keeps its name and loses both values.
+=GIT_ASKPASS=, =GIT_AUTHOR_NAME=, =SSH_AUTH_SOCK= and =GIT_CONFIG_KEY_0= keep their values.
+A value with an =@= anywhere after =://= is withheld, since libpq keeps =?= and =#= inside a password and SQLAlchemy also keeps =/=.
+
+#+begin_example
+{
+  "name": "GITHUB_TOKEN",
+  "before": null,
+  "after": null,
+  "withheld": true
+}
+#+end_example
+
+The warning that =run= prints when =environment.drop= removes a secret variable shows =(withheld)= in place of the value.
+That warning follows the same rules with or without =--env-diff=.
+
+[[file:../reference/plan-and-result.org][The plan and result files]] lists the names and values that are withheld.
+
+** Options that exit 2
+
+=--env-diff= needs =--result=.
+=--env-diff= with =--dry-run= is refused, because a dry run writes no result file.

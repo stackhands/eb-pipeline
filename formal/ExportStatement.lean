@@ -32,7 +32,8 @@ partial def exprText : Expr → String
   | .app f a => "(app " ++ exprText f ++ " " ++ exprText a ++ ")"
   | .lam n t b bi => "(lam " ++ n.toString ++ " " ++ binderText bi ++ " " ++ exprText t ++ " " ++ exprText b ++ ")"
   | .forallE n t b bi => "(all " ++ n.toString ++ " " ++ binderText bi ++ " " ++ exprText t ++ " " ++ exprText b ++ ")"
-  | .letE n t v b _ => "(let " ++ n.toString ++ " " ++ exprText t ++ " " ++ exprText v ++ " " ++ exprText b ++ ")"
+  -- A let binder name is elaboration hygiene and differs between modules.
+  | .letE _ t v b _ => "(let _ " ++ exprText t ++ " " ++ exprText v ++ " " ++ exprText b ++ ")"
   | .lit (.natVal v) => "(nat " ++ toString v ++ ")"
   | .lit (.strVal v) => "(str " ++ v.quote ++ ")"
   | .mdata _ e => exprText e

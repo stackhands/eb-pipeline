@@ -1,0 +1,18 @@
+{
+  "challenge_module": "ComparatorChallenges.RunDefaultPull",
+  "solution_module": "RunDefaultPull",
+  "theorem_names": [
+    "static_units_stay",
+    "unsharded_units_stay",
+    "a_schedule_is_pulled_by_default",
+    "the_default_never_refuses",
+    "the_default_pulls_only_a_plan_it_can"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": false
+}

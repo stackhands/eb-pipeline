@@ -23,6 +23,7 @@ const SourceCache = @import("source_cache.zig").Cache;
 const offline_mod = @import("offline.zig");
 const resume_mod = @import("resume.zig");
 const locked_mod = @import("locked.zig");
+const env_diff_mod = @import("env_diff.zig");
 const batch_mod = @import("batch.zig");
 const fill_mod = @import("fill.zig");
 const attest_mod = @import("attest.zig");
@@ -143,6 +144,8 @@ pub const RunResult = struct {
     /// `--locked` refused this run. No phase started, and no result, metrics
     /// file or summary is written.
     lock_refused: bool = false,
+    /// The environment changes recorded for --env-diff.
+    env_diff: ?env_diff_mod.EnvDiff = null,
 };
 
 /// The units of a shard plan as the one unit of a pulled run, or the reason
@@ -196,6 +199,8 @@ pub const Options = struct {
     locked: ?*const locked_mod.Saved = null,
     site_path: ?[]const u8 = null,
     list_path: ?[]const u8 = null,
+    /// The environments around the site policy, when --env-diff records changes.
+    env_diff: ?*const env_diff_mod.SiteEnv = null,
 };
 
 const Exec = struct {
@@ -1582,6 +1587,11 @@ pub fn run(
         st.reservation = null;
         releaseReservation(a, r, target);
     };
+    var diff_base: resolve.EnvMap = .{};
+    if (opts.env_diff) |site_env| {
+        diff_base = try env_diff_mod.snapshot(a, env_map);
+        st.res.env_diff = try env_diff_mod.record(a, site_env, &diff_base, unset_env, &.{});
+    }
 
     // 1. Pre-existing resume refusal
     if (opts.resume_refused) |msg| {
@@ -1599,6 +1609,9 @@ pub fn run(
             return finishState(a, &st, f.code);
         },
     };
+    if (opts.env_diff) |site_env| {
+        st.res.env_diff = try env_diff_mod.record(a, site_env, &diff_base, unset_env, plan.phases);
+    }
 
     if (opts.locked) |sv| {
         switch (try locked_mod.check(a, sv, p, lines, opts.shard_units, &plan, env_map, envp)) {
@@ -1653,6 +1666,7 @@ pub fn run(
             .site = site,
             .attest = conf,
             .site_path = site_path,
+            .site_bytes = p.scope.site_bytes,
             .list_path = p.list_path,
             .lines = lines,
             .target = target,
@@ -3292,6 +3306,11 @@ pub fn runResultToJson(a: Allocator, res: *const RunResult) Allocator.Error![]u8
         try eb.writeJsonString(&out, a, ib);
     }
 
+    if (res.env_diff) |*d| {
+        try out.appendSlice(a, ",\n  \"env_diff\": ");
+        try env_diff_mod.writeJson(&out, a, d, 1);
+    }
+
     try out.appendSlice(a, "\n}\n");
     return out.toOwnedSlice(a);
 }
@@ -3448,4 +3467,28 @@ test "parseOomCount handles valid and invalid outputs" {
 
     const r_dup = try parseOomCount(a, "oom=1\noom=2\n");
     try std.testing.expect(r_dup == .err);
+}
+
+test "env_diff is written only when a run recorded it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var res: RunResult = .{
+        .site = "s",
+        .target = "cpu",
+        .build_type = "production",
+        .run_id = "r",
+        .list = "l",
+        .log_dir = "d",
+        .started_at = "a",
+        .ended_at = "b",
+    };
+    const plain = try runResultToJson(a, &res);
+    try std.testing.expect(std.mem.indexOf(u8, plain, "env_diff") == null);
+    res.env_diff = .{ .site = &.{.{ .name = "A", .before = null, .after = "1" }} };
+    const with = try runResultToJson(a, &res);
+    try std.testing.expect(std.mem.startsWith(u8, with, plain[0 .. plain.len - 3]));
+    const doc = (try std.json.parseFromSliceLeaky(std.json.Value, a, with, .{})).object;
+    const site = doc.get("env_diff").?.object.get("site").?.array.items;
+    try std.testing.expectEqualStrings("1", site[0].object.get("after").?.string);
 }

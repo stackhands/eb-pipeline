@@ -1,0 +1,19 @@
+{
+  "challenge_module": "ComparatorChallenges.CheckOrder",
+  "solution_module": "CheckOrder",
+  "theorem_names": [
+    "sigint_wins",
+    "term_when_no_interrupt",
+    "usage_before_failure",
+    "failure_before_refusal",
+    "refusal_before_other",
+    "examples"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": false
+}

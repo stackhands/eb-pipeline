@@ -1,0 +1,30 @@
+{
+  "challenge_module": "ComparatorChallenges.RunPull",
+  "solution_module": "RunPull",
+  "theorem_names": [
+    "pull_without_shard_plan_is_refused",
+    "cpu_prerequisites_are_refused",
+    "one_kind_of_node_is_pulled",
+    "without_pull_units_stay",
+    "reported_line_is_finalized",
+    "unreported_line_of_a_clean_agent_is_elsewhere",
+    "unreported_line_of_a_failed_agent_names_the_agent",
+    "given_cores_are_kept",
+    "slurm_cores_fill_absent_cores",
+    "slurm_memory_fills_absent_memory",
+    "given_memory_is_kept",
+    "absent_cores_are_at_least_one",
+    "absent_cores_fit_u32",
+    "given_zero_memory_is_kept",
+    "rewritten_run_id_is_refused",
+    "pulled_footprint_is_the_sum",
+    "full_affinity_mask_is_counted"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": false
+}

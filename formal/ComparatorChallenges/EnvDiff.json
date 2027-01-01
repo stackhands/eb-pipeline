@@ -1,0 +1,22 @@
+{
+  "challenge_module": "ComparatorChallenges.EnvDiff",
+  "solution_module": "EnvDiff",
+  "theorem_names": [
+    "diff_lists_exactly_the_changed_names",
+    "unchanged_names_are_absent",
+    "plain_changes_keep_both_values",
+    "secret_values_are_withheld",
+    "plain_result_has_no_env_diff",
+    "env_diff_needs_a_live_result",
+    "secret_segments_withhold_names",
+    "longer_segments_keep_names",
+    "url_user_part_has_no_end_byte"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": false
+}
