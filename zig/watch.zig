@@ -618,13 +618,6 @@ fn refusalQuote(a: Allocator, log_path: []const u8) Allocator.Error![]u8 {
     return a.dupe(u8, "");
 }
 
-const LOCK_EX: i32 = 2;
-const LOCK_NB: i32 = 4;
-
-fn flockCall(fd: zc.sys.fd_t, op: i32) linux.E {
-    return linux.errno(linux.syscall2(.flock, @as(usize, @bitCast(@as(isize, fd))), @as(usize, @bitCast(@as(isize, op)))));
-}
-
 /// Hold `<target>.watch.lock` for the whole of a watch; contention is TEMPFAIL (75).
 pub fn hold(a: Allocator, dir: []const u8, target: []const u8) !union(enum) { ok: zc.sys.fd_t, err: Fail } {
     native_exec.mkdirAllNative(a, dir) catch |err| {
@@ -641,7 +634,7 @@ pub fn hold(a: Allocator, dir: []const u8, target: []const u8) !union(enum) { ok
         return .{ .err = Fail.failed(try std.fmt.allocPrint(a, "cannot open {s}: {s}", .{ p, try eb.formatOsError(a, err) })) };
     };
     while (true) {
-        switch (flockCall(fd, LOCK_EX | LOCK_NB)) {
+        switch (eb.lockOnEveryNode(fd, false)) {
             .SUCCESS => return .{ .ok = fd },
             .INTR => continue,
             .AGAIN => {
@@ -1022,7 +1015,7 @@ fn saveLocked(a: Allocator, dir: []const u8, target: []const u8, st: *const Stat
     defer zc.sys.close(fd);
     var flock_rc: linux.E = .SUCCESS;
     while (true) {
-        flock_rc = flockCall(fd, LOCK_EX);
+        flock_rc = eb.lockOnEveryNode(fd, true);
         if (flock_rc != .INTR) break;
     }
     if (flock_rc != .SUCCESS) {
@@ -1421,7 +1414,7 @@ fn lockWatchState(a: Allocator, dir: []const u8, target: []const u8) !union(enum
     };
     var spins: u32 = 0;
     while (true) {
-        switch (flockCall(fd, LOCK_EX)) {
+        switch (eb.lockOnEveryNode(fd, true)) {
             .SUCCESS => return .{ .ok = fd },
             .INTR => {
                 spins += 1;

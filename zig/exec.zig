@@ -1965,8 +1965,7 @@ fn commitPinsStepInner(gpa: Allocator, git_program: []const u8, repo: []const u8
         defer sys.close(lock_fd);
         var waited: u64 = 0;
         while (true) {
-            const rc = linux.flock(lock_fd, @as(i32, std.posix.LOCK.EX | std.posix.LOCK.NB));
-            switch (linux.errno(rc)) {
+            switch (eb.lockOnEveryNode(lock_fd, false)) {
                 .SUCCESS => break,
                 .AGAIN => {
                     if (waited >= git_timeout_ms) {

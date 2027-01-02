@@ -543,10 +543,8 @@ pub fn record(a: Allocator, site_name: []const u8, entry: TargetSummary, run_dir
     };
     defer zc.sys.close(lock_fd);
 
-    const lock_ex: i32 = 2; // LOCK_EX
     while (true) {
-        const rc = linux.flock(lock_fd, lock_ex);
-        const e = linux.errno(rc);
+        const e = eb.lockOnEveryNode(lock_fd, true);
         if (e == .SUCCESS) break;
         if (e == .INTR) continue;
         return .{ .err = try std.fmt.allocPrint(a, "{s}: {s}", .{ lock_path, try eb.formatErrno(a, e) }) };

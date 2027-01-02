@@ -1,0 +1,1 @@
+Runs and watches on different nodes keep each other out of the run summary, the watch state, the easyconfigs clone and the easyblocks cache on GPFS. A `flock` can stay on its own node there, so eb-pipeline takes a record lock.
