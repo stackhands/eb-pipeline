@@ -329,7 +329,13 @@ def test_real_eb_stack_refuses_a_known_oom_before_easybuild(tmp_path: Path) -> N
 
 @pytest.mark.skipif(not os.environ.get("EB_STACK_REAL"), reason="EB_STACK_REAL not set")
 def test_real_eb_stack_shards_admits_and_resumes_a_run(tmp_path: Path) -> None:
-    eb_stack = _eb_stack()
+    check_sharded_run_and_resume(tmp_path, _eb_stack(), static=True)
+
+
+def check_sharded_run_and_resume(tmp_path: Path, eb_stack: Path, *, static: bool) -> None:
+    # A static run admits both units. With schedule.json the automatic
+    # scheduler admits one node to pull the same three builds.
+    mode = ["--static"] if static else []
     stubs = tmp_path / "stubs"
     stubs.mkdir()
     write_exec(stubs / "eb", EB_INSTALL_STUB)
@@ -415,6 +421,7 @@ easyconfigs = ["@ROOT@/easyconfigs"]
                 run_id,
                 "--result",
                 result_path,
+                *mode,
                 *extra,
             ],
             env={
@@ -438,7 +445,11 @@ easyconfigs = ["@ROOT@/easyconfigs"]
     assert first["counts"]["success"] == 3, first
     assert first["sharded"] is True, first
     admission = first["admission"]
-    assert len(admission) == 2, first
+    if static:
+        assert len(admission) == 2, first
+    else:
+        assert len(admission) == 1, first
+        assert admission[0]["unit"] == "pull", first
     for record in admission:
         assert record["outcome"] == "admitted", record
         verdict = json.loads(record["last_json"])

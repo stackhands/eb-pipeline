@@ -546,6 +546,21 @@ Requires =[closure] enabled = true=.
 
 Each tool goes to =ROOT/NAME/VERSION/NAME=. A tool whose installed program already has its pinned digest is left as it is. Otherwise the asset is downloaded over HTTPS, or read from =asset_dir=, and checked against =sha256=; from an archive only =member= is read, and checked against =program_sha256=. The program is written beside the old program, asked for =--version=, which must print the version, and renamed over it. One install runs at a time under =ROOT/.install.lock=, and works in a private directory under =ROOT=. It runs no other program: TLS uses the Mozilla root certificates built into eb-pipeline, not a certificate store of the host, and xz and tar are read by eb-pipeline itself. The first failure stops the command with exit 1; a tool installed before it stays.
 
+*** exec lock-hook
+
+=eb-pipeline exec lock-hook= prints an EasyBuild hooks file that ties each installation lock to the =eb= process behind it.
+It takes no options.
+[[file:../howto/tie-locks-to-builds.org][Tie each installation lock to its build]] shows where to put it.
+
+| Name in =.locks=            | What it is |
+|-----------------------------+------------|
+| =NAME.lock/=                | EasyBuild's lock |
+| =NAME.lock/owner=           | A link to the file of the process that made the lock |
+| =.eb-HOST-PID-RANDOM=       | The file of one =eb= process, a JSON object with =host=, =boot=, =pid= and =job=. The process keeps it locked with a record lock (=fcntl=). |
+
+The process removes its file when it ends by itself.
+=exec clear-locks= removes the files that killed processes left.
+
 *** exec clear-locks
 
 =eb-pipeline exec clear-locks= is a step a CI job runs once at the start of a target's run, before any build, to remove the EasyBuild installation locks an earlier run left.
@@ -554,7 +569,8 @@ It is hidden from =--help=, like every =exec= step.
 | Option               | Variable | Meaning |
 |----------------------+----------+---------|
 | =--squeue PATH=      |          | Absolute path of Slurm's squeue; required. A relative path is refused with exit 78. |
-| =--job-name NAME=    |          | The name of a build job of this target, as =scheduler.job_name_template= renders it for the build phase, for example =example-production-build=; required, repeat for more. |
+| =--job-name NAME=    |          | Give the build job name from =scheduler.job_name_template=, for example =example-production-build=. Repeat for each name. Empty names and surrounding whitespace cause exit 2. |
+| =--require-clear=    |          | Exit 75 when a job may hold a lock or a lock changes during the check. |
 | =--site-prefix DIR=  |          | The target's site prefix: also clear the software trees under =DIR/versions/*/software/linux=, at most six levels below =linux=. |
 
 The locks are the entries whose name ends in =.lock= in =$EASYBUILD_INSTALLPATH_SOFTWARE/.locks= and, with =--site-prefix=, in the =.locks= of each software tree under =DIR/versions/*/software/linux=.
@@ -562,12 +578,32 @@ Every other entry stays, such as a lock moved aside as =NAME.lock.stale-JOB=, =N
 Links are removed, never followed.
 Both paths must be absolute and three levels deep, else the step exits 78.
 
-EasyBuild's lock is an empty directory recording no owner, and a build killed with =SIGKILL= leaves it behind, so the step cannot tell which job holds a lock.
-When there is at least one lock, it runs =squeue --all -h -u UID -t RUNNING,SUSPENDED,STOPPED,COMPLETING -o %i:%j= for the user it runs as, without a shell.
+A lock with the link of =exec lock-hook= is judged by its own process, and no other job keeps it.
+
+| The =eb= process | What happens to its lock |
+|------------------+--------------------------|
+| It runs, on any node. | It stays: =kept PATH: eb process PID on HOST (job ID) holds it=. |
+| It has ended. | It goes: =removed PATH: eb process PID on HOST (job ID) has ended=. |
+| It ran on another node, and the file system does not show record locks on every node. | It goes when squeue no longer lists that job of this user. Otherwise it stays. |
+
+GPFS, CephFS, NFS mounted with =local_lock=none= or =local_lock=flock=, and Lustre mounted with =flock= show record locks on every node.
+On GPFS a =flock(2)= can stay on its own node, so the hook takes a record lock.
+
+EasyBuild's own lock is an empty directory recording no owner, and a build killed with =SIGKILL= leaves it behind, so the step cannot tell which job holds a lock without a link.
+When there is at least one such lock, it runs =squeue --all -h -u UID -t RUNNING,SUSPENDED,STOPPED,COMPLETING -o %i:%j= for the user it runs as, without a shell.
 A job in one of these states may still have processes on a node; a pending job has started none.
-- When squeue lists no job named by a =--job-name= (the job the step itself runs in, =SLURM_JOB_ID=, does not count), every lock is removed.
-- When it lists one, every lock stays, each named on stderr as =kept PATH: build job ID (NAME) is alive and may hold it=, and the step exits 0. The next run removes them once that job has ended.
-- When squeue cannot be run or exits non-zero, every lock stays, and the step exits 0.
+The default behavior depends on the reply.
+
+- When squeue lists no job named by a =--job-name=, the step removes unchanged locks. It ignores its own job ID, =SLURM_JOB_ID=.
+- When it lists one, every lock without a link stays, each named on stderr as =kept PATH: build job ID (NAME) is alive and may hold it=, and the step exits 0. The next run removes them once that job has ended.
+- When squeue cannot run, exits with an error or returns an unreadable row, every lock stays and the step exits 0. An empty response means there are no jobs. A cluster heading or a missing job name makes the response unreadable.
+
+The step checks each lock and its parent again after the query.
+A replacement stays in place. A nonempty lock directory retains its contents and the step exits 1.
+
+Use =--require-clear= in the job that admits a build. It changes the default exit 0 to 75 when a matching job is alive, the queue check fails or a lock changes. A filesystem error still takes precedence.
+Stop the build on a nonzero exit. After the holder finishes or the scheduler recovers, retry the admission step with a fresh query. Do not poll the scheduler from each build step.
+The check only covers locks present at the start. Keep concurrent writers to the same installation tree serialized.
 
 With a =scheduler.job_name_template= that has no ={target}=, a live build job of another target with the same name also keeps this target's locks.
 A lock that cannot be removed, or a =.locks= that cannot be read, exits 1.
