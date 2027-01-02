@@ -87,6 +87,7 @@ A command that cannot start leaves one line in its log, =cannot start PROGRAM: E
 =STATE_DIR= is =watch.state_dir=; [[file:watch.org][The watch state and plan]] describes =STATE_DIR/TARGET.json= and the plan.
 A record and =watch= work in =SCRATCH/eb-pipeline-watch/TARGET/LOG_STAMP/=, where =SCRATCH= is =filesystems.scratch=, and remove their work directory there when they succeed; =watch --dry-run= leaves the files of eb-stack in it.
 =flock= locks hold between nodes only where the filesystem carries them between nodes.
+On GPFS, where a =flock= can stay on its own node, =.summary.lock=, =TARGET.lock= and =TARGET.watch.lock= are record locks (=fcntl=), which every node sees.
 When a run cannot take its rotation lock at all, it logs =WARN [logs] TARGET: cannot lock PATH: ERROR; the rotation does not wait for other runs= and rotates without it.
 =run= and =watch= open =.summary.lock=, =TARGET.lock=, =TARGET.watch.lock=, the pipeline rotation lock and =admission.lock= without waiting on a FIFO.
 A FIFO, socket or device at one of those names is not taken.

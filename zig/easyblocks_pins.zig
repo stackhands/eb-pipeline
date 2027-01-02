@@ -863,8 +863,7 @@ pub fn apply(gpa: Allocator, conf: *const schema.EasyblocksPins, lines: []list_m
     };
     defer sys.close(fd);
     while (true) {
-        const rc = linux.flock(fd, @as(i32, std.posix.LOCK.EX));
-        const e = linux.errno(rc);
+        const e = eb.lockOnEveryNode(fd, true);
         if (e == .SUCCESS) break;
         if (e == .INTR) continue;
         const raw = try eb.formatErrno(gpa, e);

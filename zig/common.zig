@@ -198,6 +198,27 @@ fn finishLock(path: []const u8, flags: linux.O, mode: linux.mode_t) sys.Error!sy
     return error.NotRegularFile;
 }
 
+/// Lock the open file `fd` for this process alone. AGAIN when another process
+/// has it and `wait` is false.
+///
+/// On GPFS a flock can stay on its own node, so a file there gets a record
+/// lock. A process drops that one when it closes any descriptor of the file,
+/// so keep one open at a time.
+pub fn lockOnEveryNode(fd: sys.fd_t, wait: bool) linux.E {
+    const lock = std.posix.LOCK;
+    const on_gpfs = if (fsx.fstatfs(fd)) |fs| zc.fsprofile.classifyMagic(@bitCast(fs.fs_type)) == .gpfs else |_| false;
+    if (on_gpfs) return recordLock(fd, wait);
+    return linux.errno(linux.flock(fd, @as(i32, if (wait) lock.EX else lock.EX | lock.NB)));
+}
+
+fn recordLock(fd: sys.fd_t, wait: bool) linux.E {
+    var whole: linux.Flock = std.mem.zeroes(linux.Flock);
+    whole.type = linux.F.WRLCK;
+    const cmd: i32 = if (wait) linux.F.SETLKW else linux.F.SETLK;
+    const answer = linux.errno(linux.fcntl(fd, cmd, @intFromPtr(&whole)));
+    return if (answer == .ACCES) .AGAIN else answer;
+}
+
 fn openExistingLock(path: []const u8, flags: linux.O, mode: linux.mode_t) sys.Error!sys.fd_t {
     return finishLock(path, lockOpenFlags(flags), mode);
 }
@@ -1310,6 +1331,35 @@ fn probeLock(path: []const u8) !u8 {
     const n = linux.read(rd, &code, 1);
     if (linux.errno(n) != .SUCCESS or n != 1) return error.TestUnexpectedResult;
     return code[0];
+}
+
+test "a lock for every node keeps another process out" {
+    const lock = std.posix.LOCK;
+    var name_buf: [64]u8 = undefined;
+    const path = try std.fmt.bufPrint(&name_buf, "/tmp/eb-pipeline-node-lock-{d}", .{linux.getpid()});
+    const flags: linux.O = .{ .ACCMODE = .RDWR, .CREAT = true, .CLOEXEC = true };
+    const ours = try openLock(path, flags, 0o600);
+    defer sys.close(ours);
+    const other = try openLock(path, flags, 0o600);
+    defer sys.close(other);
+    defer sys.unlinkat(fsx.cwd, path, 0) catch {};
+    // A lock of an open file stands for a record lock of another process.
+    var record: linux.Flock = std.mem.zeroes(linux.Flock);
+    record.type = linux.F.WRLCK;
+
+    // The lock on GPFS.
+    try std.testing.expectEqual(linux.E.SUCCESS, recordLock(ours, true));
+    try std.testing.expectEqual(linux.E.AGAIN, linux.errno(linux.fcntl(other, linux.F.OFD_SETLK, @intFromPtr(&record))));
+    record.type = linux.F.UNLCK;
+    try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(linux.fcntl(ours, linux.F.SETLK, @intFromPtr(&record))));
+    record.type = linux.F.WRLCK;
+    try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(linux.fcntl(other, linux.F.OFD_SETLK, @intFromPtr(&record))));
+    try std.testing.expectEqual(linux.E.AGAIN, recordLock(ours, false));
+
+    // The lock on any other file system.
+    try std.testing.expectEqual(linux.E.SUCCESS, lockOnEveryNode(ours, true));
+    try std.testing.expectEqual(linux.E.AGAIN, linux.errno(linux.flock(other, lock.EX | lock.NB)));
+    try std.testing.expectEqual(linux.E.AGAIN, lockOnEveryNode(other, false));
 }
 
 test "openLock flag word keeps nonblock and a clear path bit" {
