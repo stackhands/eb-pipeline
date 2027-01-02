@@ -1,0 +1,1 @@
+`run-fill` says which allocation would do when nothing left fits the one it has: the cores, the memory and the time that start the next task, and those that build the rest. It takes them from `required` in the answer of `eb-stack stack fill`.

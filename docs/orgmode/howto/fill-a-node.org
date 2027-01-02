@@ -17,7 +17,8 @@ Let each node of a build campaign pull the tasks that fit it, instead of giving 
 ** Steps
 
 1. Start one agent in each allocation.
-   Give it a worker name no other node uses, and the cores, memory and time of the allocation:
+   Give it a worker name no other node uses, and the time of the allocation.
+   It takes the cores and the memory from Slurm:
 
    #+begin_src bash
    eb-pipeline run-fill \
@@ -25,17 +26,20 @@ Let each node of a build campaign pull the tasks that fit it, instead of giving 
      --log-dir "$PLAN_DIR/logs" \
      --report "$PLAN_DIR/reports/$SLURM_JOB_ID.json" \
      --worker "node-$SLURM_JOB_ID" \
-     --cores "$SLURM_CPUS_ON_NODE" \
-     --mem-mb "$SLURM_MEM_PER_NODE" \
      --walltime-s 14400
    #+end_src
 
 2. Submit as many of these jobs as you want nodes.
    They share the work through the plan directory.
    A job that starts late takes what is left, and a job that is killed loses its tasks to the others when its lease ends.
+   The plan directory has to be on a file system where every node sees the locks of the others.
+   The agent takes a record lock on GPFS, where a =flock= can stay on its own node.
 
 3. Read the result.
    Each agent writes its report after every task, in the form ={"items": [{"stem", "exit_code", "duration_ms"}]}=.
+   An agent that stops because no task left can start adds ="reason"=, the same text as in its log.
+   When the allocation is too small for all that could start, the text ends with the size that starts the next task and the size that builds the rest.
+   =eb-stack= states both in =required= of its answer, and a version without that field leaves them out.
    The shared state of the campaign is =schedule-state.json= in the plan directory.
 
 ** Pull from =eb-pipeline run=
@@ -62,8 +66,13 @@ The agent takes its cores from a positive =SLURM_CPUS_ON_NODE=, or from the core
 A core count of 0 from =SLURM_CPUS_ON_NODE= is not used.
 The cores the agent may run on are stated as at least 1 core and at most 4294967295.
 On Linux that count is the number of bits set in the process affinity mask.
-It takes its memory from a positive =SLURM_MEM_PER_NODE=.
-A memory size of 0 from =SLURM_MEM_PER_NODE= is not stated.
+It takes the smallest memory limit that applies:
+
+- what Slurm gave the node, =SLURM_MEM_PER_NODE= or =SLURM_MEM_PER_CPU= times =SLURM_CPUS_ON_NODE=
+- what the kernel enforces, =memory.max= of the job's cgroup and of each group above it
+- the memory of the machine
+
+A value of 0 or one that is no number does not count.
 An explicit =--mem-mb 0= is stated as 0.
 Its worker name is the run id.
 =--pull= refuses a run id longer than 64 characters, or one with a character other than a letter, a digit, =.=, =_= and =-=.
@@ -72,7 +81,7 @@ Start one such run per node, each with its own =--run-id=.
 The runs share the plan.
 A line that another node built is =skipped= in this run's result.
 When the agent exits 0, the note says another node built the line, or that it was built before this run.
-When the agent fails, the note names the agent's exit.
+When the agent fails, the note names the agent's exit, and the reason when no task could start.
 A plan with CPU prerequisites is refused.
 Its units build on two kinds of node.
 A line that no task of =schedule.json= names is refused.
@@ -99,7 +108,7 @@ Each task is one =eb= process with the arguments of its line in =schedule.json=.
 | =--cores N=       | Cores of the allocation                                                    | a positive =SLURM_CPUS_ON_NODE=, else at least 1 and at most 4294967295 cores the agent may run on |
 | =--log-dir DIR=   | Directory of the task logs                                                 | required without =--spec= |
 | =--spec FILE=     | Items to run in place of plain =eb= calls: ={"tasks": [{"task", "stem", "argv", "env", "log_path"}]}= | none |
-| =--mem-mb N=      | Memory of the allocation                                                   | a positive =SLURM_MEM_PER_NODE= |
+| =--mem-mb N=      | Memory of the allocation                                                   | the smallest limit of Slurm, the kernel and the machine |
 | =--walltime-s N=  | Seconds the allocation runs; a task that would end later is not started    | not stated |
 | =--lease N=       | Seconds after which a silent node loses its tasks                          | 600        |
 | =--poll N=        | Seconds between calls while no build ended                                 | 30         |
@@ -112,7 +121,7 @@ Each task is one =eb= process with the arguments of its line in =schedule.json=.
 | Status | Meaning                                                    |
 |--------+------------------------------------------------------------|
 | 0      | Every task built, or the time of =--walltime-s= ran out    |
-| 1      | No task can start because one it waits for failed          |
+| 1      | No task left can start, and the log says why               |
 | other  | The exit status of the first task of this node that failed |
 
 ** Limits

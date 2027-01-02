@@ -294,8 +294,8 @@ The model checker reports that `FifoPeerStays` is violated.
 `unreported_line_of_a_failed_agent_names_the_agent` states that an unreported line of a failed agent names the agent.
 `given_cores_are_kept` states that given cores win over `SLURM_CPUS_ON_NODE`.
 `slurm_cores_fill_absent_cores` states that a positive `SLURM_CPUS_ON_NODE` fills absent cores, and that a zero count does not.
-`slurm_memory_fills_absent_memory` states that a positive `SLURM_MEM_PER_NODE` fills absent memory, and that a zero count does not.
-`given_memory_is_kept` states that given memory wins over `SLURM_MEM_PER_NODE`.
+`slurm_memory_fills_absent_memory` states that a positive limit, such as the one from `SLURM_MEM_PER_NODE`, fills absent memory, and that a zero count does not.
+`given_memory_is_kept` states that given memory wins over a limit.
 `absent_cores_are_at_least_one` states that a missing core count, including a `SLURM_CPUS_ON_NODE` of 0, is at least 1.
 `absent_cores_fit_u32` states that the same count is at most 4294967295.
 That bound is `2^32 - 1`, the largest core count `allocationCores` in `zig/fill.zig` passes on.

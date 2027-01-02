@@ -427,7 +427,7 @@ UTF-8 byte-order marks and CRLF line endings are accepted.
 | =--static=             | Build a shard plan as its units, one after another, in place of the pulled default. The plan is the one =--shard-plan= names or the one the =[shards]= planner writes. Not with =--pull=. |
 | =--dry-run=            | Print each command of a fresh plan on stdout and start nothing. With =--resume-result=, print a resume preview. No result file, metrics file or summary is written, even with an output option. |
 | =--oom-preflight=      | Before any package starts, ask =eb-stack stack oom= about the planned packages. Requires =--node=. Without this option no out-of-memory check runs.                                                                             |
-| =--node NODE=          | The node passed to =eb-stack stack oom=, as =CORES:MEMORY_MIB= or =CORES:MEMORY_MIB:TARGET=. Requires =--oom-preflight=.                                                                                                        |
+| =--node NODE=          | The node passed to =eb-stack stack oom=, as =CORES:MEMORY_MIB= or =CORES:MEMORY_MIB:TARGET=. =auto= takes the cores of this allocation and the smallest memory limit of Slurm, the kernel and the machine. Requires =--oom-preflight=.                                                                                                        |
 
 =--run-id= defaults to the log timestamp, and =--log-stamp= to the UTC time at which the run starts, taken once.
 Every explicit run output must differ from the site and list files.

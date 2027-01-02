@@ -220,6 +220,21 @@ def run_bin_bytes(
     )
 
 
+def memory_limit_mib() -> int:
+    """The smallest memory limit in MiB that the kernel sets for this process."""
+    meminfo = Path("/proc/meminfo").read_text(encoding="ascii")
+    limits = [int(line.split()[1]) // 1024 for line in meminfo.splitlines() if line.startswith("MemTotal:")]
+    for line in Path("/proc/self/cgroup").read_text(encoding="utf-8").splitlines():
+        if not line.startswith("0::/") or "/.." in line:
+            continue
+        group = Path("/sys/fs/cgroup") / line.removeprefix("0::/")
+        for folder in (group, *group.parents[: -3]):
+            limit = folder / "memory.max"
+            if limit.is_file() and limit.read_text(encoding="ascii").strip() != "max":
+                limits.append(int(limit.read_text(encoding="ascii")) >> 20)
+    return min(limits)
+
+
 def write_exec(path: Path, text: str) -> Path:
     """Atomically write an executable script so concurrent forks never hit ETXTBSY."""
     path.parent.mkdir(parents=True, exist_ok=True)

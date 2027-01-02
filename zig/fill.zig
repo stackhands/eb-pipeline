@@ -18,6 +18,7 @@ const zc = @import("zig_common");
 const eb = @import("eb_common");
 const batch = @import("batch.zig");
 const list_mod = @import("list");
+const memory_limit = @import("memory_limit.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -35,8 +36,8 @@ pub const Options = struct {
     /// Cores of the allocation. Null takes `SLURM_CPUS_ON_NODE`, and
     /// without it the cores this process may run on.
     cores: ?u32 = null,
-    /// Memory of the allocation in MiB. Null takes `SLURM_MEM_PER_NODE`
-    /// when it is set.
+    /// Memory of the allocation in MiB. Null takes the smallest limit that
+    /// Slurm, the kernel or the machine sets.
     mem_mb: ?u64 = null,
     /// Seconds the allocation runs in all, counted from the start of the agent.
     walltime_s: ?u64 = null,
@@ -296,12 +297,34 @@ pub fn allocationCores(given: ?u32, slurm: ?u32, seen: usize) u32 {
     return @intCast(@min(@max(seen, 1), std.math.maxInt(u32)));
 }
 
+/// The memory Slurm gave this node in MiB. `--mem` sets `SLURM_MEM_PER_NODE`.
+/// `--mem-per-cpu` sets only `SLURM_MEM_PER_CPU`, which counts once for each
+/// of the `cpus` of the allocation on this node.
+pub fn slurmMem(per_node: ?u64, per_cpu: ?u64, cpus: u32) ?u64 {
+    if (per_node) |m| {
+        if (m > 0) return m;
+    }
+    const each = per_cpu orelse return null;
+    return each *| cpus;
+}
+
+/// The memory in MiB that the builds of this node may use: the smallest limit
+/// that Slurm, the kernel or the machine sets. `seen` is the number of cores
+/// when Slurm gives none.
+pub fn nodeMem(a: Allocator, env_map: zc.env.Env, seen: usize) ?u64 {
+    return memory_limit.smallest(a, slurmMem(
+        envNumber(u64, env_map, "SLURM_MEM_PER_NODE"),
+        envNumber(u64, env_map, "SLURM_MEM_PER_CPU"),
+        allocationCores(null, envNumber(u32, env_map, "SLURM_CPUS_ON_NODE"), seen),
+    ));
+}
+
 /// The memory the agent states.
 /// `--mem-mb` is kept, including 0.
-/// Otherwise a positive `SLURM_MEM_PER_NODE` is stated, and 0 is omitted.
-pub fn allocationMem(given: ?u64, slurm: ?u64) ?u64 {
+/// Otherwise a positive limit is stated, and 0 is omitted.
+pub fn allocationMem(given: ?u64, limit: ?u64) ?u64 {
     if (given) |m| return m;
-    if (slurm) |m| {
+    if (limit) |m| {
         if (m > 0) return m;
     }
     return null;
@@ -313,11 +336,56 @@ pub const Start = struct {
     cores: u64,
 };
 
+/// The size of an allocation.
+pub const Room = struct {
+    cores: u64,
+    mem_mb: u64,
+    seconds: u64,
+};
+
+/// The allocations that would do when nothing left fits this one.
+pub const Required = struct {
+    /// The task that starts in an allocation of the size `least`.
+    task: []const u8,
+    least: Room,
+    /// The size in which everything builds that waits for no failed task.
+    most: Room,
+};
+
 /// What `stack fill --json` printed.
 pub const Answer = struct {
     status: []const u8,
     start: []const Start,
+    /// Tasks that failed on any node.
+    failed: u64 = 0,
+    /// Tasks left that cannot start, when the status is `stuck`.
+    blocked: []const []const u8 = &.{},
+    /// Null when the tasks left wait for a failed one, and when eb-stack
+    /// does not state it.
+    required: ?Required = null,
 };
+
+fn parseRoom(val: std.json.Value) ?Room {
+    if (val != .object) return null;
+    const cores = val.object.get("cores") orelse return null;
+    const mem_mb = val.object.get("mem_mb") orelse return null;
+    const seconds = val.object.get("seconds") orelse return null;
+    return .{
+        .cores = eb.jsonAsU64(cores) orelse return null,
+        .mem_mb = eb.jsonAsU64(mem_mb) orelse return null,
+        .seconds = eb.jsonAsU64(seconds) orelse return null,
+    };
+}
+
+fn parseRequired(val: std.json.Value) ?Required {
+    if (val != .object) return null;
+    const least = val.object.get("least") orelse return null;
+    const most = val.object.get("most") orelse return null;
+    const room = parseRoom(least) orelse return null;
+    const id = least.object.get("id") orelse return null;
+    if (id != .string) return null;
+    return .{ .task = id.string, .least = room, .most = parseRoom(most) orelse return null };
+}
 
 /// Parse the JSON line of `stack fill --json`. Null when it is not one.
 pub fn parseAnswer(a: Allocator, text: []const u8) Allocator.Error!?Answer {
@@ -339,7 +407,67 @@ pub fn parseAnswer(a: Allocator, text: []const u8) Allocator.Error!?Answer {
             try start.append(a, .{ .task = id.string, .cores = cores });
         }
     }
-    return .{ .status = status.string, .start = try start.toOwnedSlice(a) };
+    var blocked: std.ArrayList([]const u8) = .empty;
+    if (val.object.get("blocked")) |list| {
+        if (list != .array) return null;
+        for (list.array.items) |id| {
+            if (id != .string) return null;
+            try blocked.append(a, id.string);
+        }
+    }
+    const failed = if (val.object.get("failed")) |n| (eb.jsonAsU64(n) orelse return null) else 0;
+    const required = if (val.object.get("required")) |sizes| (parseRequired(sizes) orelse return null) else null;
+    return .{
+        .status = status.string,
+        .start = try start.toOwnedSlice(a),
+        .failed = failed,
+        .blocked = try blocked.toOwnedSlice(a),
+        .required = required,
+    };
+}
+
+/// The most task ids one message names.
+const named_tasks = 5;
+
+/// `size` in words, with the memory and the time only where the allocation
+/// has a limit on them.
+fn sizeText(a: Allocator, size: Room, mem_limit: bool, time_limit: bool) Allocator.Error![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.print(a, "{d} core(s)", .{size.cores});
+    if (mem_limit) try out.print(a, ", {d} MB", .{size.mem_mb});
+    if (time_limit) try out.print(a, ", {d} s", .{size.seconds});
+    return out.toOwnedSlice(a);
+}
+
+/// Why the agent stops with a `stuck` answer. When something is left that
+/// waits for no failed task, the allocation is too small for it, and the
+/// message states its size and, when the answer has it, the size that would
+/// do. `left_s` is the time the agent offered.
+fn stuckReason(a: Allocator, answer: *const Answer, cores: u32, mem_mb: ?u64, left_s: ?u64) Allocator.Error![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    if (answer.blocked.len == 0) {
+        try out.print(a, "no task is left, {d} failed", .{answer.failed});
+        return out.toOwnedSlice(a);
+    }
+    try out.appendSlice(a, "no task left can start");
+    if (answer.failed == 0 or answer.required != null) {
+        try out.print(a, " in this allocation ({d} core(s)", .{cores});
+        if (mem_mb) |m| try out.print(a, ", {d} MB", .{m});
+        if (left_s) |s| try out.print(a, ", {d} s left", .{s});
+        try out.append(a, ')');
+    }
+    if (answer.failed > 0) try out.print(a, ", {d} failed", .{answer.failed});
+    const shown = @min(answer.blocked.len, named_tasks);
+    for (answer.blocked[0..shown], 0..) |id, i| {
+        try out.print(a, "{s}{s}", .{ if (i == 0) ": " else ", ", id });
+    }
+    if (answer.blocked.len > shown) try out.print(a, " and {d} more", .{answer.blocked.len - shown});
+    const required = answer.required orelse return out.toOwnedSlice(a);
+    const least = try sizeText(a, required.least, mem_mb != null, left_s != null);
+    const most = try sizeText(a, required.most, mem_mb != null, left_s != null);
+    try out.print(a, ". Enough for {s}: {s}", .{ required.task, least });
+    if (!std.mem.eql(u8, least, most)) try out.print(a, ". Enough for all that can build: {s}", .{most});
+    return out.toOwnedSlice(a);
 }
 
 fn sleepMillis(ms: u64) void {
@@ -430,6 +558,20 @@ fn anyEnded(slots: []Slot) bool {
     return false;
 }
 
+/// The lock that `stack fill` has to take on a plan in this kind of file
+/// system. On GPFS every node sees a record lock, and the default flock of
+/// older eb-stack releases can stay on its own node.
+fn planLock(kind: zc.fsprofile.FsKind) []const []const u8 {
+    return if (kind == .gpfs) &.{ "--lock-kind", "posix" } else &.{};
+}
+
+fn fileSystem(a: Allocator, dir: []const u8) zc.fsprofile.FsKind {
+    const fd = zc.sys.openat(zc.fsx.cwd, dir, .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true }, 0) catch return .unknown;
+    defer zc.sys.close(fd);
+    const profile = zc.fsprofile.probeFd(a, fd) catch return .unknown;
+    return profile.kind;
+}
+
 pub fn execute(a: Allocator, opts: Options, env_map: zc.env.Env) !batch.ExecResult {
     const source = opts.spec_path orelse try std.fs.path.join(a, &.{ opts.plan_dir, "schedule.json" });
     const raw = eb.readTextFile(a, source, 64 * 1024 * 1024) catch |err| {
@@ -451,7 +593,8 @@ pub fn execute(a: Allocator, opts: Options, env_map: zc.env.Env) !batch.ExecResu
 
     const seen = affinityCores();
     const cores: u32 = allocationCores(opts.cores, envNumber(u32, env_map, "SLURM_CPUS_ON_NODE"), seen);
-    const mem_mb: ?u64 = allocationMem(opts.mem_mb, envNumber(u64, env_map, "SLURM_MEM_PER_NODE"));
+    const mem_mb: ?u64 = allocationMem(opts.mem_mb, nodeMem(a, env_map, seen));
+    const plan_lock = planLock(fileSystem(a, opts.plan_dir));
 
     batch.installSignalHandlers();
 
@@ -463,7 +606,8 @@ pub fn execute(a: Allocator, opts: Options, env_map: zc.env.Env) !batch.ExecResu
     // Tasks the answer named and the spec does not hold are reported failed.
     var unknown: std.ArrayList([]const u8) = .empty;
     var fatal: ?[]u8 = null;
-    var stuck = false;
+    var reason: ?[]const u8 = null;
+    var left_s: ?u64 = null;
     var out_of_time = false;
 
     while (batch.interruptedSig() == null) {
@@ -473,10 +617,12 @@ pub fn execute(a: Allocator, opts: Options, env_map: zc.env.Env) !batch.ExecResu
         try argv.appendSlice(a, &.{ "--lease", try std.fmt.allocPrint(a, "{d}", .{opts.lease_s}) });
         if (mem_mb) |m| try argv.appendSlice(a, &.{ "--mem-mb", try std.fmt.allocPrint(a, "{d}", .{m}) });
         if (opts.profiles) |p| try argv.appendSlice(a, &.{ "--profiles", p });
+        try argv.appendSlice(a, plan_lock);
         if (opts.walltime_s) |total| {
             const used: u64 = @intCast((eb.monoNanos() -| started_ns) / 1_000_000_000);
             const left = (total -| used) -| walltime_margin_s;
             out_of_time = left == 0;
+            left_s = left;
             try argv.appendSlice(a, &.{ "--seconds-left", try std.fmt.allocPrint(a, "{d}", .{left}) });
         }
         var reported: std.ArrayList(*Slot) = .empty;
@@ -514,7 +660,7 @@ pub fn execute(a: Allocator, opts: Options, env_map: zc.env.Env) !batch.ExecResu
             slot.state.store(@backingInt(SlotState.idle), .seq_cst);
         }
         if (reported.items.len > 0) {
-            const json = try batch.serializeReport(a, reports.items);
+            const json = try batch.serializeReport(a, reports.items, null);
             if (try eb.writeAtomic(a, opts.report_path, json)) |err_msg| {
                 fatal = try std.fmt.allocPrint(a, "cannot write fill report {s}: {s}", .{ opts.report_path, err_msg });
                 break;
@@ -543,7 +689,9 @@ pub fn execute(a: Allocator, opts: Options, env_map: zc.env.Env) !batch.ExecResu
         if (running == 0) {
             if (std.mem.eql(u8, answer.status, "complete")) break;
             if (std.mem.eql(u8, answer.status, "stuck")) {
-                stuck = true;
+                const why = try stuckReason(a, &answer, cores, mem_mb, left_s);
+                eb.logPrint("ERROR [fill] {s}: {s}", .{ opts.worker, why });
+                reason = why;
                 break;
             }
             // The allocation has no time for another task. What is left
@@ -571,7 +719,7 @@ pub fn execute(a: Allocator, opts: Options, env_map: zc.env.Env) !batch.ExecResu
     }
     if (fatal) |msg| return .{ .err = .{ .code = eb.Exit.failed, .msg = msg } };
 
-    const json = try batch.serializeReport(a, reports.items);
+    const json = try batch.serializeReport(a, reports.items, reason);
     if (try eb.writeAtomic(a, opts.report_path, json)) |err_msg| {
         return .{ .err = .{
             .code = eb.Exit.failed,
@@ -581,7 +729,7 @@ pub fn execute(a: Allocator, opts: Options, env_map: zc.env.Env) !batch.ExecResu
     for (reports.items) |r| {
         if (r.exit_code != 0) return .{ .ok = @intCast(@min(@max(r.exit_code, 0), 255)) };
     }
-    if (stuck) return .{ .ok = eb.Exit.failed };
+    if (reason != null) return .{ .ok = eb.Exit.failed };
     return .{ .ok = 0 };
 }
 
@@ -703,6 +851,64 @@ test "the agent takes its cores and memory from the allocation when they are abs
     try std.testing.expectEqual(@as(?u64, null), allocationMem(null, 0));
     try std.testing.expectEqual(@as(?u64, null), allocationMem(null, null));
     try std.testing.expectEqual(@as(?u64, 0), allocationMem(0, 2048));
+}
+
+test "memory given per CPU counts for each CPU of the node" {
+    try std.testing.expectEqual(@as(?u64, 1024), slurmMem(null, 512, 2));
+    try std.testing.expectEqual(@as(?u64, 1024), slurmMem(0, 512, 2));
+    try std.testing.expectEqual(@as(?u64, 4096), slurmMem(4096, 512, 2));
+    try std.testing.expectEqual(@as(?u64, 0), slurmMem(null, 0, 2));
+    try std.testing.expectEqual(@as(?u64, null), slurmMem(null, null, 2));
+    try std.testing.expectEqual(@as(?u64, std.math.maxInt(u64)), slurmMem(null, std.math.maxInt(u64), 2));
+}
+
+test "a plan on GPFS gets the lock that every node sees" {
+    try std.testing.expectEqualDeep(@as([]const []const u8, &.{ "--lock-kind", "posix" }), planLock(.gpfs));
+    try std.testing.expectEqual(@as(usize, 0), planLock(.nfs).len);
+    try std.testing.expectEqual(@as(usize, 0), planLock(.unknown).len);
+}
+
+test "a stuck answer says what holds the tasks back" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const small = (try parseAnswer(a, "{\"status\":\"stuck\",\"blocked\":[\"L1\",\"L2\"],\"failed\":0}")).?;
+    try std.testing.expectEqualStrings(
+        "no task left can start in this allocation (2 core(s), 1024 MB, 90 s left): L1, L2",
+        try stuckReason(a, &small, 2, 1024, 90),
+    );
+    try std.testing.expectEqualStrings(
+        "no task left can start in this allocation (2 core(s)): L1, L2",
+        try stuckReason(a, &small, 2, null, null),
+    );
+    const failed = (try parseAnswer(a, "{\"status\":\"stuck\",\"blocked\":[\"L3\"],\"failed\":1}")).?;
+    try std.testing.expectEqualStrings("no task left can start, 1 failed: L3", try stuckReason(a, &failed, 2, 1024, null));
+    try std.testing.expect((try parseAnswer(a, "{\"status\":\"stuck\",\"blocked\":[1]}")) == null);
+}
+
+test "a stuck answer says which allocation would do" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const sizes =
+        \\"required":{"least":{"id":"L1","cores":1,"mem_mb":3072,"seconds":10},"most":{"cores":1,"mem_mb":61440,"seconds":900}}}
+    ;
+    const small = (try parseAnswer(a, "{\"status\":\"stuck\",\"blocked\":[\"L1\",\"L2\"],\"failed\":0," ++ sizes)).?;
+    try std.testing.expectEqualStrings(
+        "no task left can start in this allocation (2 core(s), 1024 MB, 90 s left): L1, L2. Enough for L1: 1 core(s), 3072 MB, 10 s. Enough for all that can build: 1 core(s), 61440 MB, 900 s",
+        try stuckReason(a, &small, 2, 1024, 90),
+    );
+    // Without a limit on memory and time the two sizes are the same.
+    try std.testing.expectEqualStrings(
+        "no task left can start in this allocation (2 core(s)): L1, L2. Enough for L1: 1 core(s)",
+        try stuckReason(a, &small, 2, null, null),
+    );
+    const failed = (try parseAnswer(a, "{\"status\":\"stuck\",\"blocked\":[\"L1\",\"L3\"],\"failed\":1," ++ sizes)).?;
+    try std.testing.expectEqualStrings(
+        "no task left can start in this allocation (2 core(s), 1024 MB), 1 failed: L1, L3. Enough for L1: 1 core(s), 3072 MB. Enough for all that can build: 1 core(s), 61440 MB",
+        try stuckReason(a, &failed, 2, 1024, null),
+    );
+    try std.testing.expect((try parseAnswer(a, "{\"status\":\"stuck\",\"required\":{\"least\":{\"id\":\"L1\"}}}")) == null);
 }
 
 test "a schedule line names its task" {

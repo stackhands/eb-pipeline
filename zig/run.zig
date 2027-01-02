@@ -967,32 +967,7 @@ fn resolveOomNode(a: Allocator, raw: []const u8, cpu_target: ?[]const u8, env_ma
         return .{ .err = Fail.failed("cannot detect CPU core count for --node auto") };
     };
 
-    const mem_mib: u64 = blk: {
-        if (env_map.get("SLURM_MEM_PER_NODE")) |s| {
-            if (std.fmt.parseInt(u64, std.mem.trim(u8, s, " \t\r\n"), 10)) |m| {
-                if (m > 0) break :blk m;
-            } else |_| {}
-        }
-        if (env_map.get("SLURM_MEM_PER_CPU")) |s| {
-            if (std.fmt.parseInt(u64, std.mem.trim(u8, s, " \t\r\n"), 10)) |per_cpu| {
-                if (std.math.mul(u64, per_cpu, cores)) |tot| {
-                    if (tot > 0) break :blk tot;
-                } else |_| {}
-            } else |_| {}
-        }
-        if (eb.readTextFile(a, "/proc/meminfo", 1024 * 1024)) |text| {
-            var lit = std.mem.splitScalar(u8, text, '\n');
-            while (lit.next()) |line| {
-                if (std.mem.startsWith(u8, line, "MemTotal:")) {
-                    var ws = std.mem.tokenizeAny(u8, line["MemTotal:".len..], " \t\r");
-                    if (ws.next()) |kb_s| {
-                        if (std.fmt.parseInt(u64, kb_s, 10)) |kb| {
-                            break :blk @max(kb / 1024, 1);
-                        } else |_| {}
-                    }
-                }
-            }
-        } else |_| {}
+    const mem_mib = fill_mod.nodeMem(a, env_map, cores) orelse {
         return .{ .err = Fail.failed("cannot detect memory MiB for --node auto") };
     };
 
@@ -2709,9 +2684,11 @@ pub fn run(
                     },
                 };
                 var report_by_stem: std.StringHashMapUnmanaged(batch_mod.BatchItemReport) = .{};
+                var agent_reason: []const u8 = "";
                 if (eb.readTextFile(a, report_path, 64 * 1024 * 1024)) |rtxt| {
                     if (try batch_mod.parseReport(a, rtxt)) |rep| {
                         for (rep.items) |it| try report_by_stem.put(a, it.stem, it);
+                        if (rep.reason) |text| agent_reason = try std.fmt.allocPrint(a, ": {s}", .{text});
                     }
                 } else |_| {}
 
@@ -2785,7 +2762,7 @@ pub fn run(
                             .log = dst_log,
                             .note = switch (unreportedPull(ex.code)) {
                                 .elsewhere => "not built by this node: another node built it, or it was built before this run",
-                                .agent_failed => try std.fmt.allocPrint(a, "not started by this node; the node agent exited {d}", .{ex.code}),
+                                .agent_failed => try std.fmt.allocPrint(a, "not started by this node; the node agent exited {d}{s}", .{ ex.code, agent_reason }),
                             },
                         });
                     } else {
